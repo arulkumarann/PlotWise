@@ -10,6 +10,15 @@ import { Spinner, useToast } from '../components/ui'
 
 const STEPS = ['Subject land', 'Layouts', 'Review']
 
+// Pre-filled example: a plot near Karanai (Thiruporur) and four TNRERA-registered layouts within 3 km of it.
+const EXAMPLE = {
+  name: 'Karanai example',
+  subject: 'Plot near Karanai, Thirumazhisai',
+  coords: '12.6251, 80.1400',
+  radius: 10,
+  layouts: ['Magizhchi Nagar', 'Skyline Meadows Enclave', 'Infinity Town', 'Coastal Crest'].map((n): LayoutInput => ({ project_name: n })),
+}
+
 function parseLatLon(s: string): [number, number] | null {
   const m = s.match(/(-?\d+(?:\.\d+)?)\s*[,\s]\s*(-?\d+(?:\.\d+)?)/)
   return m ? [parseFloat(m[1]), parseFloat(m[2])] : null
@@ -25,17 +34,20 @@ export default function NewAnalysis() {
   const toast = useToast()
   const { data: meta } = useMeta()
   const [step, setStep] = useState(0)
-  const [name, setName] = useState('')
-  const [subject, setSubject] = useState('')
-  const [coords, setCoords] = useState('')
-  const [radius, setRadius] = useState(10)
+  const [name, setName] = useState(EXAMPLE.name)
+  const [subject, setSubject] = useState(EXAMPLE.subject)
+  const [coords, setCoords] = useState(EXAMPLE.coords)
+  const [radius, setRadius] = useState(EXAMPLE.radius)
   const [withSubject, setWithSubject] = useState(false)
-  const [layouts, setLayouts] = useState<LayoutInput[]>([])
+  const [layouts, setLayouts] = useState<LayoutInput[]>(EXAMPLE.layouts)
   const [typed, setTyped] = useState('')
   const [nearby, setNearby] = useState<ReraItem[] | null>(null)
   const [picked, setPicked] = useState<Set<string>>(new Set())
   const [gem, setGem] = useState<{ name: string; developer?: string | null; village?: string | null }[] | null>(null)
 
+  const isExample = name === EXAMPLE.name && subject === EXAMPLE.subject && coords === EXAMPLE.coords && layouts.length === EXAMPLE.layouts.length
+  const loadExample = () => { setName(EXAMPLE.name); setSubject(EXAMPLE.subject); setCoords(EXAMPLE.coords); setRadius(EXAMPLE.radius); setLayouts(EXAMPLE.layouts); setWithSubject(false); setNearby(null); setGem(null); setStep(0) }
+  const clearAll = () => { setName(''); setSubject(''); setCoords(''); setRadius(10); setLayouts([]); setWithSubject(false); setNearby(null); setGem(null); setStep(0) }
   const ll = parseLatLon(coords)
   const q = useDebounced(typed.trim(), 250)
   const search = useQuery({ queryKey: ['rera-search', q], queryFn: () => api.reraSearch(q), enabled: q.length >= 2 && (meta?.counts.rera ?? 0) > 0 })
@@ -74,6 +86,13 @@ export default function NewAnalysis() {
     <div className="mx-auto max-w-5xl">
       <p className="label mb-2">New analysis</p>
       <h1 className="display text-5xl sm:text-6xl">Where should we <em className="text-brand">look</em>?</h1>
+
+      <div className="mt-6 flex flex-wrap items-center gap-3 rounded-2xl border border-brand/30 bg-brand/[0.07] px-4 py-3 text-sm">
+        <Sparkles size={16} className="shrink-0 text-brand" />
+        <span className="min-w-0 flex-1">{isExample ? <><strong>Example loaded.</strong> The names are filled in. Just press <strong>Start</strong>, or edit anything first.</> : 'Using your own details.'}</span>
+        <button className="btn btn-ghost btn-sm" onClick={loadExample} disabled={isExample}>Load example</button>
+        <button className="btn btn-ghost btn-sm" onClick={clearAll}>Clear all</button>
+      </div>
 
       <ol className="mt-8 flex items-center gap-3">
         {STEPS.map((s, i) => (
@@ -213,13 +232,14 @@ export default function NewAnalysis() {
         </motion.div>
       </AnimatePresence>
 
-      <div className="mt-8 flex items-center justify-between">
+      <div className="mt-8 flex flex-wrap items-center justify-between gap-3">
         <button className="btn btn-ghost" disabled={step === 0} onClick={() => setStep((s) => s - 1)}><ArrowLeft size={14} /> Back</button>
-        {step < 2 ? (
-          <button className="btn btn-primary" disabled={!canNext} onClick={() => setStep((s) => s + 1)}>Next <ArrowRight size={14} /></button>
-        ) : (
-          <button className="btn btn-primary" disabled={create.isPending} onClick={() => create.mutate()}>{create.isPending ? <Spinner /> : <>Create &amp; prepare <ArrowRight size={14} /></>}</button>
-        )}
+        <div className="flex flex-wrap items-center gap-3">
+          {step < 2 && <button className="btn btn-ghost" disabled={!canNext} onClick={() => setStep((s) => s + 1)}>Next <ArrowRight size={14} /></button>}
+          <button className="btn btn-primary !px-7" disabled={create.isPending || !(layouts.length > 0 || withSubject)} onClick={() => create.mutate()}>
+            {create.isPending ? <Spinner /> : <>Start <ArrowRight size={14} /></>}
+          </button>
+        </div>
       </div>
     </div>
   )
