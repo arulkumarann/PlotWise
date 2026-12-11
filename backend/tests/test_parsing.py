@@ -82,3 +82,15 @@ def test_portal_option_matching():
     assert best_option(opts, "Thayur-B") == ("2", "Thayur-B")
     assert best_option(opts, "thayur b") == ("2", "Thayur-B")
     assert best_option(opts, "Nowhere") is None
+
+
+def test_rera_row_dash_style_and_old_registration_numbers():
+    cells = ["9", "TN/20/Layout/0001/2025\ndated 02-01-2025", "B.Sasikumar, Door 4", 
+             "Project Name: GOLDEN AURA Registration for layout of house sites with 46 Plots comprised in S.F.Nos: 12/1E, 12/1F2, 13/2A "
+             "\u2013 Nerkundram Village,Anambakkam Panchayat \u2013 Uthiramerur Panchayat Union/Taluk, Kancheepuram District.",
+             "x", "Completed", "Location of Site: Latitude-12.690751; Longitude-80.0;", "", "Completed"]
+    r = parse_rera_row(cells)
+    assert r["reg_no"] == "TN/20/Layout/0001/2025" and r["reg_date"].year == 2025
+    assert r["survey_numbers"] == ["12/1E", "12/1F2", "13/2A"]
+    assert (r["village"], r["taluk"], r["district"]) == ("Nerkundram", "Uthiramerur", "Kancheepuram")
+    assert r["plots"] == 46 and r["lat"] == 12.690751

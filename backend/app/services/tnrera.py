@@ -47,12 +47,18 @@ _PLACE_CUT = re.compile(r"\s+(?:Town\s+Panchayat|Panchayat|Village|Municipality|
 
 
 def _parse_place(details: str) -> tuple[list[str], str, str, str]:
-    """Pull survey numbers, village, taluk and district out of the free-text project description."""
-    m = re.search(r"comprised\s+in\s+(.+?)\s+of\s+(.+)$", details, re.I)
+    """Pull survey numbers, village, taluk and district out of the free-text project description.
+
+    Seen in the wild: '... comprised in S.Nos 1/2A, 3 of Karanai Panchayat/Village, Thiruporur Taluk, X District'
+    and '... comprised in S.F.Nos: 12/1E, 13/2A – Nerkundram Village,Anambakkam Panchayat – Uthiramerur Taluk, Y District'.
+    """
+    m = re.search(r"comprised\s+in\s+(.+)$", details, re.I)
     if not m:
         return [], "", "", ""
-    raw_surveys, place = m.group(1), m.group(2)
-    s = raw_surveys
+    body = m.group(1)
+    split = re.split(r"\s+(?:of|[\u2013\u2014-])\s+(?=[A-Za-z])", body, maxsplit=1)
+    s = split[0]
+    place = split[1] if len(split) > 1 else ""
     for _ in range(3):
         s2 = _SURVEY_PREFIX.sub("", s)
         if s2 == s:
@@ -60,12 +66,13 @@ def _parse_place(details: str) -> tuple[list[str], str, str, str]:
         s = s2
     surveys = [t.strip(" .&") for t in re.split(r"[,;&]|\band\b", s) if re.search(r"\d", t)]
     surveys = [re.sub(r"\s+", "", t) for t in surveys]
-    parts = [p.strip() for p in place.split(",")]
+    parts = [p.strip() for p in place.split(",") if p.strip()]
     village = _PLACE_CUT.split(parts[0])[0].strip(" .") if parts else ""
     taluk = district = ""
     for p in parts[1:]:
         if not taluk and re.search(r"\bTaluk", p, re.I):
-            taluk = re.split(r"\s+(?:Panchayat|Taluk)|/", p, flags=re.I)[0].strip(" .")
+            seg = re.split(r"\s+[\u2013\u2014-]\s+", p)[-1]  # 'Anambakkam Panchayat – Uthiramerur Panchayat Union/Taluk'
+            taluk = re.split(r"\s+(?:Panchayat|Taluk)|/", seg, flags=re.I)[0].strip(" .")
         if not district and re.search(r"\bDistrict", p, re.I):
             district = re.sub(r"\s*District.*$", "", p, flags=re.I).strip(" .")
     return surveys, village, taluk, district
@@ -96,7 +103,7 @@ def parse_rera_row(cells: list[str]) -> dict[str, Any] | None:
     if len(cells) < 5:
         return None
     reg_cell = cells[1]
-    m = re.search(r"TNRERA/[\w/]+", reg_cell)
+    m = re.search(r"(?:TNRERA|TN)/[\w/]+", reg_cell)
     if not m:
         return None
     reg_no = m.group(0)
@@ -174,11 +181,8 @@ def scrape_rera(progress: Callable[[str], None] | None = None, headless: bool = 
         opts = page.eval_on_selector("select[name=year]", "s=>[...s.options].map(o=>o.value)")
         for y in years or opts:
             say(f"Reading year {y}")
-            if str(page.eval_on_selector("select[name=year]", "s=>s.value")) != str(y):
-                page.select_option("select[name=year]", y)
-                page.wait_for_timeout(1500)
-                page.wait_for_load_state("load")
-                page.wait_for_selector("#example1", timeout=60000)
+            page.goto(f"{LIST_URL}?year={y}", wait_until="networkidle", timeout=90000)
+            page.wait_for_selector("#example1", timeout=60000)
             try:
                 page.select_option("select[name=example1_length]", "-1")
             except Exception:  # noqa: BLE001
