@@ -1,0 +1,296 @@
+"""TNRERA registered-layout list: scrape once into the DB, then search locally (name / radius)."""
+from __future__ import annotations
+
+import math
+import re
+from datetime import date, datetime
+from difflib import SequenceMatcher
+from typing import Any, Callable
+
+from sqlalchemy.orm import Session
+
+from ..models import ReraProject
+from .browser import browser_session
+
+LIST_URL = "https://rera.tn.gov.in/registered-layout/tn"
+
+
+# ---------------------------------------------------------------- parsing (pure)
+def dms_to_deg(raw: str | None) -> float | None:
+    """TNRERA prints either decimal degrees ('12.774072') or compact DDMMSS.s ('123730.5')."""
+    if not raw:
+        return None
+    m = re.fullmatch(r"\s*(\d+)(\.\d+)?\s*", raw)
+    if not m:
+        return None
+    if float(raw) < 1000:  # already decimal degrees
+        return round(float(raw), 6)
+    ip, frac = m.group(1), m.group(2) or ""
+    if len(ip) < 5:
+        return None
+    deg, mins, sec = int(ip[:-4]), int(ip[-4:-2]), float(ip[-2:] + frac)
+    if mins >= 60 or sec >= 60:
+        return None
+    return round(deg + mins / 60 + sec / 3600, 6)
+
+
+def norm_name(s: str) -> str:
+    s = s.lower()
+    s = re.sub(r"\b(phase|ph)\s*[-:]?\s*[ivx\d]+\b", " ", s)
+    s = re.sub(r"[^a-z0-9 ]+", " ", s)
+    return " ".join(s.split())
+
+
+
+_SURVEY_PREFIX = re.compile(r"^\s*(?:(?:S\.?\s*F\.?|S\.?|Survey)\s*\.?\s*(?:Nos?|no)\.?\s*[:.\-]?\s*)+", re.I)
+_PLACE_CUT = re.compile(r"\s+(?:Town\s+Panchayat|Panchayat|Village|Municipality|Corporation)\b|/|\(", re.I)
+
+
+def _parse_place(details: str) -> tuple[list[str], str, str, str]:
+    """Pull survey numbers, village, taluk and district out of the free-text project description."""
+    m = re.search(r"comprised\s+in\s+(.+?)\s+of\s+(.+)$", details, re.I)
+    if not m:
+        return [], "", "", ""
+    raw_surveys, place = m.group(1), m.group(2)
+    s = raw_surveys
+    for _ in range(3):
+        s2 = _SURVEY_PREFIX.sub("", s)
+        if s2 == s:
+            break
+        s = s2
+    surveys = [t.strip(" .&") for t in re.split(r"[,;&]|\band\b", s) if re.search(r"\d", t)]
+    surveys = [re.sub(r"\s+", "", t) for t in surveys]
+    parts = [p.strip() for p in place.split(",")]
+    village = _PLACE_CUT.split(parts[0])[0].strip(" .") if parts else ""
+    taluk = district = ""
+    for p in parts[1:]:
+        if not taluk and re.search(r"\bTaluk", p, re.I):
+            taluk = re.split(r"\s+(?:Panchayat|Taluk)|/", p, flags=re.I)[0].strip(" .")
+        if not district and re.search(r"\bDistrict", p, re.I):
+            district = re.sub(r"\s*District.*$", "", p, flags=re.I).strip(" .")
+    return surveys, village, taluk, district
+
+
+def base_surveys(tokens: list[str]) -> list[str]:
+    """['192/1A','2','4','193/1','200/12A'] -> ['192','193','200']: plain numbers after a slash token are sub-divisions."""
+    bases: list[str] = []
+    prev_slash = False
+    for t in tokens:
+        if "/" in t:
+            b = re.sub(r"\D.*$", "", t.split("/")[0])
+            prev_slash = True
+        elif re.fullmatch(r"\d+", t):
+            if prev_slash:
+                continue
+            b = t
+        else:
+            b = re.sub(r"\D.*$", "", t)
+            prev_slash = False
+        if b and b not in bases:
+            bases.append(b)
+    return bases
+
+
+def parse_rera_row(cells: list[str]) -> dict[str, Any] | None:
+    if len(cells) < 5:
+        return None
+    reg_cell = cells[1]
+    m = re.search(r"TNRERA/[\w/]+", reg_cell)
+    if not m:
+        return None
+    reg_no = m.group(0)
+    d = re.search(r"dated\s+(\d{2})-(\d{2})-(\d{4})", reg_cell)
+    reg_date = date(int(d.group(3)), int(d.group(2)), int(d.group(1))) if d else None
+    details = " ".join(cells[3].split())
+    name = ""
+    nm = re.search(r"Project Name:\s*(.+?)(?:\s+Registration for|$)", details)
+    if nm:
+        name = nm.group(1).strip(" .")
+    plots = None
+    pm = re.search(r"with\s+(\d+)\s+Plots?", details, re.I)
+    if pm:
+        plots = int(pm.group(1))
+    surveys, village, taluk, district = _parse_place(details)
+    other = " ".join(cells[6].split()) if len(cells) > 6 else ""
+    lat = lon = None
+    lm = re.search(r"Latitude\s*-?\s*([\d.]+)", other)
+    om = re.search(r"Longitude\s*-?\s*([\d.]+)", other)
+    if lm:
+        lat = dms_to_deg(lm.group(1))
+    if om:
+        lon = dms_to_deg(om.group(1))
+    comp_raw = cells[5].strip() if len(cells) > 5 else ""
+    completion = None
+    cd = re.search(r"(\d{2})[-/](\d{2})[-/](\d{4})", comp_raw)
+    if cd:
+        try:
+            completion = date(int(cd.group(3)), int(cd.group(2)), int(cd.group(1)))
+        except ValueError:
+            completion = None
+    status = (cells[8].strip() if len(cells) > 8 else "") or (comp_raw if not cd else "")
+    return {
+        "reg_no": reg_no,
+        "reg_date": reg_date,
+        "year": reg_date.year if reg_date else None,
+        "promoter": " ".join(cells[2].split()),
+        "project_name": name,
+        "name_norm": norm_name(name),
+        "plots": plots,
+        "survey_numbers": surveys,
+        "village": village,
+        "taluk": taluk,
+        "district": district,
+        "lat": lat,
+        "lon": lon,
+        "status": status,
+        "completion_date": completion,
+        "description": details[:1200],
+    }
+
+
+# ---------------------------------------------------------------- scraping
+def _wait_all_rows(page, timeout_s: int = 90) -> None:
+    """Wait until the DataTable shows every row ('Showing 1 to N of N entries')."""
+    import time
+
+    end = time.time() + timeout_s
+    while time.time() < end:
+        info = page.evaluate("(document.querySelector('#example1_info')||{}).innerText||''")
+        m = re.search(r"Showing\s+1\s+to\s+([\d,]+)\s+of\s+([\d,]+)", info)
+        rows = page.evaluate("document.querySelectorAll('#example1 tbody tr').length")
+        if m and m.group(1) == m.group(2) and rows >= int(m.group(2).replace(",", "")):
+            return
+        page.wait_for_timeout(700)
+
+
+def scrape_rera(progress: Callable[[str], None] | None = None, headless: bool = True, years: list[str] | None = None) -> list[dict[str, Any]]:
+    say = progress or (lambda _m: None)
+    rows_out: dict[str, dict[str, Any]] = {}
+    with browser_session(headless=headless, viewport=(1500, 1000)) as (_b, _c, page):
+        say("Opening TNRERA registered layouts")
+        page.goto(LIST_URL, wait_until="networkidle", timeout=90000)
+        page.wait_for_selector("#example1", timeout=60000)
+        opts = page.eval_on_selector("select[name=year]", "s=>[...s.options].map(o=>o.value)")
+        for y in years or opts:
+            say(f"Reading year {y}")
+            if str(page.eval_on_selector("select[name=year]", "s=>s.value")) != str(y):
+                page.select_option("select[name=year]", y)
+                page.wait_for_timeout(1500)
+                page.wait_for_load_state("load")
+                page.wait_for_selector("#example1", timeout=60000)
+            try:
+                page.select_option("select[name=example1_length]", "-1")
+            except Exception:  # noqa: BLE001
+                pass
+            _wait_all_rows(page)
+            cells = page.evaluate(
+                "[...document.querySelectorAll('#example1 tbody tr')].map(r=>[...r.cells].map(c=>c.innerText.trim()))"
+            )
+            n = 0
+            for c in cells:
+                p = parse_rera_row(c)
+                if p:
+                    rows_out[p["reg_no"]] = p
+                    n += 1
+            say(f"Year {y}: {n} layouts")
+    return list(rows_out.values())
+
+
+def upsert_rera(db: Session, rows: list[dict[str, Any]]) -> int:
+    existing = {r.reg_no for r in db.query(ReraProject.reg_no).all()}
+    for r in rows:
+        if r["reg_no"] in existing:
+            obj = db.get(ReraProject, r["reg_no"])
+            for k, v in r.items():
+                setattr(obj, k, v)
+        else:
+            db.add(ReraProject(**r))
+    db.commit()
+    return len(rows)
+
+
+# ---------------------------------------------------------------- local search
+def similarity(a: str, b: str) -> float:
+    a, b = norm_name(a), norm_name(b)
+    if not a or not b:
+        return 0.0
+    if a == b:
+        return 1.0
+    r = SequenceMatcher(None, a, b).ratio()
+    ta, tb = set(a.split()), set(b.split())
+    if ta and tb:
+        overlap = len(ta & tb) / min(len(ta), len(tb))
+        if a in b or b in a:
+            r = max(r, 0.9)
+        r = max(r, 0.5 * r + 0.5 * overlap * (0.9 if overlap < 1 else 1.0))
+    return round(r, 3)
+
+
+def find_by_name(db: Session, name: str, limit: int = 8, min_score: float = 0.55, hint_village: str = "") -> list[tuple[float, ReraProject]]:
+    q = norm_name(name)
+    if not q:
+        return []
+    toks = q.split()
+    # cheap SQL pre-filter on the longest token, then score in Python
+    anchor = max(toks, key=len)
+    cands = db.query(ReraProject).filter(ReraProject.name_norm.contains(anchor)).limit(500).all()
+    scored = []
+    for p in cands:
+        s = similarity(name, p.project_name)
+        if hint_village and p.village and hint_village.lower() in p.village.lower():
+            s = min(1.0, s + 0.05)
+        if s >= min_score:
+            scored.append((s, p))
+    scored.sort(key=lambda x: -x[0])
+    return scored[:limit]
+
+
+def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    r = 6371.0088
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dphi, dl = p2 - p1, math.radians(lon2 - lon1)
+    a = math.sin(dphi / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.asin(math.sqrt(a))
+
+
+def nearby(db: Session, lat: float, lon: float, radius_km: float, limit: int = 200) -> list[tuple[float, ReraProject]]:
+    dlat = radius_km / 110.574
+    dlon = radius_km / (111.320 * max(0.1, math.cos(math.radians(lat))))
+    rows = (
+        db.query(ReraProject)
+        .filter(ReraProject.lat.isnot(None), ReraProject.lon.isnot(None))
+        .filter(ReraProject.lat.between(lat - dlat, lat + dlat), ReraProject.lon.between(lon - dlon, lon + dlon))
+        .all()
+    )
+    out = []
+    for p in rows:
+        d = haversine_km(lat, lon, p.lat, p.lon)
+        if d <= radius_km:
+            out.append((round(d, 2), p))
+    out.sort(key=lambda x: x[0])
+    return out[:limit]
+
+
+def rera_to_layout_fields(p: ReraProject) -> dict[str, Any]:
+    return {
+        "developer": _developer_from_promoter(p.promoter),
+        "project_name": p.project_name,
+        "rera_no": p.reg_no,
+        "launched_units": p.plots,
+        "survey_numbers": list(p.survey_numbers or []),
+        "village": p.village,
+        "taluk": p.taluk,
+        "district": p.district,
+        "lat": p.lat,
+        "lon": p.lon,
+        "launch_date": p.reg_date,
+        "completion_date": p.completion_date,
+        "current_status": p.status if p.status and not re.search(r"\d", p.status) else "",
+    }
+
+
+def _developer_from_promoter(promoter: str) -> str:
+    # "M/s.MATRIX SHELTERS, Door No.12/6, ..." -> "MATRIX SHELTERS" ; "A PADMANABAN, Door No..." -> "A PADMANABAN"
+    first = re.split(r",|\bDoor\b|\bNo\.?\s*\d", promoter or "", maxsplit=1)[0]
+    first = re.sub(r"^\s*M/s\.?\s*", "", first, flags=re.I).strip(" .")
+    return first.title() if first.isupper() else first

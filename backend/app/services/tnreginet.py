@@ -1,0 +1,338 @@
+"""TNREGINET free "View EC" automation (Playwright, sync API, run in a worker thread).
+
+Everything is automated except the CAPTCHA: the image is handed to `ask_captcha`, which queues it
+for a person to type in the web UI. The worker never tries to solve or bypass it.
+"""
+from __future__ import annotations
+
+import base64
+import contextlib
+import re
+import time
+from dataclasses import dataclass, field
+from difflib import SequenceMatcher
+from pathlib import Path
+from typing import Callable
+
+from playwright.sync_api import BrowserContext, Page
+
+from .browser import browser_session
+
+PORTAL = "https://tnreginet.gov.in/portal/"
+EC_MENU_JS = (
+    'menuAct("webHP?requestType=ApplicationRH&actionVal=openEncumbranceCertSearch'
+    '&screenId=8400001&scenarioId=2&menuCode=8400010&auditUSFlag=true")'
+)
+_OPTION_RE = re.compile(r"<option value='([^']*)'>([^<]*)</option>")
+
+
+class PortalError(RuntimeError):
+    pass
+
+
+@dataclass
+class CaptchaAnswer:
+    action: str  # answer | refresh | skip | cancel
+    text: str = ""
+
+
+@dataclass
+class ECRunSpec:
+    zone: str
+    district: str
+    sro: str
+    items: list[dict[str, str]]  # [{village, survey, sub}]
+    start_date: str  # dd-Mon-yyyy
+    end_date: str
+    village_type: str = "registration"
+
+
+@dataclass
+class ECRunOptions:
+    out_dir: Path
+    basename: str
+    headless: bool = True
+    timeout_s: int = 90
+    captcha_retries: int = 3
+
+
+@dataclass
+class ECRunResult:
+    status: str  # done | empty | failed | skipped | cancelled
+    message: str = ""
+    pdf_path: str = ""
+    html_path: str = ""
+    debug: list[str] = field(default_factory=list)
+
+
+# ---------------------------------------------------------------- option matching
+def _norm(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", s.lower())
+
+
+def best_option(options: list[tuple[str, str]], wanted: str, cutoff: float = 0.8) -> tuple[str, str] | None:
+    w = _norm(wanted)
+    if not w:
+        return None
+    cands = [(v, l) for v, l in options if v not in ("-1", "") and _norm(l)]
+    for v, l in cands:
+        if _norm(l) == w:
+            return v, l
+    for v, l in cands:  # 'Thayur' vs 'Thayur-B'
+        n = _norm(l)
+        if n.startswith(w) or w.startswith(n):
+            return v, l
+    scored = sorted(((SequenceMatcher(None, w, _norm(l)).ratio(), v, l) for v, l in cands), reverse=True)
+    if scored and scored[0][0] >= cutoff:
+        return scored[0][1], scored[0][2]
+    return None
+
+
+def parse_options(html: str) -> list[tuple[str, str]]:
+    return [(v, l.strip()) for v, l in _OPTION_RE.findall(html)]
+
+
+def read_options(page: Page, sel: str) -> list[tuple[str, str]]:
+    return page.eval_on_selector(sel, "s=>[...s.options].map(o=>[o.value,o.text.trim()])")
+
+
+# ---------------------------------------------------------------- portal navigation
+def open_ec_form(page: Page, timeout_ms: int = 60000) -> None:
+    page.goto(PORTAL, wait_until="domcontentloaded", timeout=timeout_ms)
+    page.wait_for_function("typeof changeLanguage==='function'", timeout=timeout_ms)
+    page.evaluate("changeLanguage('en')")
+    page.wait_for_url(re.compile(r"UserLocaleID=en"), timeout=timeout_ms)
+    page.wait_for_load_state("load", timeout=timeout_ms)
+    page.wait_for_function("typeof menuAct==='function'", timeout=timeout_ms)
+    page.evaluate(EC_MENU_JS)
+    page.wait_for_selector("#cmb_Zone", state="attached", timeout=timeout_ms)
+    page.wait_for_function("document.querySelector('#cmb_Zone').options.length>1", timeout=timeout_ms)
+    dismiss_popups(page)
+
+
+def dismiss_popups(page: Page) -> None:
+    with contextlib.suppress(Exception):
+        page.locator("button.close, .modal .close, [aria-label=Close], .modal-header .btn-close").first.click(timeout=2500)
+    page.evaluate(
+        "()=>document.querySelectorAll('.modal-backdrop').forEach(e=>e.style.display='none')"
+    )
+
+
+def _select_when_ready(page: Page, sel: str, wanted: str, timeout_s: int, what: str) -> str:
+    end = time.time() + timeout_s
+    last: list[tuple[str, str]] = []
+    while time.time() < end:
+        last = read_options(page, sel)
+        hit = best_option(last, wanted)
+        if hit:
+            page.select_option(sel, value=hit[0])
+            return hit[1]
+        page.wait_for_timeout(500)
+    sample = ", ".join(l for _, l in last[1:12])
+    raise PortalError(f"{what} '{wanted}' not found on the portal. Available: {sample or 'none loaded'}")
+
+
+def _survey_rows(page: Page) -> int:
+    return page.evaluate(
+        """()=>{const t=[...document.querySelectorAll('table')].find(t=>t.offsetWidth&&/Survey No\\./.test(t.innerText)&&/Action/.test(t.innerText));
+        return t? t.querySelectorAll('tr').length : 0}"""
+    )
+
+
+def _inline_alerts(page: Page) -> str:
+    return page.evaluate(
+        """()=>[...document.querySelectorAll('.alertmsg,.error,.alert,[class*=err]')].filter(e=>e.offsetWidth&&e.innerText.trim()).map(e=>e.innerText.trim()).join(' | ')"""
+    )
+
+
+def fill_form(page: Page, spec: ECRunSpec, timeout_s: int, log: Callable[[str], None]) -> None:
+    if spec.village_type == "revenue":
+        page.evaluate("()=>document.querySelector('#REVENUE_VILLAGE').click()")
+        page.wait_for_timeout(800)
+    zone = _select_when_ready(page, "#cmb_Zone", spec.zone, timeout_s, "Zone")
+    dist = _select_when_ready(page, "#cmb_District", spec.district, timeout_s, "District")
+    sro = _select_when_ready(page, "#cmb_SroName", spec.sro, timeout_s, "Sub Registrar Office")
+    log(f"Portal selection: {zone} > {dist} > {sro}")
+    for it in spec.items:
+        before = _survey_rows(page)
+        _select_when_ready(page, "#cmb_Village", it["village"], timeout_s, "Village")
+        page.fill("#txt_SurveyNo", str(it["survey"]))
+        page.fill("#txt_SubDivisionNo", str(it.get("sub") or ""))
+        page.click("#btn_AddSurvey")
+        try:
+            page.wait_for_function(
+                f"""()=>{{const t=[...document.querySelectorAll('table')].find(t=>t.offsetWidth&&/Survey No\\./.test(t.innerText)&&/Action/.test(t.innerText));
+                return t && t.querySelectorAll('tr').length>{before}}}""",
+                timeout=8000,
+            )
+        except Exception:  # noqa: BLE001
+            raise PortalError(f"Could not add survey {it['survey']} ({it['village']}): {_inline_alerts(page) or 'no confirmation from portal'}") from None
+        log(f"Added {it['village']} / survey {it['survey']}")
+    # dates last: the form clears them whenever a survey is added
+    page.evaluate(
+        """([s,e])=>{for(const [id,v] of [['txt_PeriodStartDt',s],['txt_PeriodEndDt',e]]){const el=document.getElementById(id); el.value=v;
+        el.dispatchEvent(new Event('change',{bubbles:true}));}}""",
+        [spec.start_date, spec.end_date],
+    )
+
+
+def captcha_png(page: Page, timeout_ms: int = 15000) -> bytes:
+    page.wait_for_function(
+        "(()=>{const i=document.querySelector('#captcha'); return !!i && i.complete && i.naturalWidth>0})()", timeout=timeout_ms
+    )
+    return page.locator("#captcha").screenshot()
+
+
+def refresh_captcha(page: Page) -> None:
+    old = page.get_attribute("#captcha", "src")
+    page.click("#refresh")
+    with contextlib.suppress(Exception):
+        page.wait_for_function(
+            "(o)=>document.querySelector('#captcha').getAttribute('src')!==o", arg=old, timeout=8000
+        )
+    page.wait_for_timeout(400)
+
+
+def _clear_stale_messages(page: Page) -> None:
+    page.evaluate(
+        """()=>{for(const e of document.querySelectorAll('*')){ if(e.children.length===0 && /valid captcha/i.test(e.textContent||'')) e.textContent=''; }}"""
+    )
+
+
+_RESULT_RE = re.compile(r"certificate of encumbrance", re.I)
+_EMPTY_RE = re.compile(r"no (?:records?|data|encumbrances?|documents?) (?:found|available|exist)", re.I)
+
+
+def _wait_outcome(page: Page, ctx: BrowserContext, timeout_s: int, cancelled: Callable[[], bool], downloads: list) -> tuple[str, Page | None]:
+    end = time.time() + timeout_s
+    time.sleep(1.0)
+    while time.time() < end:
+        if cancelled():
+            return "cancel", None
+        if downloads:
+            return "download", None
+        for pg in reversed(ctx.pages):
+            try:
+                txt = pg.inner_text("body", timeout=2500)
+            except Exception:  # noqa: BLE001
+                continue
+            if pg is page and re.search(r"valid captcha", txt, re.I):
+                return "captcha_invalid", pg
+            if _RESULT_RE.search(txt) and re.search(r"Document No|Sr\.|Nature", txt, re.I):
+                return "result", pg
+            if pg is page and _EMPTY_RE.search(txt):
+                return "empty", pg
+        time.sleep(0.8)
+    return "timeout", page
+
+
+def _isolate_result(pg: Page) -> None:
+    """Hide everything except the EC block so the printed PDF is just the certificate."""
+    pg.evaluate(
+        """()=>{
+          const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
+          let n, el=null;
+          while((n=walker.nextNode())){ if(/certificate of encumbrance/i.test(n.nodeValue)){ el=n.parentElement; break; } }
+          if(!el) return;
+          while(el && el!==document.body && !el.querySelector('table')) el=el.parentElement;
+          let cur=el;
+          while(cur && cur!==document.body){ for(const c of cur.parentElement.children){ if(c!==cur) c.style.display='none'; } cur=cur.parentElement; }
+        }"""
+    )
+
+
+def _print_pdf(ctx: BrowserContext, pg: Page) -> bytes:
+    cdp = ctx.new_cdp_session(pg)
+    res = cdp.send(
+        "Page.printToPDF",
+        {"printBackground": True, "paperWidth": 8.27, "paperHeight": 11.69, "marginTop": 0.4, "marginBottom": 0.4,
+         "marginLeft": 0.3, "marginRight": 0.3},
+    )
+    return base64.b64decode(res["data"])
+
+
+# ---------------------------------------------------------------- main entry
+def run_ec_search(
+    spec: ECRunSpec,
+    opts: ECRunOptions,
+    ask_captcha: Callable[[bytes, int], CaptchaAnswer],
+    log: Callable[[str], None],
+    cancelled: Callable[[], bool],
+) -> ECRunResult:
+    opts.out_dir.mkdir(parents=True, exist_ok=True)
+    timeout_ms = opts.timeout_s * 1000
+    downloads: list[Path] = []
+    with browser_session(headless=opts.headless) as (_browser, ctx, page):
+        page.set_default_timeout(timeout_ms)
+        page.on("dialog", lambda d: (log(f"Portal says: {d.message}"), d.accept()))
+        page.on("download", lambda dl: downloads.append(_save_download(dl, opts)))
+        try:
+            log("Opening TNREGINET")
+            open_ec_form(page, timeout_ms)
+            fill_form(page, spec, min(opts.timeout_s, 30), log)
+            attempt = 0
+            while attempt < opts.captcha_retries:
+                if cancelled():
+                    return ECRunResult("cancelled", "Cancelled")
+                attempt += 1
+                png = captcha_png(page)
+                while True:
+                    ans = ask_captcha(png, attempt)
+                    if ans.action == "refresh":
+                        refresh_captcha(page)
+                        png = captcha_png(page)
+                        continue
+                    break
+                if ans.action == "cancel":
+                    return ECRunResult("cancelled", "Cancelled while waiting for CAPTCHA")
+                if ans.action == "skip":
+                    return ECRunResult("skipped", "CAPTCHA skipped by user")
+                page.fill("#txt_Captcha", ans.text.strip())
+                _clear_stale_messages(page)
+                page.click("#btn_SearchDoc")
+                log("Search submitted")
+                outcome, pg = _wait_outcome(page, ctx, opts.timeout_s, cancelled, downloads)
+                if outcome == "cancel":
+                    return ECRunResult("cancelled", "Cancelled")
+                if outcome == "captcha_invalid":
+                    log("CAPTCHA was rejected — queuing a fresh one")
+                    with contextlib.suppress(Exception):
+                        refresh_captcha(page)
+                    continue
+                if outcome == "download":
+                    return ECRunResult("done", "EC downloaded", pdf_path=str(downloads[0]))
+                if outcome == "empty":
+                    return ECRunResult("empty", "The portal reports no records for this search")
+                if outcome == "result" and pg is not None:
+                    html_path = opts.out_dir / f"{opts.basename}.html"
+                    html_path.write_text(pg.content(), encoding="utf-8")
+                    _isolate_result(pg)
+                    pdf_path = opts.out_dir / f"{opts.basename}.pdf"
+                    pdf_path.write_bytes(_print_pdf(ctx, pg))
+                    return ECRunResult("done", "EC retrieved", pdf_path=str(pdf_path), html_path=str(html_path))
+                dbg = _debug_dump(page, opts, "timeout")
+                return ECRunResult("failed", "The portal answered in a way I do not recognise (debug files saved).", debug=dbg)
+            return ECRunResult("failed", f"CAPTCHA rejected {opts.captcha_retries} times")
+        except PortalError as e:
+            return ECRunResult("failed", str(e), debug=_debug_dump(page, opts, "portal"))
+        except Exception as e:  # noqa: BLE001
+            return ECRunResult("failed", f"{type(e).__name__}: {str(e)[:240]}", debug=_debug_dump(page, opts, "error"))
+
+
+def _save_download(dl, opts: ECRunOptions) -> Path:
+    target = opts.out_dir / f"{opts.basename}.pdf"
+    dl.save_as(str(target))
+    return target
+
+
+def _debug_dump(page: Page, opts: ECRunOptions, tag: str) -> list[str]:
+    files: list[str] = []
+    with contextlib.suppress(Exception):
+        p = opts.out_dir / f"{opts.basename}_{tag}.png"
+        page.screenshot(path=str(p), full_page=True)
+        files.append(str(p))
+    with contextlib.suppress(Exception):
+        h = opts.out_dir / f"{opts.basename}_{tag}.html"
+        h.write_text(page.content(), encoding="utf-8")
+        files.append(str(h))
+    return files
