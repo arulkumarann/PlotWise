@@ -1,17 +1,20 @@
 """Process-level settings read from the environment / .env (secrets live here)."""
 from __future__ import annotations
 
+import os
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parents[2]
+# PLOTWISE_ENV_FILE lets tests (or other deployments) point at a different env file.
+ENV_FILES = (Path(os.environ["PLOTWISE_ENV_FILE"]),) if os.environ.get("PLOTWISE_ENV_FILE") else (ROOT / ".env", ROOT / "backend" / ".env")
 
 
 class Env(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=(ROOT / ".env", ROOT / "backend" / ".env"),
+        env_file=ENV_FILES,
         extra="ignore",
         case_sensitive=False,
     )
@@ -25,6 +28,15 @@ class Env(BaseSettings):
     data_dir: Path = ROOT / "data"
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8000"
     headless: bool = True
+
+    @classmethod
+    def settings_customise_sources(
+        cls, settings_cls: type[BaseSettings], init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource, dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        # The project's .env wins over variables already set in the OS (a stale global key must not shadow it).
+        return init_settings, dotenv_settings, env_settings, file_secret_settings
 
     @property
     def cors_list(self) -> list[str]:

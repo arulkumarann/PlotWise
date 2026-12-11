@@ -5,6 +5,7 @@ from pathlib import Path
 
 # Isolated database + data dir, set before the app is imported
 _tmp = Path(tempfile.mkdtemp(prefix="plotwise-test-"))
+os.environ["PLOTWISE_ENV_FILE"] = str(_tmp / "no.env")  # never read the real .env in tests
 os.environ["DATABASE_URL"] = f"sqlite:///{(_tmp / 'test.db').as_posix()}"
 os.environ["DATA_DIR"] = str(_tmp)
 os.environ["GEMINI_API_KEY"] = ""
