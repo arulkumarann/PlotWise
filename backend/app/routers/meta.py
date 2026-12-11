@@ -1,0 +1,136 @@
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from ..config import env
+from ..db import get_db
+from ..models import GeoVillage, ReraProject
+from ..progress import stage_catalog
+from ..services import gemini, pipeline, tngis, tnrera
+from ..settings_schema import SCHEMA, effective, reset_values, save_values
+
+router = APIRouter(prefix="/api", tags=["meta"])
+
+
+@router.get("/health")
+def health():
+    return {"ok": True}
+
+
+@router.get("/meta")
+def meta():
+    e = env()
+    return {
+        "stages": stage_catalog(),
+        "env": {"gemini": e.has_gemini, "tngis_credentials": e.has_tngis, "tngis_calibrated": tngis.status()["calibrated"]},
+        "counts": pipeline.data_counts(),
+        "sync": pipeline.SYNC,
+    }
+
+
+# ------------------------------------------------------------------ settings
+@router.get("/settings")
+def get_settings(db: Session = Depends(get_db)):
+    return {"schema": SCHEMA, "values": effective(db)}
+
+
+@router.put("/settings")
+def put_settings(values: dict[str, Any], db: Session = Depends(get_db)):
+    return {"schema": SCHEMA, "values": save_values(db, values)}
+
+
+@router.post("/settings/reset")
+def reset_settings(db: Session = Depends(get_db)):
+    reset_values(db)
+    return {"schema": SCHEMA, "values": effective(db)}
+
+
+# ------------------------------------------------------------------ data sources
+@router.get("/data/status")
+def data_status():
+    return {"counts": pipeline.data_counts(), "sync": pipeline.SYNC}
+
+
+@router.post("/data/{kind}/sync")
+def start_sync(kind: str):
+    if kind not in ("rera", "geo"):
+        raise HTTPException(404, "Unknown data source")
+    fn = pipeline.sync_rera if kind == "rera" else pipeline.sync_geo
+
+    def job(_ev):
+        try:
+            fn()
+        except Exception:  # noqa: BLE001  (state is kept in SYNC)
+            pass
+
+    if not pipeline.jobs.start(f"sync:{kind}", job):
+        raise HTTPException(409, "Already syncing")
+    return {"ok": True}
+
+
+@router.get("/geo/zones")
+def zones(db: Session = Depends(get_db)):
+    q = db.query(GeoVillage.zone_id, GeoVillage.zone).distinct().order_by(GeoVillage.zone)
+    return [{"id": a, "name": b} for a, b in q.all()]
+
+
+@router.get("/geo/districts")
+def districts(zone: str, db: Session = Depends(get_db)):
+    q = db.query(GeoVillage.district_id, GeoVillage.district).filter(GeoVillage.zone == zone).distinct().order_by(GeoVillage.district)
+    return [{"id": a, "name": b} for a, b in q.all()]
+
+
+@router.get("/geo/sros")
+def sros(zone: str, district: str, db: Session = Depends(get_db)):
+    q = (db.query(GeoVillage.sro_id, GeoVillage.sro).filter(GeoVillage.zone == zone, GeoVillage.district == district)
+         .distinct().order_by(GeoVillage.sro))
+    return [{"id": a, "name": b} for a, b in q.all()]
+
+
+@router.get("/geo/villages")
+def villages(zone: str, district: str, sro: str, db: Session = Depends(get_db)):
+    q = (db.query(GeoVillage.village_id, GeoVillage.village)
+         .filter(GeoVillage.zone == zone, GeoVillage.district == district, GeoVillage.sro == sro).order_by(GeoVillage.village))
+    return [{"id": a, "name": b} for a, b in q.all()]
+
+
+# ------------------------------------------------------------------ layout discovery
+def _rera_item(p: ReraProject, dist: float | None = None, score: float | None = None) -> dict[str, Any]:
+    return {
+        "reg_no": p.reg_no, "project_name": p.project_name, "developer": tnrera._developer_from_promoter(p.promoter),
+        "village": p.village, "taluk": p.taluk, "district": p.district, "plots": p.plots, "lat": p.lat, "lon": p.lon,
+        "reg_date": p.reg_date.isoformat() if p.reg_date else None, "survey_numbers": p.survey_numbers or [],
+        "distance_km": dist, "score": score,
+    }
+
+
+@router.get("/rera/search")
+def rera_search(q: str = Query(min_length=2), db: Session = Depends(get_db)):
+    return [_rera_item(p, score=s) for s, p in tnrera.find_by_name(db, q, limit=10, min_score=0.45)]
+
+
+@router.get("/rera/nearby")
+def rera_nearby(lat: float, lon: float, radius: float = 10, db: Session = Depends(get_db)):
+    return [_rera_item(p, dist=d) for d, p in tnrera.nearby(db, lat, lon, radius)]
+
+
+class GeminiSuggest(BaseModel):
+    area: str = ""
+    lat: float | None = None
+    lon: float | None = None
+    radius_km: float = 10
+
+
+@router.post("/suggest/gemini")
+def suggest_gemini(body: GeminiSuggest, db: Session = Depends(get_db)):
+    if not env().has_gemini:
+        raise HTTPException(400, "GEMINI_API_KEY is not set")
+    model = effective(db)["gemini.model"]
+    try:
+        return gemini.suggest_layouts(body.area, body.lat, body.lon, body.radius_km, model)
+    except gemini.GeminiError as e:
+        raise HTTPException(502, str(e)) from None
