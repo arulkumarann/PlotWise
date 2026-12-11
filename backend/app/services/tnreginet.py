@@ -15,7 +15,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Callable
 
-from playwright.sync_api import BrowserContext, Page
+from playwright.sync_api import BrowserContext, Locator, Page
 
 from . import ec_dates as D
 from .browser import browser_session
@@ -284,31 +284,90 @@ def _clear_stale_messages(page: Page) -> None:
     )
 
 
-_RESULT_RE = re.compile(r"certificate of encumbrance", re.I)
-_EMPTY_RE = re.compile(r"no (?:records?|data|encumbrances?|documents?) (?:found|available|exist)", re.I)
+_RESULT_RE = re.compile(r"certificate of encumbrance", re.I)  # legacy: certificate rendered as HTML
+_NO_DOCS_RE = re.compile(r"no documents registered|no (?:records?|data|encumbrances?|documents?) (?:found|available|exist)", re.I)
+_ACK_RE = re.compile(r"pdf has been generated successfully", re.I)
+PDF_LINK = 'a[href*="actionVal=dwnLoadPdf"]'
 
 
-def _wait_outcome(page: Page, ctx: BrowserContext, timeout_s: int, cancelled: Callable[[], bool], downloads: list) -> tuple[str, Page | None]:
+def _page_text(pg: Page) -> str:
+    """Visible text of the page and of any frame in it."""
+    parts: list[str] = []
+    for fr in pg.frames:
+        try:
+            parts.append(fr.inner_text("body", timeout=2000))
+        except Exception:  # noqa: BLE001
+            continue
+    return "\n".join(parts)
+
+
+def _portal_dialog(pg: Page) -> tuple[str, "Locator"] | None:
+    """The portal's own modal messages ('smoke' alerts) with an Ok button, e.g. the data-availability confirmation."""
+    try:
+        d = pg.locator(".smoke-base.smoke-visible")
+        if d.count() == 0:
+            return None
+        text = " ".join(d.first.inner_text(timeout=1500).split())
+        return re.sub(r"\s*Ok$", "", text).strip(), d.first.locator(".dialog-buttons button").first
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _wait_outcome(
+    page: Page, ctx: BrowserContext, timeout_s: int, cancelled: Callable[[], bool], downloads: list,
+    log: Callable[[str], None] | None = None, seen: list[str] | None = None,
+) -> tuple[str, Page | None]:
+    """After Search: press Ok on the portal's dialog at once, then wait for what the real portal does next:
+    'pdf'   the Acknowledgement page with the 'Click here to download PDF' link (documents were found)
+    'empty' 'No Documents registered during the Search Period.'
+    'captcha_invalid', 'cancel', or 'timeout'."""
     end = time.time() + timeout_s
-    time.sleep(1.0)
     while time.time() < end:
         if cancelled():
             return "cancel", None
         if downloads:
             return "download", None
+        dlg = _portal_dialog(page)
+        if dlg:
+            text, button = dlg
+            with contextlib.suppress(Exception):
+                button.click(timeout=3000)  # confirm immediately: this is what moves the portal on to the acknowledgement
+            if seen is not None:
+                seen.append(text)
+            if re.search(r"captcha", text, re.I):
+                return "captcha_invalid", page
+            if _NO_DOCS_RE.search(text):
+                return "empty", page
+            if log:
+                log(f"Portal: {text[:140]}")
+            continue
         for pg in reversed(ctx.pages):
-            try:
-                txt = pg.inner_text("body", timeout=2500)
-            except Exception:  # noqa: BLE001
+            with contextlib.suppress(Exception):
+                if pg.locator(PDF_LINK).count():
+                    return "pdf", pg
+            txt = _page_text(pg)
+            if not txt:
                 continue
             if pg is page and re.search(r"valid captcha", txt, re.I):
                 return "captcha_invalid", pg
             if _RESULT_RE.search(txt) and re.search(r"Document No|Sr\.|Nature", txt, re.I):
                 return "result", pg
-            if pg is page and _EMPTY_RE.search(txt):
+            if pg is page and _NO_DOCS_RE.search(txt):
                 return "empty", pg
-        time.sleep(0.8)
+        time.sleep(0.3)
     return "timeout", page
+
+
+def _download_pdf(ctx: BrowserContext, pg: Page, target: Path) -> Path:
+    """Fetch the portal-generated EC through the same browser session (the link is bound to it) and verify it is a PDF."""
+    href = pg.locator(PDF_LINK).first.get_attribute("href")
+    url = pg.evaluate("(h)=>new URL(h, document.baseURI).href", href)
+    r = ctx.request.get(url, timeout=60000)
+    body = r.body()
+    if not r.ok or not body.startswith(b"%PDF"):
+        raise PortalError(f"The portal's PDF link did not return a PDF (HTTP {r.status}, {len(body)} bytes)")
+    target.write_bytes(body)
+    return target
 
 
 def _isolate_result(pg: Page) -> None:
@@ -399,7 +458,8 @@ def _run_ec_search(
                 _clear_stale_messages(page)
                 page.click("#btn_SearchDoc")
                 log("Search submitted")
-                outcome, pg = _wait_outcome(page, ctx, opts.timeout_s, cancelled, downloads)
+                dialogs: list[str] = []
+                outcome, pg = _wait_outcome(page, ctx, opts.timeout_s, cancelled, downloads, log, dialogs)
                 if outcome == "cancel":
                     return ECRunResult("cancelled", "Cancelled")
                 if outcome == "captcha_invalid":
@@ -407,10 +467,14 @@ def _run_ec_search(
                     with contextlib.suppress(Exception):
                         refresh_captcha(page)
                     continue
+                if outcome == "pdf" and pg is not None:
+                    path = _download_pdf(ctx, pg, opts.out_dir / f"{opts.basename}.pdf")
+                    log(f"EC PDF downloaded ({path.stat().st_size // 1024} KB)")
+                    return ECRunResult("done", "EC PDF downloaded from the portal", pdf_path=str(path))
                 if outcome == "download":
                     return ECRunResult("done", "EC downloaded", pdf_path=str(downloads[0]))
                 if outcome == "empty":
-                    return ECRunResult("empty", "The portal reports no records for this search")
+                    return ECRunResult("empty", "No documents registered for these surveys in the searched period")
                 if outcome == "result" and pg is not None:
                     html_path = opts.out_dir / f"{opts.basename}.html"
                     html_path.write_text(pg.content(), encoding="utf-8")
@@ -419,9 +483,9 @@ def _run_ec_search(
                     pdf_path.write_bytes(_print_pdf(ctx, pg))
                     return ECRunResult("done", "EC retrieved", pdf_path=str(pdf_path), html_path=str(html_path))
                 dbg = _debug_dump(page, opts, "timeout")
-                said = _inline_alerts(page)
+                said = (dialogs[-1] if dialogs else "") or _inline_alerts(page)
                 hint = f" The portal says: {said[:140]}" if said else ""
-                return ECRunResult("failed", f"The portal did not return a certificate after the search.{hint} (debug files saved)", debug=dbg)
+                return ECRunResult("failed", f"The portal did not return the EC after the search.{hint} (debug files saved)", debug=dbg)
             return ECRunResult("failed", f"CAPTCHA rejected {opts.captcha_retries} times")
         except PortalError as e:
             return ECRunResult("failed", str(e), debug=_debug_dump(page, opts, "portal"))
