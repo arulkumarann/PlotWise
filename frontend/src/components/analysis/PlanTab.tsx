@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, FileUp, Plus, Save, Trash2, X } from 'lucide-react'
+import { AlertTriangle, ChevronDown, ExternalLink, FileText, FileUp, Plus, Save, Trash2, X } from 'lucide-react'
 import clsx from 'clsx'
-import { api, type Detail, type Layout, type PlanEntry } from '../../lib/api'
+import { api, type Detail, type ECTask, type Layout, type PlanEntry } from '../../lib/api'
 import { date as fdate, num } from '../../lib/format'
 import { ChipInput } from '../editors'
 import { Spinner, useToast } from '../ui'
@@ -92,7 +92,50 @@ function Facts({ layout: l }: { layout: Layout }) {
   )
 }
 
-function LayoutCard({ layout, analysisId, locked }: { layout: Layout; analysisId: string; locked: boolean }) {
+/** What one saved EC covers, in words: villages and surveys, the period, and how many entries it held. */
+function ecLabel(t: ECTask): string {
+  if (t.message.startsWith('Uploaded EC')) return `${t.message.replace(/^Uploaded EC \(?|\)$/g, '') || 'Uploaded file'} · uploaded · ${t.entry_count} entries`
+  const where = [...new Set(t.items.map((i) => i.village).filter(Boolean))].join(', ') || t.sro
+  const surveys = t.items.map((i) => i.survey).filter(Boolean).slice(0, 4).join(', ')
+  return `${where}${surveys ? ` · S.No ${surveys}` : ''}${t.start_date ? ` · ${t.start_date} → ${t.end_date}` : ''} · ${t.entry_count} entries`
+}
+
+/** Opens the saved EC certificate(s) of a layout in a new tab. One file opens directly; several give a short list. */
+function ViewEC({ tasks }: { tasks: ECTask[] }) {
+  const [open, setOpen] = useState(false)
+  const box = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const close = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false) }
+    document.addEventListener('mousedown', close)
+    return () => document.removeEventListener('mousedown', close)
+  }, [open])
+
+  if (tasks.length === 0) {
+    return <button className="btn btn-ghost btn-sm" disabled title="No EC yet. Run the searches or upload one."><FileText size={13} /> View EC</button>
+  }
+  if (tasks.length === 1) {
+    return <a className="btn btn-ghost btn-sm" href={api.ecFileUrl(tasks[0].id)} target="_blank" rel="noreferrer" title={ecLabel(tasks[0])}><FileText size={13} /> View EC <ExternalLink size={11} /></a>
+  }
+  return (
+    <div ref={box} className="relative">
+      <button className="btn btn-ghost btn-sm" aria-expanded={open} onClick={() => setOpen((o) => !o)}><FileText size={13} /> View EC · {tasks.length} <ChevronDown size={12} /></button>
+      {open && (
+        <ul className="absolute right-0 z-20 mt-2 w-80 max-w-[85vw] divide-y divide-line/60 overflow-hidden rounded-2xl border border-line bg-card shadow-xl">
+          {tasks.map((t) => (
+            <li key={t.id}>
+              <a className="flex items-start gap-2 px-4 py-3 text-xs transition hover:bg-brand/5" href={api.ecFileUrl(t.id)} target="_blank" rel="noreferrer" onClick={() => setOpen(false)}>
+                <FileText size={14} className="mt-0.5 shrink-0 text-brand" /><span className="min-w-0 flex-1">{ecLabel(t)}</span><ExternalLink size={12} className="mt-0.5 shrink-0 text-muted" />
+              </a>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+function LayoutCard({ layout, analysisId, locked, ecs }: { layout: Layout; analysisId: string; locked: boolean; ecs: ECTask[] }) {
   const qc = useQueryClient()
   const toast = useToast()
   const patch = useLayoutPatch(analysisId)
@@ -135,6 +178,7 @@ function LayoutCard({ layout, analysisId, locked }: { layout: Layout; analysisId
         <div className="flex items-center gap-2">
           <input ref={file} type="file" accept="application/pdf" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) upload.mutate(f); e.target.value = '' }} />
           <button className="btn btn-ghost btn-sm" disabled={upload.isPending} onClick={() => file.current?.click()} title="Use an EC PDF you already downloaded">{upload.isPending ? <Spinner /> : <FileUp size={13} />} Upload EC</button>
+          <ViewEC tasks={ecs} />
           <label className="flex cursor-pointer items-center gap-2 text-xs text-muted"><input type="checkbox" className="h-4 w-4 accent-[rgb(var(--brand))]" checked={layout.enabled} onChange={(e) => patch.mutate({ id: layout.id, patch: { enabled: e.target.checked } })} /> Include</label>
           <button className="rounded-full p-2 text-muted hover:bg-bad/10 hover:text-bad" aria-label="Delete layout" onClick={() => confirm(`Remove ${layout.project_name}?`) && del.mutate()}><Trash2 size={15} /></button>
         </div>
@@ -168,7 +212,7 @@ export function PlanTab({ detail }: { detail: Detail }) {
   return (
     <div className="grid gap-5">
       {locked && <p className="rounded-2xl bg-warn/10 px-4 py-3 text-sm text-warn">The analysis is running. Edits apply to the next run.</p>}
-      {detail.layouts.map((l) => <LayoutCard key={l.id} layout={l} analysisId={detail.analysis.id} locked={false} />)}
+      {detail.layouts.map((l) => <LayoutCard key={l.id} layout={l} analysisId={detail.analysis.id} locked={false} ecs={detail.tasks.filter((t) => t.layout_id === l.id && t.has_pdf)} />)}
     </div>
   )
 }

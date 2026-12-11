@@ -75,3 +75,9 @@ def test_extraction_prompt_forbids_guideline_values_and_gives_pages_room(monkeyp
     gemini.extract_layout_facts("Magizhchi Nagar", {}, hits, "m")
     assert "guideline value" in seen["p"].lower() and "NOT a market price" in seen["p"]
     assert "PLOTTABLE-AREA-LINE" in seen["p"]  # facts far down a long page are not cut off
+
+
+def test_lookup_records_whether_search_was_wanted(monkeypatch):
+    monkeypatch.setattr(gemini, "_generate", lambda *a, **k: ('{"city": "Chennai"}', []))
+    assert gemini.lookup_layout("A", {}, "m", use_search=False)["_search_wanted"] is False
+    assert gemini.lookup_layout("A", {}, "m", use_search=False)["_grounded"] is False

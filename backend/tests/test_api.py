@@ -377,3 +377,68 @@ def test_manual_layout_with_coordinates_gets_distance_and_the_nearer_same_name_m
     lay = det["layouts"][0]
     assert lay["rera_no"] == "N2"
     assert lay["distance_km"] is not None and lay["distance_km"] < 1
+
+
+# ---------------------------------------------------------------- viewing the EC itself
+def test_uploaded_ec_is_saved_viewable_and_survives_a_run(client, monkeypatch):
+    from app.routers import analyses as analyses_router
+
+    monkeypatch.setattr(analyses_router, "parse_ec_pdf", lambda _data: parse_ec_rows(sample_rows()))
+    d = make_analysis(client)
+    aid, lid = d["analysis"]["id"], d["layouts"][0]["id"]
+    assert all(t["has_pdf"] is False for t in client.get(f"/api/analyses/{aid}").json()["tasks"])  # nothing to view yet
+
+    pdf = b"%PDF-1.4 fake ec body"
+    assert client.post(f"/api/layouts/{lid}/ec-upload", files={"file": ("my-ec.pdf", pdf, "application/pdf")}).status_code == 200
+    det = client.get(f"/api/analyses/{aid}").json()
+    t = [x for x in det["tasks"] if x["layout_id"] == lid][0]
+    assert t["has_pdf"] is True and "my-ec.pdf" in t["message"]
+    assert "pdf_path" not in t  # server paths never reach the browser
+
+    r = client.get(f"/api/ec-files/{t['id']}")
+    assert r.status_code == 200 and r.content == pdf
+    assert r.headers["content-type"] == "application/pdf" and r.headers["content-disposition"].startswith("inline")
+
+    # a later run must not re-parse the upload (that would wipe edits and translated names)
+    import threading
+
+    from app.config import env
+    from app.db import session_scope
+    from app.models import ECEntry
+    from app.services import pipeline
+    from app.settings_schema import DEFAULTS
+
+    with session_scope() as db:
+        db.query(ECEntry).filter_by(analysis_id=aid).first().nature = "EDITED"
+    pipeline._stage_parse(aid, DEFAULTS, threading.Event())
+    with session_scope() as db:
+        assert db.query(ECEntry).filter_by(analysis_id=aid, nature="EDITED").count() == 1
+
+    # deleting the analysis removes the saved EC (it holds personal data)
+    pdf_dir = env().data_dir / "ec" / aid
+    assert pdf_dir.exists()
+    assert client.delete(f"/api/analyses/{aid}").status_code == 200
+    assert not pdf_dir.exists()
+    assert client.get(f"/api/ec-files/{t['id']}").status_code == 404
+
+
+def test_ec_file_endpoint_refuses_unknown_tasks_and_paths_outside_the_ec_folder(client, tmp_path):
+    from app.db import session_scope
+    from app.models import ECTask
+
+    d = make_analysis(client)
+    aid, lid = d["analysis"]["id"], d["layouts"][0]["id"]
+    outside = tmp_path / "secret.pdf"
+    outside.write_bytes(b"%PDF-1.4 not yours")
+    with session_scope() as db:
+        t = ECTask(analysis_id=aid, layout_id=lid, status="done", pdf_path=str(outside))
+        db.add(t)
+        db.flush()
+        tid = t.id
+    assert client.get("/api/ec-files/nope").status_code == 404
+    assert client.get(f"/api/ec-files/{tid}").status_code == 404  # a PDF elsewhere on disk is never served
+    assert [x for x in client.get(f"/api/analyses/{aid}").json()["tasks"] if x["id"] == tid][0]["has_pdf"] is False
+
+
+def test_gemini_web_search_is_off_by_default(client):
+    assert client.get("/api/settings").json()["values"]["sources.gemini_search"] is False

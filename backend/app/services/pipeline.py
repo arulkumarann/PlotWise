@@ -403,8 +403,9 @@ def _stage_layouts(analysis_id: str, layout_ids: list[str], s: dict[str, Any], c
                         # no web evidence: keep only low-risk place labels and mark them as weak
                         fields = {k: v for k, v in fields.items() if k in ("city", "micro_market", "village", "taluk", "district")}
                         conf = min(conf, 0.35)
-                        announce_once("Gemini's own Google Search is out of quota on this key, so city / micro-market come from the model's knowledge "
-                                      "(low confidence, editable). Plots, dates and surveys come from the pages read by web search.")
+                        if data.get("_search_wanted"):  # asked to search but it is out of quota; if the switch is off there is nothing to warn about
+                            announce_once("Gemini's own Google Search is out of quota on this key, so city / micro-market come from the model's knowledge "
+                                          "(low confidence, editable). Plots, dates and surveys come from the pages read by web search.")
                     ch = _apply(lay, fields, "gemini", srcs[0]["url"] if srcs else None, conf)
                     if srcs:
                         lay.notes = (lay.notes + "\n" if lay.notes else "") + "Gemini sources: " + "; ".join(x["url"] for x in srcs[:4])
@@ -674,7 +675,8 @@ def recompute_layout(db, lay: Layout, s: dict[str, Any]) -> dict[str, Any]:
 def _stage_parse(analysis_id: str, s: dict[str, Any], cancel: threading.Event) -> None:
     set_progress(analysis_id, "parse", 0.0)
     with session_scope() as db:
-        tasks = db.query(ECTask).filter(ECTask.analysis_id == analysis_id, ECTask.status == "done", ECTask.pdf_path != "").all()
+        tasks = db.query(ECTask).filter(ECTask.analysis_id == analysis_id, ECTask.status == "done", ECTask.pdf_path != "",
+                                          ~ECTask.signature.like("upload-%")).all()  # uploaded ECs were parsed on upload; keep their rows and edits
         items = [(t.id, t.layout_id, t.pdf_path) for t in tasks]
     for i, (tid, lid, path) in enumerate(items, 1):
         _check(cancel)

@@ -116,6 +116,7 @@ def lookup_layout(name: str, hints: dict[str, Any], model: str, use_search: bool
         f"{LAYOUT_FIELDS}.\n"
         "survey_numbers must list only base survey numbers/sub-divisions that you actually saw in a source."
     )
+    wanted = use_search  # the Settings switch; a failed search is only worth a warning when it was wanted
     use_search = use_search and grounding_status() == "ok"
     grounded = use_search
     try:
@@ -134,6 +135,7 @@ def lookup_layout(name: str, hints: dict[str, Any], model: str, use_search: bool
         raise GeminiError("unexpected reply shape")
     data["_sources"] = sources
     data["_grounded"] = grounded
+    data["_search_wanted"] = wanted
     return data
 
 

@@ -4,10 +4,11 @@ import asyncio
 import json
 import shutil
 from datetime import date
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -125,6 +126,15 @@ def _new_layout(aid: str, data: LayoutIn, sort: int) -> Layout:
     return lay
 
 
+def _ec_file(t: ECTask) -> Path | None:
+    """The EC PDF saved for a search, if it is still on disk (and inside the app's own ec folder)."""
+    if not t.pdf_path:
+        return None
+    p = Path(t.pdf_path).resolve()
+    root = (env().data_dir / "ec").resolve()
+    return p if p.is_file() and root in p.parents else None
+
+
 def _detail(db: Session, a: Analysis) -> dict[str, Any]:
     layouts = db.query(Layout).filter_by(analysis_id=a.id).order_by(Layout.sort, Layout.project_name).all()
     tasks = db.query(ECTask).filter_by(analysis_id=a.id).all()
@@ -138,7 +148,7 @@ def _detail(db: Session, a: Analysis) -> dict[str, Any]:
     return {
         "analysis": row(a),
         "layouts": lay_rows,
-        "tasks": rows(tasks, exclude=("pdf_path", "html_path")),
+        "tasks": [{**r, "has_pdf": _ec_file(t) is not None} for r, t in zip(rows(tasks, exclude=("pdf_path", "html_path")), tasks)],
         "stages": stage_catalog(),
         "entries_count": n_entries,
         "pending_captchas": pend,
@@ -348,10 +358,14 @@ async def upload_ec(lid: str, file: UploadFile = File(...), db: Session = Depend
     except Exception as e:  # noqa: BLE001
         raise HTTPException(422, f"Could not read this EC: {str(e)[:160]}") from None
     task = ECTask(analysis_id=lay.analysis_id, layout_id=lid, zone="", district="", sro=parsed.sro, status="done",
-                  message="Uploaded EC", items=[{"village": parsed.village, "survey": parsed.survey_details, "sub": ""}],
+                  message=f"Uploaded EC ({(file.filename or 'file.pdf')[:80]})", items=[{"village": parsed.village, "survey": parsed.survey_details, "sub": ""}],
                   signature=f"upload-{len(data)}-{file.filename}"[:40])
     db.add(task)
     db.flush()
+    saved = env().data_dir / "ec" / lay.analysis_id / f"{task.id}.pdf"  # kept so "View EC" can open it; removed with the analysis
+    saved.parent.mkdir(parents=True, exist_ok=True)
+    saved.write_bytes(data)
+    task.pdf_path = str(saved)
     n = pipeline.store_parsed(db, lay.analysis_id, lid, task.id, parsed)
     task.entry_count = n
     a = db.get(Analysis, lay.analysis_id)
@@ -361,6 +375,16 @@ async def upload_ec(lid: str, file: UploadFile = File(...), db: Session = Depend
     db.commit()
     emit(lay.analysis_id, "parse", f"{lay.project_name}: uploaded EC with {n} entries", level="ok")
     return {"entries": n, "village": parsed.village, "sro": parsed.sro}
+
+
+@router.get("/ec-files/{task_id}")
+def view_ec(task_id: str, db: Session = Depends(get_db)):
+    """The EC certificate itself, shown in the browser's PDF viewer."""
+    t = db.get(ECTask, task_id)
+    f = _ec_file(t) if t else None
+    if f is None:
+        raise HTTPException(404, "No EC file is stored for this search")
+    return FileResponse(f, media_type="application/pdf", content_disposition_type="inline", filename=f"EC-{task_id}.pdf")
 
 
 # ------------------------------------------------------------------ export

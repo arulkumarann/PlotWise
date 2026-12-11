@@ -60,7 +60,7 @@ export interface Layout {
 export interface ECTask {
   id: string; layout_id: string; zone: string; district: string; sro: string; items: { village: string; survey: string }[]
   start_date: string; end_date: string
-  status: string; attempts: number; message: string; entry_count: number
+  status: string; attempts: number; message: string; entry_count: number; has_pdf: boolean
 }
 export interface StageDef { key: string; label: string; weight: number }
 export interface Detail {
@@ -129,6 +129,7 @@ export const api = {
     f.append('file', file)
     return req<{ entries: number; village: string; sro: string }>(`/api/layouts/${layoutId}/ec-upload`, { method: 'POST', body: f })
   },
+  ecFileUrl: (taskId: string) => `${API}/api/ec-files/${taskId}`,
   exportUrl: (id: string) => `${API}/api/analyses/${id}/export.xlsx`,
 
   captchas: () => req<CaptchaItem[]>('/api/captchas'),
