@@ -50,6 +50,8 @@
     min-height: 100vh;
     overscroll-behavior-y: none;
   }
+  /* stacked grids must not grow to fit wide children (tables); let those scroll inside their own card instead */
+  .grid:not([class*='grid-cols']):not([class*='grid-flow']) { grid-template-columns: minmax(0, 1fr); }
   ::selection { background: rgb(var(--brand) / 0.25); }
   *:focus-visible { outline: 2px solid rgb(var(--brand)); outline-offset: 2px; border-radius: 8px; }
   ::-webkit-scrollbar { width: 10px; height: 10px; }

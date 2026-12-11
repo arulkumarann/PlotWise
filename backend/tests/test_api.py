@@ -209,3 +209,4 @@ def test_upload_ec_pdf_parses_and_recomputes(client, monkeypatch):
     detail = client.get(f"/api/analyses/{aid}").json()
     assert detail["layouts"][0]["metrics"]["total_sold"] == 4  # recomputed immediately, no second step needed
     assert detail["analysis"]["status"] == "review" and detail["entries_count"] == 7
+    assert detail["analysis"]["progress"] == 1.0  # the bar must agree with the status

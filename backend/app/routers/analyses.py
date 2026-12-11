@@ -349,7 +349,7 @@ async def upload_ec(lid: str, file: UploadFile = File(...), db: Session = Depend
     a = db.get(Analysis, lay.analysis_id)
     pipeline.recompute_layout(db, lay, effective(db, a.overrides))
     if a.status in ("draft", "plan_ready"):
-        a.status = "review"
+        a.status, a.stage, a.stage_progress, a.progress = "review", "export", 1.0, 1.0
     db.commit()
     emit(lay.analysis_id, "parse", f"{lay.project_name}: uploaded EC with {n} entries", level="ok")
     return {"entries": n, "village": parsed.village, "sro": parsed.sro}

@@ -62,7 +62,9 @@ export default function AnalysisDetail() {
   const a = { ...detail.analysis, ...(live ? { status: live.status, stage: live.stage, progress: live.progress, stage_progress: live.stage_progress, error: live.error } : {}) }
   const busy = a.status === 'preparing' || a.status === 'running'
   const hasData = detail.entries_count > 0
-  const pct = Math.round(a.progress * 100)
+  const finished = a.status === 'review' || a.status === 'done'
+  const progress = finished ? 1 : a.progress
+  const pct = Math.round(progress * 100)
 
   return (
     <div className="grid gap-7">
@@ -101,7 +103,7 @@ export default function AnalysisDetail() {
           </div>
           <p className="display text-6xl leading-none text-brand">{pct}<span className="text-3xl">%</span></p>
         </div>
-        <ProgressBar value={a.progress} running={busy} height={14} />
+        <ProgressBar value={progress} running={busy} height={14} />
         <div className="mt-7"><StageStepper stages={detail.stages} analysis={a} liveFrac={a.stage_progress} /></div>
         <AnimatePresence>
           {mine.length > 0 && (
