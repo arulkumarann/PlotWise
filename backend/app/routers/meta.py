@@ -10,7 +10,7 @@ from ..config import env
 from ..db import get_db
 from ..models import GeoVillage, ReraProject
 from ..progress import stage_catalog
-from ..services import gemini, pipeline, tngis, tnrera
+from ..services import gemini, pipeline, tngis, tnrera, websearch
 from ..settings_schema import SCHEMA, effective, reset_values, save_values
 
 router = APIRouter(prefix="/api", tags=["meta"])
@@ -26,7 +26,9 @@ def meta():
     e = env()
     return {
         "stages": stage_catalog(),
-        "env": {"gemini": e.has_gemini, "tngis_credentials": e.has_tngis, "tngis_calibrated": tngis.status()["calibrated"]},
+        "env": {"gemini": e.has_gemini, "tngis_credentials": e.has_tngis, "tngis_calibrated": tngis.status()["calibrated"],
+                "web_providers": websearch.configured_providers(), "web_active": websearch.pick_provider("auto"),
+                "gemini_grounding": gemini.grounding_status()},
         "counts": pipeline.data_counts(),
         "sync": pipeline.SYNC,
     }

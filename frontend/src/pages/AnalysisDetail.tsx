@@ -142,6 +142,7 @@ export default function AnalysisDetail() {
                           <li key={t.id} className="card px-4 py-3">
                             <div className="flex items-center justify-between gap-3"><p className="truncate text-sm font-semibold">{l?.project_name}</p><span className={clsx('font-mono text-[10px] uppercase tracking-wider', tone)}>{t.status === 'captcha' ? 'needs CAPTCHA' : t.status}</span></div>
                             <p className="truncate text-xs text-muted">{t.sro} · {t.items.map((i) => `${i.village} ${i.survey}`).slice(0, 3).join(', ')}{t.items.length > 3 ? '…' : ''}</p>
+                            {t.start_date && <p className="mt-1 font-mono text-[11px] text-muted">EC period {t.start_date} → {t.end_date}</p>}
                             {t.message && t.status !== 'done' && <p className="mt-1 text-xs text-muted">{t.message}</p>}
                             {t.status === 'done' && <p className="mt-1 text-xs text-ok">{t.entry_count} EC entries</p>}
                           </li>

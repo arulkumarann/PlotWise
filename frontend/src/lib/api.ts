@@ -55,9 +55,11 @@ export interface Layout {
   lat: number | null; lon: number | null; distance_km: number | null; village: string; taluk: string; district: string
   rera_no: string; survey_numbers: string[]; plan: PlanEntry[]; provenance: Record<string, { source: string; confidence?: number; url?: string }>
   notes: string; metrics: Metrics
+  ec_window?: { start: string; end: string; why: string }
 }
 export interface ECTask {
   id: string; layout_id: string; zone: string; district: string; sro: string; items: { village: string; survey: string }[]
+  start_date: string; end_date: string
   status: string; attempts: number; message: string; entry_count: number
 }
 export interface StageDef { key: string; label: string; weight: number }
@@ -83,7 +85,7 @@ export interface SettingSpec {
 }
 export interface Meta {
   stages: StageDef[]
-  env: { gemini: boolean; tngis_credentials: boolean; tngis_calibrated: boolean }
+  env: { gemini: boolean; tngis_credentials: boolean; tngis_calibrated: boolean; web_providers: string[]; web_active: string; gemini_grounding: 'ok' | 'quota' }
   counts: { rera: number; geo: number }
   sync: Record<'rera' | 'geo', { running: boolean; message: string; updated: string | null; error: string }>
 }

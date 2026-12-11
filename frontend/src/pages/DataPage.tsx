@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { motion } from 'framer-motion'
-import { Check, Compass, Landmark, MapPinned, RefreshCw, Sparkles, X } from 'lucide-react'
+import { Check, Compass, Globe, Landmark, MapPinned, RefreshCw, Sparkles, X } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { api } from '../lib/api'
 import { num } from '../lib/format'
@@ -62,8 +62,14 @@ export default function DataPage() {
           <p className="display text-5xl text-ink">{num(counts.geo)}</p>
           <p className="mt-1">villages across every zone, district and SRO, used to turn a village name into the right EC search.</p>
         </Source>
+        <Source icon={<Globe size={22} />} title="Web search (real-estate sites)">
+          <div className="flex flex-wrap gap-2">
+            <Status ok={env.web_providers.length > 0} yes={`${env.web_active || env.web_providers[0]} ready`} no="No search key in .env" />
+          </div>
+          <p className="mt-3">Searches verified.realestate (the RERA registry mirror), MagicBricks, 99acres and others for each layout, reads the best pages, and asks Gemini to extract <strong>total plots, launch date, survey numbers, area and prices</strong>. Every value keeps its page link. Add <code className="rounded bg-brand/10 px-1.5 py-0.5 font-mono text-xs">JINA_API_KEY</code> to <code className="rounded bg-brand/10 px-1.5 py-0.5 font-mono text-xs">.env</code> (Tavily, Serper or Brave also work).</p>
+        </Source>
         <Source icon={<Sparkles size={22} />} title="Gemini">
-          <Status ok={env.gemini} yes="API key found" no="No GEMINI_API_KEY" />
+          <div className="flex flex-wrap gap-2"><Status ok={env.gemini} yes="API key found" no="No GEMINI_API_KEY" /><Status ok={env.gemini_grounding === 'ok'} yes="Google Search grounding available" no="Google Search quota used up (not needed: web search above reads the pages)" /></div>
           <p className="mt-3">Looks up layout details with Google Search sources, suggests nearby layouts and transliterates Tamil names. Numbers in the final list come from the EC, never from Gemini.</p>
         </Source>
         <Source icon={<Compass size={22} />} title="TNGIS survey lookup">

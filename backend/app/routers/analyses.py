@@ -14,7 +14,7 @@ from ..db import SessionLocal, get_db
 from ..models import Analysis, CaptchaRequest, ECEntry, ECTask, Event, Layout
 from ..progress import emit, stage_catalog
 from ..serialize import row, rows
-from ..services import pipeline
+from ..services import ec_dates, pipeline
 from ..services.analytics import fill_prices
 from ..services.captcha import broker
 from ..services.ec_parser import parse_ec_pdf
@@ -128,9 +128,14 @@ def _detail(db: Session, a: Analysis) -> dict[str, Any]:
     tasks = db.query(ECTask).filter_by(analysis_id=a.id).all()
     n_entries = db.query(ECEntry).filter_by(analysis_id=a.id).count()
     pend = db.query(CaptchaRequest).filter_by(analysis_id=a.id, status="pending").count()
+    st = effective(db, a.overrides)
+    lay_rows = rows(layouts)
+    for lr, lay in zip(lay_rows, layouts):  # the EC period this layout will be searched for (portal data limits are applied at run time)
+        ws, we, why = ec_dates.desired_window(lay.launch_date, int(st["ec.years_before_launch"]), str(st["ec.start_date"]), str(st["ec.end_date"]))
+        lr["ec_window"] = {"start": ec_dates.fmt(ws), "end": ec_dates.fmt(we), "why": why}
     return {
         "analysis": row(a),
-        "layouts": rows(layouts),
+        "layouts": lay_rows,
         "tasks": rows(tasks, exclude=("pdf_path", "html_path")),
         "stages": stage_catalog(),
         "entries_count": n_entries,

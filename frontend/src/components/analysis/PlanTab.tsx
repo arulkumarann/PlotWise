@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, FileUp, Plus, Save, Trash2, X } from 'lucide-react'
 import clsx from 'clsx'
 import { api, type Detail, type Layout, type PlanEntry } from '../../lib/api'
+import { date as fdate, num } from '../../lib/format'
 import { ChipInput } from '../editors'
 import { Spinner, useToast } from '../ui'
 import { useLayoutPatch } from './useLayoutPatch'
@@ -68,6 +69,29 @@ function PlanEditor({ entry, onChange }: { entry: PlanEntry; onChange: (e: PlanE
   )
 }
 
+function Fact({ label, value, src }: { label: string; value: string; src?: { source: string; url?: string } }) {
+  const tone = src?.source === 'web' ? 'text-[#ec4899]' : src?.source === 'rera' ? 'text-ok' : 'text-muted'
+  const inner = <><span className="label !text-[10px]">{label}</span><span className="block text-sm font-semibold">{value}</span>{src && <span className={clsx('block font-mono text-[10px] uppercase tracking-wider', tone)}>{src.source}{src.url ? ' ↗' : ''}</span>}</>
+  return src?.url ? <a href={src.url} target="_blank" rel="noreferrer" className="rounded-xl border border-line/70 bg-card/50 px-3 py-2 transition hover:border-brand/50">{inner}</a> : <div className="rounded-xl border border-line/70 bg-card/50 px-3 py-2">{inner}</div>
+}
+
+/** What we know about the layout, with where each value came from, and the EC period that will be searched. */
+function Facts({ layout: l }: { layout: Layout }) {
+  const pv = l.provenance
+  return (
+    <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+      <Fact label="Total plots" value={l.launched_units != null ? num(l.launched_units) : '—'} src={pv.launched_units} />
+      <Fact label="Launch date" value={l.launch_date ? fdate(l.launch_date) : '—'} src={pv.launch_date} />
+      <Fact label="Launched area" value={l.launched_sqft ? `${num(l.launched_sqft)} sqft` : '—'} src={pv.launched_sqft} />
+      <div className="rounded-xl border border-brand/30 bg-brand/[0.06] px-3 py-2">
+        <span className="label !text-[10px] !text-brand">EC period</span>
+        <span className="block text-sm font-semibold">{l.ec_window ? `${l.ec_window.start} → ${l.ec_window.end}` : '—'}</span>
+        <span className="block text-[10px] leading-tight text-muted">{l.ec_window?.why}</span>
+      </div>
+    </div>
+  )
+}
+
 function LayoutCard({ layout, analysisId, locked }: { layout: Layout; analysisId: string; locked: boolean }) {
   const qc = useQueryClient()
   const toast = useToast()
@@ -116,6 +140,7 @@ function LayoutCard({ layout, analysisId, locked }: { layout: Layout; analysisId
         </div>
       </div>
 
+      <Facts layout={layout} />
       <div className="mt-5 grid gap-3 sm:grid-cols-3">{field('village', 'Village (as named)')}{field('taluk', 'Taluk')}{field('district', 'District')}</div>
       <label className="mt-3 grid gap-1"><span className="label !text-[10px]">Survey numbers (all, with sub-divisions)</span>
         <ChipInput values={layout.survey_numbers} onChange={(v) => patch.mutate({ id: layout.id, patch: { survey_numbers: v } })} placeholder="e.g. 199/1A2, 199/1B2" />

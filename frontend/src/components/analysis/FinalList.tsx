@@ -13,7 +13,7 @@ const COLS: Col[] = [
   { key: 'region', label: 'Region', w: 130 }, { key: 'micro_market', label: 'Micro market', w: 140 },
   { key: 'project_type', label: 'Type', w: 80, align: 'center' }, { key: 'current_status', label: 'Status', w: 100, align: 'center' },
   { key: 'launched_sqft', label: 'Launched sqft', type: 'number', w: 110, align: 'center' },
-  { key: 'launched_units', label: 'Launched units', type: 'number', w: 110, align: 'center' },
+  { key: 'launched_units', label: 'Total plots', type: 'number', w: 110, align: 'center' },
   { key: 'unsold_units', label: 'Unsold', type: 'number', w: 80, align: 'center' },
   { key: 'unit_size_range', label: 'Unit size (sqft)', w: 120, align: 'center' },
   { key: 'launch_bsp', label: 'Launch BSP ₹/sqft', type: 'number', w: 120, align: 'center' },
@@ -22,7 +22,7 @@ const COLS: Col[] = [
   { key: 'launch_date', label: 'Launch date', type: 'date', w: 130, align: 'center' },
   { key: 'completion_date', label: 'Completion', type: 'date', w: 130, align: 'center' },
 ]
-const DOT: Record<string, string> = { user: 'bg-brand', rera: 'bg-ok', gemini: 'bg-[#a855f7]', derived: 'bg-warn', tngis: 'bg-[#14b8a6]' }
+const DOT: Record<string, string> = { user: 'bg-brand', rera: 'bg-ok', web: 'bg-[#ec4899]', gemini: 'bg-[#a855f7]', derived: 'bg-warn', tngis: 'bg-[#14b8a6]' }
 
 export function FinalList({ detail }: { detail: Detail }) {
   const patch = useLayoutPatch(detail.analysis.id)
@@ -35,7 +35,7 @@ export function FinalList({ detail }: { detail: Detail }) {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3 text-xs text-muted">
           <span className="label">Final list · click any cell to edit</span>
-          {Object.entries({ user: 'you', rera: 'TNRERA', gemini: 'Gemini', derived: 'from EC', tngis: 'TNGIS' }).map(([k, l]) => (
+          {Object.entries({ user: 'you', rera: 'TNRERA', web: 'web page (click dot)', gemini: 'Gemini', derived: 'from EC', tngis: 'TNGIS' }).map(([k, l]) => (
             <span key={k} className="flex items-center gap-1.5"><span className={`h-2 w-2 rounded-full ${DOT[k]}`} />{l}</span>
           ))}
         </div>
@@ -58,7 +58,12 @@ export function FinalList({ detail }: { detail: Detail }) {
                   const shown = c.type === 'date' ? (v ? date(String(v)) : '') : c.type === 'number' && v != null ? num(Number(v), c.key === 'absorbed_pct' ? 1 : 0) : undefined
                   return (
                     <td key={c.key} className={`td relative bg-card/40 group-hover:bg-brand/5 ${i === 1 ? 'sticky left-0 z-[5] bg-base' : ''}`}>
-                      {src && <span title={`${src}${l.provenance[c.key as string]?.confidence ? ` · ${Math.round((l.provenance[c.key as string].confidence ?? 0) * 100)}%` : ''}`} className={`absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full ${DOT[src] ?? 'bg-muted'}`} />}
+                      {src && (() => {
+                        const pv = l.provenance[c.key as string]
+                        const tip = `${src}${pv?.confidence ? ` · ${Math.round(pv.confidence * 100)}%` : ''}${pv?.url ? ' · open source' : ''}`
+                        const cls = `absolute right-1.5 top-1.5 h-2 w-2 rounded-full ${DOT[src] ?? 'bg-muted'}`
+                        return pv?.url ? <a href={pv.url} target="_blank" rel="noreferrer" title={tip} className={`${cls} ring-2 ring-transparent hover:ring-brand/40`} /> : <span title={tip} className={cls} />
+                      })()}
                       <EditableCell value={v} type={c.type} align={c.align} display={shown} onSave={(nv) => patch.mutate({ id: l.id, patch: { [c.key]: nv === null ? (c.type ? null : '') : nv } as Partial<Layout> })} />
                     </td>
                   )
