@@ -1,0 +1,615 @@
+"""Orchestrator. Two phases, each a background thread per analysis:
+
+prepare:  layouts -> surveys -> plan          (ends in status `plan_ready`, you review the plan)
+run:      ec_fetch -> parse -> enrich -> analyze -> export   (ends in status `review`)
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import date, datetime
+from typing import Any, Callable
+
+from sqlalchemy import func
+
+from ..config import env
+from ..db import session_scope
+from ..models import Analysis, ECEntry, ECTask, GeoVillage, Layout, ReraProject
+from ..progress import emit, set_progress
+from ..settings_schema import effective
+from . import gemini, geo, tngis, tnrera
+from .analytics import apply_metrics, classify_first_sales, compute_metrics, fill_prices
+from .captcha import broker
+from .ec_parser import ParsedEC, parse_ec_pdf
+from .excel_export import build_workbook
+from .tamil import has_tamil
+from .tnreginet import ECRunOptions, ECRunSpec, run_ec_search
+
+MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+
+class Cancelled(Exception):
+    pass
+
+
+# ====================================================================== job manager
+class JobManager:
+    def __init__(self) -> None:
+        self._threads: dict[str, threading.Thread] = {}
+        self._cancel: dict[str, threading.Event] = {}
+        self._lock = threading.Lock()
+
+    def running(self, key: str) -> bool:
+        with self._lock:
+            t = self._threads.get(key)
+            return bool(t and t.is_alive())
+
+    def start(self, key: str, fn: Callable[[threading.Event], None]) -> bool:
+        with self._lock:
+            t = self._threads.get(key)
+            if t and t.is_alive():
+                return False
+            ev = threading.Event()
+            self._cancel[key] = ev
+            t = threading.Thread(target=fn, args=(ev,), name=f"job-{key}", daemon=True)
+            self._threads[key] = t
+            t.start()
+            return True
+
+    def cancel(self, key: str) -> None:
+        with self._lock:
+            ev = self._cancel.get(key)
+        if ev:
+            ev.set()
+
+
+jobs = JobManager()
+
+# ====================================================================== data syncs
+SYNC: dict[str, dict[str, Any]] = {
+    "rera": {"running": False, "message": "", "updated": None, "error": ""},
+    "geo": {"running": False, "message": "", "updated": None, "error": ""},
+}
+_sync_locks = {"rera": threading.Lock(), "geo": threading.Lock()}
+
+
+def _headless() -> bool:
+    with session_scope() as db:
+        return bool(effective(db)["browser.headless"])
+
+
+def sync_rera(progress: Callable[[str], None] | None = None) -> int:
+    say = progress or (lambda _m: None)
+    with _sync_locks["rera"]:
+        SYNC["rera"].update(running=True, error="", message="Starting")
+
+        def p(m: str) -> None:
+            SYNC["rera"]["message"] = m
+            say(m)
+
+        try:
+            rows = tnrera.scrape_rera(p, headless=_headless())
+            with session_scope() as db:
+                n = tnrera.upsert_rera(db, rows)
+            SYNC["rera"].update(updated=datetime.now().isoformat(timespec="seconds"), message=f"{n} layouts cached")
+            return n
+        except Exception as e:  # noqa: BLE001
+            SYNC["rera"]["error"] = str(e)[:300]
+            raise
+        finally:
+            SYNC["rera"]["running"] = False
+
+
+def sync_geo(progress: Callable[[str], None] | None = None) -> int:
+    say = progress or (lambda _m: None)
+    with _sync_locks["geo"]:
+        SYNC["geo"].update(running=True, error="", message="Starting")
+
+        def p(m: str) -> None:
+            SYNC["geo"]["message"] = m
+            say(m)
+
+        try:
+            rows = geo.crawl_geo(p, headless=_headless())
+            with session_scope() as db:
+                n = geo.replace_geo(db, rows)
+            SYNC["geo"].update(updated=datetime.now().isoformat(timespec="seconds"), message=f"{n} villages cached")
+            return n
+        except Exception as e:  # noqa: BLE001
+            SYNC["geo"]["error"] = str(e)[:300]
+            raise
+        finally:
+            SYNC["geo"]["running"] = False
+
+
+def data_counts() -> dict[str, int]:
+    with session_scope() as db:
+        return {
+            "rera": db.query(func.count(ReraProject.reg_no)).scalar() or 0,
+            "geo": db.query(func.count(GeoVillage.id)).scalar() or 0,
+        }
+
+
+# ====================================================================== helpers
+def _check(cancel: threading.Event) -> None:
+    if cancel.is_set():
+        raise Cancelled()
+
+
+def _apply(layout: Layout, fields: dict[str, Any], source: str, url: str | None = None, confidence: float | None = None) -> list[str]:
+    """Fill only empty fields, never touch anything the user typed. Returns the fields that were set."""
+    prov = dict(layout.provenance or {})
+    changed: list[str] = []
+    for k, v in fields.items():
+        if v in (None, "", []) or not hasattr(layout, k):
+            continue
+        if (prov.get(k) or {}).get("source") == "user":
+            continue
+        cur = getattr(layout, k)
+        if cur in (None, "", [], "-"):
+            setattr(layout, k, v)
+            prov[k] = {"source": source, "confidence": confidence, "url": url}
+            changed.append(k)
+    layout.provenance = prov
+    return changed
+
+
+def _to_date(v: Any) -> date | None:
+    if isinstance(v, date):
+        return v
+    if not v:
+        return None
+    for fmt in ("%Y-%m-%d", "%Y-%m", "%d-%m-%Y", "%d/%m/%Y", "%b-%y", "%b %Y", "%Y"):
+        try:
+            return datetime.strptime(str(v).strip(), fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _num(v: Any, as_int: bool = False) -> float | int | None:
+    try:
+        f = float(str(v).replace(",", ""))
+    except (TypeError, ValueError):
+        return None
+    return int(f) if as_int else f
+
+
+def _gemini_fields(d: dict[str, Any]) -> dict[str, Any]:
+    surveys = d.get("survey_numbers")
+    if isinstance(surveys, str):
+        surveys = [x.strip() for x in surveys.split(",") if x.strip()]
+    return {
+        "developer": d.get("developer"), "project_name": d.get("project_name"),
+        "city": d.get("city"), "region": d.get("region"), "micro_market": d.get("micro_market"),
+        "village": d.get("village"), "taluk": d.get("taluk"), "district": d.get("district"),
+        "survey_numbers": [str(x) for x in surveys] if isinstance(surveys, list) else None,
+        "launched_units": _num(d.get("launched_units"), True), "launched_sqft": _num(d.get("launched_sqft")),
+        "unit_size_range": d.get("unit_size_range"), "launch_bsp": _num(d.get("launch_bsp")),
+        "current_bsp": str(d["current_bsp"]) if d.get("current_bsp") not in (None, "") else None,
+        "launch_date": _to_date(d.get("launch_date")), "completion_date": _to_date(d.get("completion_date")),
+        "current_status": d.get("current_status"), "rera_no": d.get("rera_no"),
+        "lat": _num(d.get("lat")), "lon": _num(d.get("lon")),
+    }
+
+
+def _date_str(d: date) -> str:
+    return f"{d.day:02d}-{MONTHS[d.month - 1]}-{d.year}"
+
+
+# ====================================================================== PREPARE
+def prepare(analysis_id: str, cancel: threading.Event) -> None:
+    try:
+        with session_scope() as db:
+            a = db.get(Analysis, analysis_id)
+            s = effective(db, a.overrides)
+            layout_ids = [l.id for l in db.query(Layout).filter_by(analysis_id=analysis_id, enabled=True).order_by(Layout.sort).all()]
+        set_progress(analysis_id, "layouts", 0.0, status="preparing", error="")
+        emit(analysis_id, "layouts", f"Preparing {len(layout_ids)} layouts")
+        _stage_layouts(analysis_id, layout_ids, s, cancel)
+        _stage_surveys(analysis_id, layout_ids, s, cancel)
+        _stage_plan(analysis_id, layout_ids, s, cancel)
+        set_progress(analysis_id, "plan", 1.0, status="plan_ready")
+        emit(analysis_id, "plan", "Search plan is ready — review it, then press Run", level="ok")
+    except Cancelled:
+        set_progress(analysis_id, status="cancelled")
+        emit(analysis_id, "", "Cancelled", level="warn")
+    except Exception as e:  # noqa: BLE001
+        set_progress(analysis_id, status="failed", error=str(e)[:500])
+        emit(analysis_id, "", f"Preparation failed: {str(e)[:300]}", level="error")
+
+
+def _wait_sync(kind: str, cancel: threading.Event) -> None:
+    import time
+
+    while SYNC[kind]["running"]:
+        _check(cancel)
+        time.sleep(1)
+
+
+def _stage_layouts(analysis_id: str, layout_ids: list[str], s: dict[str, Any], cancel: threading.Event) -> None:
+    use_rera = bool(s["sources.rera"])
+    use_gemini = bool(s["sources.gemini"]) and env().has_gemini
+    if use_rera and data_counts()["rera"] == 0:
+        emit(analysis_id, "layouts", "TNRERA list not cached yet — downloading it once (about a minute)", level="info")
+        if SYNC["rera"]["running"]:
+            _wait_sync("rera", cancel)
+        else:
+            try:
+                n = sync_rera(lambda m: emit(analysis_id, "layouts", f"TNRERA: {m}"))
+                emit(analysis_id, "layouts", f"TNRERA cached: {n} registered layouts", level="ok")
+            except Exception as e:  # noqa: BLE001
+                emit(analysis_id, "layouts", f"TNRERA download failed: {str(e)[:160]}", level="warn")
+    if not env().has_gemini and s["sources.gemini"]:
+        emit(analysis_id, "layouts", "No GEMINI_API_KEY found — skipping Gemini lookups", level="warn")
+
+    done = 0
+
+    def one(lid: str) -> None:
+        _check(cancel)
+        with session_scope() as db:
+            lay = db.get(Layout, lid)
+            a = db.get(Analysis, analysis_id)
+            name = lay.project_name or "(unnamed)"
+            matched = ""
+            if use_rera and data_counts()["rera"]:
+                hits = tnrera.find_by_name(db, lay.project_name, hint_village=lay.village)
+                if lay.rera_no:
+                    exact = db.get(ReraProject, lay.rera_no)
+                    hits = [(1.0, exact)] + hits if exact else hits
+                if hits and hits[0][0] >= 0.72:
+                    score, p = hits[0]
+                    ch = _apply(lay, tnrera.rera_to_layout_fields(p), "rera", "https://rera.tn.gov.in/registered-layout/tn", round(score, 2))
+                    matched = f"TNRERA {p.reg_no} ({score:.2f})"
+                    others = [f"{h.project_name} [{h.village}] ({sc:.2f})" for sc, h in hits[1:4] if sc >= score - 0.1]
+                    if others:
+                        lay.notes = (lay.notes + "\n" if lay.notes else "") + "Other TNRERA matches: " + "; ".join(others)
+                    if lay.source == "manual":
+                        lay.source = "rera"
+                    emit(analysis_id, "layouts", f"{name}: matched {matched}, filled {len(ch)} fields", level="ok")
+                else:
+                    emit(analysis_id, "layouts", f"{name}: no confident TNRERA match", level="info")
+            missing = [k for k in ("developer", "survey_numbers", "village", "launched_units", "launch_date") if not getattr(lay, k)]
+            if use_gemini and missing:
+                try:
+                    hints = {"village": lay.village, "taluk": lay.taluk, "district": lay.district, "developer": lay.developer,
+                             "rera_no": lay.rera_no, "near": a.subject_name}
+                    data = gemini.lookup_layout(lay.project_name, hints, s["gemini.model"], bool(s["sources.gemini_search"]))
+                    srcs = data.get("_sources") or []
+                    conf = min(0.8, float(data.get("confidence") or 0.5))
+                    ch = _apply(lay, _gemini_fields(data), "gemini", srcs[0]["url"] if srcs else None, conf)
+                    if srcs:
+                        lay.notes = (lay.notes + "\n" if lay.notes else "") + "Gemini sources: " + "; ".join(x["url"] for x in srcs[:4])
+                    emit(analysis_id, "layouts", f"{name}: Gemini filled {len(ch)} fields", level="ok" if ch else "info")
+                except Exception as e:  # noqa: BLE001
+                    emit(analysis_id, "layouts", f"{name}: Gemini lookup skipped ({str(e)[:120]})", level="warn")
+            if a.subject_lat is not None and a.subject_lon is not None and lay.lat is not None and lay.lon is not None:
+                lay.distance_km = round(tnrera.haversine_km(a.subject_lat, a.subject_lon, lay.lat, lay.lon), 2)
+            lay.status = "enriched"
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futs = [pool.submit(one, lid) for lid in layout_ids]
+        for f in as_completed(futs):
+            f.result()
+            done += 1
+            set_progress(analysis_id, "layouts", done / max(1, len(layout_ids)))
+    set_progress(analysis_id, "layouts", 1.0)
+
+
+def _stage_surveys(analysis_id: str, layout_ids: list[str], s: dict[str, Any], cancel: threading.Event) -> None:
+    set_progress(analysis_id, "surveys", 0.0)
+    tn_note_sent = False
+    for i, lid in enumerate(layout_ids, 1):
+        _check(cancel)
+        with session_scope() as db:
+            lay = db.get(Layout, lid)
+            if not lay.survey_numbers and s["sources.tngis"]:
+                res = tngis.lookup_surveys(lay.village, lay.taluk, lay.district, lay.lat, lay.lon)
+                if res.surveys:
+                    _apply(lay, {"survey_numbers": res.surveys}, "tngis", "https://tngis.tn.gov.in/apps/gi_viewer/", 0.9)
+                elif not tn_note_sent:
+                    emit(analysis_id, "surveys", f"TNGIS: {res.note}", level="info")
+                    tn_note_sent = True
+            if lay.survey_numbers:
+                emit(analysis_id, "surveys", f"{lay.project_name}: {len(lay.survey_numbers)} survey numbers ({', '.join(lay.survey_numbers[:4])}…)", level="ok")
+            else:
+                emit(analysis_id, "surveys", f"{lay.project_name}: no survey numbers found — add them in the plan", level="warn")
+        set_progress(analysis_id, "surveys", i / max(1, len(layout_ids)))
+
+
+def _stage_plan(analysis_id: str, layout_ids: list[str], s: dict[str, Any], cancel: threading.Event) -> None:
+    set_progress(analysis_id, "plan", 0.0)
+    if data_counts()["geo"] == 0:
+        emit(analysis_id, "plan", "Registration geography not cached yet — loading it once (a few minutes)")
+        if SYNC["geo"]["running"]:
+            _wait_sync("geo", cancel)
+        else:
+            try:
+                n = sync_geo(lambda m: emit(analysis_id, "plan", f"Geography: {m}"))
+                emit(analysis_id, "plan", f"Geography cached: {n} villages", level="ok")
+            except Exception as e:  # noqa: BLE001
+                emit(analysis_id, "plan", f"Geography load failed: {str(e)[:160]}", level="warn")
+    use_gemini = bool(s["sources.gemini"]) and env().has_gemini
+    from .tnrera import base_surveys
+
+    for i, lid in enumerate(layout_ids, 1):
+        _check(cancel)
+        with session_scope() as db:
+            lay = db.get(Layout, lid)
+            if (lay.provenance or {}).get("plan", {}).get("source") == "user" and lay.plan:
+                emit(analysis_id, "plan", f"{lay.project_name}: keeping your edited plan")
+                continue
+            bases = base_surveys(list(lay.survey_numbers or []))
+            cands = geo.resolve_village(db, lay.village, lay.taluk, lay.district) if lay.village else []
+            entry: dict[str, Any] = {"zone": "", "district": "", "sro": "", "villages": [], "confidence": 0.0, "note": "", "alternatives": []}
+            if cands:
+                top = cands[0]
+                close = [c for c in cands if c["score"] >= top["score"] - 0.04]
+                if len(close) > 1 and use_gemini:
+                    try:
+                        opts = [f"{c['village']} (SRO {c['sro']}, {c['district']}, zone {c['zone']})" for c in close]
+                        idx = gemini.pick_candidate(
+                            f"Layout '{lay.project_name}' lies in village '{lay.village}', taluk '{lay.taluk}', district '{lay.district}', Tamil Nadu. "
+                            "Which registration village/SRO should be searched for its Encumbrance Certificate?", opts, s["gemini.model"])
+                        if idx is not None:
+                            top = close[idx]
+                    except Exception:  # noqa: BLE001
+                        pass
+                entry.update(zone=top["zone"], district=top["district"], sro=top["sro"], confidence=top["confidence"],
+                             villages=[{"village": top["village"], "surveys": bases}],
+                             alternatives=[c for c in cands if c is not top][:4])
+                if len(close) > 1:
+                    entry["note"] = "Several similar villages — check the choice"
+            else:
+                entry["villages"] = [{"village": lay.village, "surveys": bases}]
+                entry["note"] = "Village not found in the portal list — choose SRO and village"
+            if not bases:
+                entry["note"] = (entry["note"] + "; " if entry["note"] else "") + "No survey numbers yet"
+            lay.plan = [entry]
+            lay.status = "planned"
+            emit(analysis_id, "plan",
+                 f"{lay.project_name}: {entry['sro'] or '?'} / {entry['villages'][0]['village'] or '?'} · {len(bases)} survey numbers",
+                 level="ok" if entry["sro"] and bases else "warn")
+        set_progress(analysis_id, "plan", i / max(1, len(layout_ids)))
+
+
+# ====================================================================== RUN
+def _signature(zone: str, district: str, sro: str, items: list[dict], start: str, end: str, vtype: str) -> str:
+    return hashlib.sha1(json.dumps([zone, district, sro, items, start, end, vtype], sort_keys=True).encode()).hexdigest()[:20]
+
+
+def build_tasks(analysis_id: str, s: dict[str, Any]) -> list[str]:
+    """Turn every layout's plan into ECTask rows. Unchanged finished searches are reused."""
+    start = str(s["ec.start_date"]).strip() or "01-Jan-2007"
+    end = str(s["ec.end_date"]).strip() or _date_str(date.today())
+    max_v = int(s["ec.max_villages"])
+    keep: set[str] = set()
+    with session_scope() as db:
+        existing = {t.signature: t for t in db.query(ECTask).filter_by(analysis_id=analysis_id).all()}
+        layouts = db.query(Layout).filter_by(analysis_id=analysis_id, enabled=True).order_by(Layout.sort).all()
+        for lay in layouts:
+            for entry in lay.plan or []:
+                if not (entry.get("sro") and entry.get("zone") and entry.get("district")):
+                    continue
+                vills = [v for v in entry.get("villages", []) if v.get("village") and v.get("surveys")]
+                for chunk_start in range(0, len(vills), max_v):
+                    chunk = vills[chunk_start : chunk_start + max_v]
+                    items = [{"village": v["village"], "survey": str(sv), "sub": ""} for v in chunk for sv in v["surveys"]]
+                    sig = _signature(entry["zone"], entry["district"], entry["sro"], items, start, end, s["ec.village_type"])
+                    t = existing.get(sig)
+                    if t and t.layout_id == lay.id:
+                        if t.status not in ("done", "empty"):
+                            t.status, t.message = "pending", ""
+                    else:
+                        t = ECTask(analysis_id=analysis_id, layout_id=lay.id, zone=entry["zone"], district=entry["district"],
+                                   sro=entry["sro"], items=items, start_date=start, end_date=end, signature=sig)
+                        db.add(t)
+                        db.flush()
+                    keep.add(t.id)
+        for t in db.query(ECTask).filter_by(analysis_id=analysis_id).all():
+            if t.id not in keep:
+                db.delete(t)
+    return sorted(keep)
+
+
+def run_analysis(analysis_id: str, cancel: threading.Event) -> None:
+    try:
+        with session_scope() as db:
+            a = db.get(Analysis, analysis_id)
+            s = effective(db, a.overrides)
+        task_ids = build_tasks(analysis_id, s)
+        if not task_ids:
+            raise RuntimeError("Nothing to search: no layout has a complete plan (SRO, village and survey numbers).")
+        set_progress(analysis_id, "ec_fetch", 0.0, status="running", error="")
+        emit(analysis_id, "ec_fetch", f"{len(task_ids)} EC searches planned")
+        _stage_fetch(analysis_id, task_ids, s, cancel)
+        _stage_parse(analysis_id, s, cancel)
+        _stage_enrich(analysis_id, s, cancel)
+        _stage_analyze(analysis_id, s, cancel)
+        _stage_export(analysis_id, s)
+        set_progress(analysis_id, "export", 1.0, status="review")
+        emit(analysis_id, "export", "Analysis ready — review it and download the Excel", level="ok")
+    except Cancelled:
+        broker.cancel_analysis(analysis_id)
+        set_progress(analysis_id, status="cancelled")
+        emit(analysis_id, "", "Cancelled", level="warn")
+    except Exception as e:  # noqa: BLE001
+        set_progress(analysis_id, status="failed", error=str(e)[:500])
+        emit(analysis_id, "", f"Run failed: {str(e)[:300]}", level="error")
+
+
+def _stage_fetch(analysis_id: str, task_ids: list[str], s: dict[str, Any], cancel: threading.Event) -> None:
+    todo = []
+    with session_scope() as db:
+        for tid in task_ids:
+            t = db.get(ECTask, tid)
+            if t.status in ("done", "empty"):
+                continue
+            todo.append(tid)
+    already = len(task_ids) - len(todo)
+    if already:
+        emit(analysis_id, "ec_fetch", f"{already} searches already done — reusing them")
+    done = already
+    set_progress(analysis_id, "ec_fetch", done / max(1, len(task_ids)))
+    with ThreadPoolExecutor(max_workers=int(s["ec.concurrency"])) as pool:
+        futs = {pool.submit(_run_task, analysis_id, tid, s, cancel): tid for tid in todo}
+        for f in as_completed(futs):
+            f.result()
+            done += 1
+            set_progress(analysis_id, "ec_fetch", done / max(1, len(task_ids)))
+            _check(cancel)
+    with session_scope() as db:
+        failed = db.query(ECTask).filter(ECTask.analysis_id == analysis_id, ECTask.status.in_(("failed", "skipped"))).count()
+    if failed:
+        emit(analysis_id, "ec_fetch", f"{failed} searches did not finish — you can re-run to retry them", level="warn")
+
+
+def _run_task(analysis_id: str, task_id: str, s: dict[str, Any], cancel: threading.Event) -> None:
+    if cancel.is_set():
+        return
+    with session_scope() as db:
+        t = db.get(ECTask, task_id)
+        lay = db.get(Layout, t.layout_id)
+        label = f"{lay.project_name} · {t.sro}"
+        spec = ECRunSpec(zone=t.zone, district=t.district, sro=t.sro, items=list(t.items), start_date=t.start_date,
+                         end_date=t.end_date, village_type=str(s["ec.village_type"]))
+        t.status, t.attempts, t.message = "running", t.attempts + 1, ""
+
+    def ask(png: bytes, attempt: int):
+        _set_task(task_id, status="captcha")
+        ans = broker.request(analysis_id, task_id, label, png, attempt, cancel.is_set, int(s["ec.captcha_wait_min"]) * 60)
+        _set_task(task_id, status="running")
+        return ans
+
+    def log(msg: str) -> None:
+        emit(analysis_id, "ec_fetch", f"{label}: {msg}")
+
+    opts = ECRunOptions(out_dir=env().data_dir / "ec" / analysis_id, basename=task_id, headless=bool(s["browser.headless"]),
+                        timeout_s=int(s["ec.timeout_s"]), captcha_retries=int(s["ec.captcha_retries"]))
+    res = run_ec_search(spec, opts, ask, log, cancel.is_set)
+    level = {"done": "ok", "empty": "info"}.get(res.status, "warn" if res.status in ("skipped", "cancelled") else "error")
+    emit(analysis_id, "ec_fetch", f"{label}: {res.message}", level=level)
+    status = {"cancelled": "pending"}.get(res.status, res.status)
+    _set_task(task_id, status=status, message=res.message, pdf_path=res.pdf_path, html_path=res.html_path)
+
+
+def _set_task(task_id: str, **fields: Any) -> None:
+    with session_scope() as db:
+        t = db.get(ECTask, task_id)
+        if t:
+            for k, v in fields.items():
+                setattr(t, k, v)
+
+
+def store_parsed(db, analysis_id: str, layout_id: str, task_id: str, parsed: ParsedEC) -> int:
+    db.query(ECEntry).filter_by(analysis_id=analysis_id, task_id=task_id).delete()
+    for e in parsed.entries:
+        db.add(ECEntry(
+            analysis_id=analysis_id, layout_id=layout_id, task_id=task_id, serial=e.serial, doc_no=e.doc_no, doc_year=e.doc_year,
+            nature=e.nature, reg_date=e.reg_date, exec_date=e.exec_date, executants=e.executants, claimants=e.claimants,
+            consideration=e.consideration, market_value=e.market_value, property_type=e.property_type, village=e.village,
+            survey_extent=e.survey_extent, area_sqft=e.area_sqft, plot_nos=e.plot_nos, layout_name=e.layout_name,
+            pr_numbers=e.pr_numbers, remarks=e.remarks,
+        ))
+    return len(parsed.entries)
+
+
+def recompute_layout(db, lay: Layout, s: dict[str, Any]) -> dict[str, Any]:
+    entries = db.query(ECEntry).filter_by(layout_id=lay.id).all()
+    fill_prices(entries, s)
+    classify_first_sales(entries, s)
+    m = compute_metrics(entries, s)
+    apply_metrics(lay, m)
+    return m
+
+
+def _stage_parse(analysis_id: str, s: dict[str, Any], cancel: threading.Event) -> None:
+    set_progress(analysis_id, "parse", 0.0)
+    with session_scope() as db:
+        tasks = db.query(ECTask).filter(ECTask.analysis_id == analysis_id, ECTask.status == "done", ECTask.pdf_path != "").all()
+        items = [(t.id, t.layout_id, t.pdf_path) for t in tasks]
+    for i, (tid, lid, path) in enumerate(items, 1):
+        _check(cancel)
+        try:
+            parsed = parse_ec_pdf(path)
+            with session_scope() as db:
+                n = store_parsed(db, analysis_id, lid, tid, parsed)
+                t = db.get(ECTask, tid)
+                t.entry_count = n
+                if n == 0:
+                    t.status, t.message = "empty", "EC had no entries"
+            emit(analysis_id, "parse", f"Parsed {n} entries from {parsed.village or 'EC'} ({parsed.sro})", level="ok")
+        except Exception as e:  # noqa: BLE001
+            _set_task(tid, status="failed", message=f"Could not parse the EC PDF: {str(e)[:160]}")
+            emit(analysis_id, "parse", f"Could not parse EC {tid}: {str(e)[:160]}", level="error")
+        set_progress(analysis_id, "parse", i / max(1, len(items)))
+    set_progress(analysis_id, "parse", 1.0)
+    with session_scope() as db:  # classify now so enrichment only touches relevant names
+        for lay in db.query(Layout).filter_by(analysis_id=analysis_id, enabled=True).all():
+            recompute_layout(db, lay, s)
+
+
+def _stage_enrich(analysis_id: str, s: dict[str, Any], cancel: threading.Event) -> None:
+    set_progress(analysis_id, "enrich", 0.0)
+    if not (s["sources.gemini"] and s["sources.gemini_translate"] and env().has_gemini):
+        emit(analysis_id, "enrich", "Name transliteration skipped (Gemini off or no key)")
+        set_progress(analysis_id, "enrich", 1.0)
+        return
+    with session_scope() as db:
+        entries = db.query(ECEntry).filter_by(analysis_id=analysis_id, is_first_sale=True).all()
+        names = sorted({n for e in entries for n in (e.executants or []) + (e.claimants or []) if has_tamil(n)})
+    if not names:
+        set_progress(analysis_id, "enrich", 1.0)
+        return
+    emit(analysis_id, "enrich", f"Transliterating {len(names)} Tamil names with Gemini")
+    try:
+        mapping = gemini.transliterate(names, s["gemini.model"])
+        with session_scope() as db:
+            for e in db.query(ECEntry).filter_by(analysis_id=analysis_id, is_first_sale=True).all():
+                e.executants_en = [mapping.get(n, n) for n in e.executants or []]
+                e.claimants_en = [mapping.get(n, n) for n in e.claimants or []]
+        emit(analysis_id, "enrich", f"Transliterated {len(mapping)} names", level="ok")
+    except Exception as e:  # noqa: BLE001
+        emit(analysis_id, "enrich", f"Transliteration skipped: {str(e)[:140]}", level="warn")
+    set_progress(analysis_id, "enrich", 1.0)
+
+
+def _stage_analyze(analysis_id: str, s: dict[str, Any], cancel: threading.Event) -> None:
+    set_progress(analysis_id, "analyze", 0.0)
+    with session_scope() as db:
+        lays = db.query(Layout).filter_by(analysis_id=analysis_id, enabled=True).all()
+        for i, lay in enumerate(lays, 1):
+            m = recompute_layout(db, lay, s)
+            lay.status = "done"
+            emit(analysis_id, "analyze", f"{lay.project_name}: {m['total_sold']} plots sold, avg ₹{m['avg_ppsf'] or '–'}/sqft", level="ok")
+        set_progress(analysis_id, "analyze", 1.0)
+
+
+def _stage_export(analysis_id: str, s: dict[str, Any]) -> None:
+    set_progress(analysis_id, "export", 0.0)
+    make_workbook(analysis_id)  # validates the workbook builds; the bytes are rebuilt on download
+    set_progress(analysis_id, "export", 1.0)
+
+
+def make_workbook(analysis_id: str) -> bytes:
+    with session_scope() as db:
+        a = db.get(Analysis, analysis_id)
+        s = effective(db, a.overrides)
+        lays = db.query(Layout).filter_by(analysis_id=analysis_id).order_by(Layout.sort).all()
+        entries: dict[str, list[ECEntry]] = {}
+        for e in db.query(ECEntry).filter_by(analysis_id=analysis_id).all():
+            entries.setdefault(e.layout_id, []).append(e)
+        return build_workbook(a, lays, entries, s)
+
+
+# ====================================================================== startup recovery
+def recover_after_restart() -> None:
+    with session_scope() as db:
+        for a in db.query(Analysis).filter(Analysis.status.in_(("preparing", "running"))).all():
+            a.status = "failed"
+            a.error = "Interrupted by a server restart. Press Prepare/Run again — finished searches are reused."
+        for t in db.query(ECTask).filter(ECTask.status.in_(("running", "captcha"))).all():
+            t.status = "pending"
+    broker.expire_stale()

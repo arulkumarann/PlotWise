@@ -92,7 +92,7 @@ def resolve_village(db: Session, village: str, taluk: str = "", district: str = 
         scored.append((s, g))
     scored.sort(key=lambda x: -x[0])
     return [
-        {"score": round(min(1.0, s), 3), "zone": g.zone, "district": g.district, "sro": g.sro, "village": g.village,
+        {"score": round(s, 3), "confidence": round(min(1.0, s), 2), "zone": g.zone, "district": g.district, "sro": g.sro, "village": g.village,
          "zone_id": g.zone_id, "district_id": g.district_id, "sro_id": g.sro_id, "village_id": g.village_id}
         for s, g in scored[:limit]
     ]
