@@ -180,8 +180,14 @@ def test_event_poller_reports_log_and_state(client):
 
 
 def test_delete_analysis(client):
+    from app.config import env
+
     aid = make_analysis(client)["analysis"]["id"]
+    folder = env().data_dir / "ec" / aid
+    folder.mkdir(parents=True)
+    (folder / "x.pdf").write_bytes(b"%PDF-1.4")
     assert client.delete(f"/api/analyses/{aid}").json() == {"ok": True}
+    assert not folder.exists()  # the downloaded EC (personal data) is removed with the analysis
     assert client.get(f"/api/analyses/{aid}").status_code == 404
 
 

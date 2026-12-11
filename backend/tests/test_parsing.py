@@ -94,3 +94,26 @@ def test_rera_row_dash_style_and_old_registration_numbers():
     assert r["survey_numbers"] == ["12/1E", "12/1F2", "13/2A"]
     assert (r["village"], r["taluk"], r["district"]) == ("Nerkundram", "Uthiramerur", "Kancheepuram")
     assert r["plots"] == 46 and r["lat"] == 12.690751
+
+
+def test_price_block_split_across_a_page_break():
+    """Seen in the portal's own PDF: the 'Consideration Value' labels end one page, their values open the next."""
+    from .fixtures import HEADER
+
+    rows = list(HEADER)
+    rows += [
+        ["13", "12032/2024", "10-Jun-2024\n10-Jun-2024\n10-Jun-2024", "Sale deed", "1. Dev One\n2. Dev Two", "1. Buyer", "-"],
+        ["", "Consideration Value/ைகமாற்றுத் ெதாைக:", "", "Market Value/சந்ைத மதிப்பு:", "", "PR Number/முந்ைதய ஆவண எண்:", ""],
+        # --- page break: the values come first on the next page, without labels
+        ["", "Rs. 20,80,000/-", "", "Rs. 20,60,000/-", "", "14056/2023, 30861/2023", ""],
+        ["", "Schedule 1 Details:\nProperty Type/ெசாத்தின் வைகப்பாடு: Plot", "", "", "Survey No-Extent/புல எண்-விஸ்தர்ீ ணம்: 996/1C2 - 1300.0 SQUARE FEET", "", ""],
+        ["", "", "", "", "Plot No./மைன எண் : 58", "", ""],
+        ["14", "13000/2024", "11-Jun-2024", "Sale deed", "1. Dev One", "1. Other Buyer", "-"],
+        ["", "Consideration Value/x:\nRs. 5,00,000/-", "", "Market Value/y:\nRs. 5,00,000/-", "", "PR Number/z:\n1/2020", ""],
+    ]
+    doc = parse_ec_rows(rows)
+    e, nxt = doc.entries
+    assert (e.consideration, e.market_value) == (2080000, 2060000)
+    assert e.pr_numbers == ["14056/2023", "30861/2023"]
+    assert e.property_type == "Plot" and e.area_sqft == 1300 and e.plot_nos == ["58"]
+    assert nxt.consideration == 500000  # the carry-over does not leak into the next entry

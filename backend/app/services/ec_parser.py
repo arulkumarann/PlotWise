@@ -112,6 +112,7 @@ def parse_ec_rows(rows: Iterable[list[Any]]) -> ParsedEC:
     doc = ParsedEC()
     cur: ParsedEntry | None = None
     zone = district = sro = ""
+    awaiting_values = False  # the price labels were at the foot of a page; their values open the next page
 
     def finish() -> None:
         nonlocal cur
@@ -151,6 +152,7 @@ def parse_ec_rows(rows: Iterable[list[Any]]) -> ParsedEC:
             continue
 
         if c0.isdigit() and len(cells) >= 6 and _RE_DOC.search(cells[1] or ""):
+            awaiting_values = False
             finish()
             m = _RE_DOC.search(cells[1])
             cur = ParsedEntry(
@@ -174,11 +176,23 @@ def parse_ec_rows(rows: Iterable[list[Any]]) -> ParsedEC:
             cur._dates += [d for d in (parse_date(c) for c in stripped) if d]
             continue
 
+        if awaiting_values and len(cells) >= 4 and not any(c.startswith(("Consideration Value", "Market Value")) for c in cells):
+            # 'Rs. 20,80,000/-' | 'Rs. 20,80,000/-' | '14056/2023, ...': the same three values, now without their labels
+            if re.search(r"\d", cells[1]) or cells[1].strip() == "-":
+                cur.consideration = parse_money(cells[1])
+                cur.market_value = parse_money(cells[3])
+                if len(cells) > 5:
+                    cur.pr_numbers = [p.strip() for p in re.split(r"[,\n]", cells[5]) if p.strip() and p.strip() != "-"]
+                awaiting_values = False
+                continue
+
         for idx, cell in enumerate(cells):
             if not cell:
                 continue
             if cell.startswith("Consideration Value"):
                 cur.consideration = parse_money(_after_colon(cell))
+                if not _after_colon(cell).strip():
+                    awaiting_values = True
             elif cell.startswith("Market Value"):
                 cur.market_value = parse_money(_after_colon(cell))
             elif cell.startswith("PR Number"):

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 from datetime import date
 from typing import Any
 
@@ -10,6 +11,7 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from ..config import env
 from ..db import SessionLocal, get_db
 from ..models import Analysis, CaptchaRequest, ECEntry, ECTask, Event, Layout
 from ..progress import emit, stage_catalog
@@ -193,6 +195,7 @@ def delete_analysis(aid: str, db: Session = Depends(get_db)):
         db.query(model).filter_by(analysis_id=aid).delete()
     db.delete(a)
     db.commit()
+    shutil.rmtree(env().data_dir / "ec" / aid, ignore_errors=True)  # downloaded ECs hold personal data: remove them too
     return {"ok": True}
 
 
