@@ -170,7 +170,7 @@ export default function NewAnalysis() {
                               <li key={r.reg_no}>
                                 <label className="flex cursor-pointer items-center gap-3 px-4 py-2.5 hover:bg-brand/5">
                                   <input type="checkbox" className="h-4 w-4 accent-[rgb(var(--brand))]" checked={picked.has(r.reg_no)} onChange={(e) => setPicked((p) => { const n = new Set(p); e.target.checked ? n.add(r.reg_no) : n.delete(r.reg_no); return n })} />
-                                  <span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium">{r.project_name || r.reg_no}</span><span className="block truncate text-xs text-muted">{r.village} · {r.plots ?? '?'} plots</span></span>
+                                  <span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium">{r.project_name || r.reg_no}</span><span className="block truncate text-xs text-muted">{r.village || '—'} · {r.plots ?? '?'} plots · registered {r.reg_date ? r.reg_date.slice(0, 7) : '?'}</span></span>
                                   <span className="font-mono text-xs text-brand">{r.distance_km} km</span>
                                 </label>
                               </li>
