@@ -1,0 +1,46 @@
+import { lazy, Suspense } from 'react'
+import { Link, Route, Routes } from 'react-router-dom'
+import { AppShell } from './components/AppShell'
+import { Spinner } from './components/ui'
+import Landing from './pages/Landing'
+
+const Analyses = lazy(() => import('./pages/Analyses'))
+const NewAnalysis = lazy(() => import('./pages/NewAnalysis'))
+const AnalysisDetail = lazy(() => import('./pages/AnalysisDetail'))
+const Captchas = lazy(() => import('./pages/Captchas'))
+const DataPage = lazy(() => import('./pages/DataPage'))
+const SettingsPage = lazy(() => import('./pages/SettingsPage'))
+
+const Loading = () => (
+  <div className="grid h-60 place-items-center text-brand"><Spinner className="!h-6 !w-6" /></div>
+)
+
+export default function App() {
+  return (
+    <Suspense fallback={<Loading />}>
+      <Routes>
+        <Route path="/" element={<Landing />} />
+        <Route path="/app" element={<AppShell />}>
+          <Route index element={<Analyses />} />
+          <Route path="new" element={<NewAnalysis />} />
+          <Route path="a/:id" element={<AnalysisDetail />} />
+          <Route path="captchas" element={<Captchas />} />
+          <Route path="data" element={<DataPage />} />
+          <Route path="settings" element={<SettingsPage />} />
+        </Route>
+        <Route
+          path="*"
+          element={
+            <div className="grid min-h-screen place-items-center text-center">
+              <div>
+                <p className="display text-7xl">404</p>
+                <p className="mt-2 text-muted">That page does not exist.</p>
+                <Link to="/app" className="btn btn-primary mt-6">Open the app</Link>
+              </div>
+            </div>
+          }
+        />
+      </Routes>
+    </Suspense>
+  )
+}

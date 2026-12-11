@@ -1,0 +1,149 @@
+import { useEffect, useRef, useState } from 'react'
+import { AnimatePresence, motion } from 'framer-motion'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { AlertTriangle, FileUp, Plus, Save, Trash2, X } from 'lucide-react'
+import clsx from 'clsx'
+import { api, type Detail, type Layout, type PlanEntry } from '../../lib/api'
+import { ChipInput } from '../editors'
+import { Spinner, useToast } from '../ui'
+import { useLayoutPatch } from './useLayoutPatch'
+
+const EMPTY: PlanEntry = { zone: '', district: '', sro: '', villages: [{ village: '', surveys: [] }], confidence: 0, note: '', alternatives: [] }
+
+function Pick({ label, value, options, onChange, disabled }: { label: string; value: string; options: string[]; onChange: (v: string) => void; disabled?: boolean }) {
+  const list = value && !options.includes(value) ? [value, ...options] : options
+  return (
+    <label className="grid gap-1">
+      <span className="label !text-[10px]">{label}</span>
+      {options.length === 0 && !disabled ? (
+        <input className="input !py-2" value={value} placeholder="type…" onChange={(e) => onChange(e.target.value)} />
+      ) : (
+        <select className="input !py-2" value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
+          <option value="">Select…</option>
+          {list.map((o) => <option key={o} value={o}>{o}</option>)}
+        </select>
+      )}
+    </label>
+  )
+}
+
+function PlanEditor({ entry, onChange }: { entry: PlanEntry; onChange: (e: PlanEntry) => void }) {
+  const zones = useQuery({ queryKey: ['geo', 'z'], queryFn: api.zones, staleTime: Infinity })
+  const dists = useQuery({ queryKey: ['geo', 'd', entry.zone], queryFn: () => api.districts(entry.zone), enabled: !!entry.zone, staleTime: Infinity })
+  const sros = useQuery({ queryKey: ['geo', 's', entry.zone, entry.district], queryFn: () => api.sros(entry.zone, entry.district), enabled: !!entry.zone && !!entry.district, staleTime: Infinity })
+  const vills = useQuery({ queryKey: ['geo', 'v', entry.zone, entry.district, entry.sro], queryFn: () => api.villages(entry.zone, entry.district, entry.sro), enabled: !!entry.sro, staleTime: Infinity })
+  const names = (q: { data?: { name: string }[] }) => q.data?.map((x) => x.name) ?? []
+  const setVillage = (i: number, patch: Partial<PlanEntry['villages'][number]>) =>
+    onChange({ ...entry, villages: entry.villages.map((v, k) => (k === i ? { ...v, ...patch } : v)) })
+
+  return (
+    <div className="grid gap-4 rounded-2xl border border-line/70 bg-card/40 p-4">
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Pick label="Zone" value={entry.zone} options={names(zones)} onChange={(zone) => onChange({ ...entry, zone, district: '', sro: '', villages: entry.villages.map((v) => ({ ...v, village: '' })) })} />
+        <Pick label="District" value={entry.district} options={names(dists)} onChange={(district) => onChange({ ...entry, district, sro: '', villages: entry.villages.map((v) => ({ ...v, village: '' })) })} />
+        <Pick label="Sub-registrar office" value={entry.sro} options={names(sros)} onChange={(sro) => onChange({ ...entry, sro, villages: entry.villages.map((v) => ({ ...v, village: '' })) })} />
+      </div>
+      {entry.villages.map((v, i) => (
+        <div key={i} className="grid items-start gap-3 sm:grid-cols-[240px_1fr_auto]">
+          <Pick label={`Village ${i + 1}`} value={v.village} options={names(vills)} onChange={(village) => setVillage(i, { village })} />
+          <label className="grid gap-1"><span className="label !text-[10px]">Survey numbers</span><ChipInput values={v.surveys} onChange={(surveys) => setVillage(i, { surveys })} placeholder="e.g. 199, 200" /></label>
+          <button className="btn btn-ghost btn-sm mt-5" disabled={entry.villages.length === 1} onClick={() => onChange({ ...entry, villages: entry.villages.filter((_, k) => k !== i) })} aria-label="Remove village"><X size={13} /></button>
+        </div>
+      ))}
+      <div className="flex flex-wrap items-center gap-3">
+        {entry.villages.length < 3 && <button className="btn btn-ghost btn-sm" onClick={() => onChange({ ...entry, villages: [...entry.villages, { village: '', surveys: [] }] })}><Plus size={13} /> Add village</button>}
+        {entry.confidence > 0 && <span className="chip font-mono text-[11px]">match {Math.round(entry.confidence * 100)}%</span>}
+        {entry.note && <span className="chip !border-warn/40 !bg-warn/10 text-warn"><AlertTriangle size={12} /> {entry.note}</span>}
+      </div>
+      {entry.alternatives.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2"><span className="label !text-[10px]">Other matches</span>
+          {entry.alternatives.map((a, i) => (
+            <button key={i} className="chip transition hover:border-brand hover:text-brand" onClick={() => onChange({ ...entry, zone: a.zone, district: a.district, sro: a.sro, villages: entry.villages.map((v, k) => (k === 0 ? { ...v, village: a.village } : v)) })}>
+              {a.village} · {a.sro}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function LayoutCard({ layout, analysisId, locked }: { layout: Layout; analysisId: string; locked: boolean }) {
+  const qc = useQueryClient()
+  const toast = useToast()
+  const patch = useLayoutPatch(analysisId)
+  const [plan, setPlan] = useState<PlanEntry[]>(layout.plan.length ? layout.plan : [EMPTY])
+  const [dirty, setDirty] = useState(false)
+  const file = useRef<HTMLInputElement>(null)
+  const sig = JSON.stringify(layout.plan)
+  useEffect(() => { if (!dirty) setPlan(layout.plan.length ? layout.plan : [EMPTY]) }, [sig]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const save = useMutation({
+    mutationFn: () => api.putPlan(layout.id, plan),
+    onSuccess: () => { setDirty(false); qc.invalidateQueries({ queryKey: ['analysis', analysisId] }); toast('Plan saved', 'ok') },
+    onError: (e: Error) => toast(e.message, 'bad'),
+  })
+  const del = useMutation({
+    mutationFn: () => api.deleteLayout(layout.id),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['analysis', analysisId] }),
+  })
+  const upload = useMutation({
+    mutationFn: (f: File) => api.uploadEC(layout.id, f),
+    onSuccess: (r) => { toast(`Imported ${r.entries} EC entries (${r.village || r.sro})`, 'ok'); qc.invalidateQueries({ queryKey: ['analysis', analysisId] }) },
+    onError: (e: Error) => toast(e.message, 'bad'),
+  })
+  const field = (k: 'village' | 'taluk' | 'district', label: string) => (
+    <label className="grid gap-1"><span className="label !text-[10px]">{label}</span>
+      <input className="input !py-2" defaultValue={layout[k]} key={layout[k]} disabled={locked} onBlur={(e) => e.target.value !== layout[k] && patch.mutate({ id: layout.id, patch: { [k]: e.target.value } as Partial<Layout> })} />
+    </label>
+  )
+  return (
+    <motion.article layout initial={{ opacity: 0, y: 18 }} animate={{ opacity: layout.enabled ? 1 : 0.55, y: 0 }} className="card p-5 sm:p-6">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="display text-3xl leading-none">{layout.project_name}</h3>
+            {layout.role === 'subject' && <span className="chip !border-brand/40 !bg-brand/10 text-brand">subject</span>}
+            <span className="chip font-mono text-[10px] uppercase">{layout.source}</span>
+          </div>
+          <p className="mt-1 truncate text-xs text-muted">{layout.developer || 'Developer unknown'}{layout.rera_no ? ` · ${layout.rera_no}` : ''}</p>
+        </div>
+        <div className="flex items-center gap-2">
+          <input ref={file} type="file" accept="application/pdf" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) upload.mutate(f); e.target.value = '' }} />
+          <button className="btn btn-ghost btn-sm" disabled={upload.isPending} onClick={() => file.current?.click()} title="Use an EC PDF you already downloaded">{upload.isPending ? <Spinner /> : <FileUp size={13} />} Upload EC</button>
+          <label className="flex cursor-pointer items-center gap-2 text-xs text-muted"><input type="checkbox" className="h-4 w-4 accent-[rgb(var(--brand))]" checked={layout.enabled} onChange={(e) => patch.mutate({ id: layout.id, patch: { enabled: e.target.checked } })} /> Include</label>
+          <button className="rounded-full p-2 text-muted hover:bg-bad/10 hover:text-bad" aria-label="Delete layout" onClick={() => confirm(`Remove ${layout.project_name}?`) && del.mutate()}><Trash2 size={15} /></button>
+        </div>
+      </div>
+
+      <div className="mt-5 grid gap-3 sm:grid-cols-3">{field('village', 'Village (as named)')}{field('taluk', 'Taluk')}{field('district', 'District')}</div>
+      <label className="mt-3 grid gap-1"><span className="label !text-[10px]">Survey numbers (all, with sub-divisions)</span>
+        <ChipInput values={layout.survey_numbers} onChange={(v) => patch.mutate({ id: layout.id, patch: { survey_numbers: v } })} placeholder="e.g. 199/1A2, 199/1B2" />
+      </label>
+
+      <p className="label mb-2 mt-6">EC search plan</p>
+      <div className="grid gap-3">
+        {plan.map((p, i) => <PlanEditor key={i} entry={p} onChange={(e) => { setPlan((pl) => pl.map((x, k) => (k === i ? e : x))); setDirty(true) }} />)}
+      </div>
+      <div className="mt-3 flex items-center gap-3">
+        <button className="btn btn-ghost btn-sm" onClick={() => { setPlan((p) => [...p, { ...EMPTY, villages: [{ village: '', surveys: [] }] }]); setDirty(true) }}><Plus size={13} /> Another office</button>
+        <AnimatePresence>{dirty && (
+          <motion.button initial={{ opacity: 0, scale: 0.9 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0 }} className="btn btn-primary btn-sm" disabled={save.isPending} onClick={() => save.mutate()}>
+            {save.isPending ? <Spinner /> : <Save size={13} />} Save plan
+          </motion.button>
+        )}</AnimatePresence>
+      </div>
+      {layout.notes && <p className={clsx('mt-4 whitespace-pre-line rounded-xl bg-ink/[0.04] p-3 text-xs text-muted')}>{layout.notes}</p>}
+    </motion.article>
+  )
+}
+
+export function PlanTab({ detail }: { detail: Detail }) {
+  const locked = detail.running
+  return (
+    <div className="grid gap-5">
+      {locked && <p className="rounded-2xl bg-warn/10 px-4 py-3 text-sm text-warn">The analysis is running. Edits apply to the next run.</p>}
+      {detail.layouts.map((l) => <LayoutCard key={l.id} layout={l} analysisId={detail.analysis.id} locked={false} />)}
+    </div>
+  )
+}
