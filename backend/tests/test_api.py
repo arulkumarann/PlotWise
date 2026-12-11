@@ -148,8 +148,10 @@ def test_skipped_captcha_marks_task_skipped_and_rerun_retries(client, monkeypatc
     client.post(f"/api/analyses/{aid}/run")
     cap = wait_for(lambda: (client.get("/api/captchas").json() or [None])[0])
     assert client.post(f"/api/captchas/{cap['id']}/skip").status_code == 200
-    wait_for(lambda: status(client, aid) in ("review", "failed"))
-    assert client.get(f"/api/analyses/{aid}").json()["tasks"][0]["status"] == "skipped"
+    wait_for(lambda: status(client, aid) in ("plan_ready", "review", "failed"))
+    detail = client.get(f"/api/analyses/{aid}").json()
+    assert detail["analysis"]["status"] == "plan_ready"  # nothing retrieved -> back to the plan, ready to re-run
+    assert detail["tasks"][0]["status"] == "skipped"
     assert client.get("/api/captchas").json() == []
 
 

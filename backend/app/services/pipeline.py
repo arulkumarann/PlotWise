@@ -454,8 +454,15 @@ def run_analysis(analysis_id: str, cancel: threading.Event) -> None:
         _stage_enrich(analysis_id, s, cancel)
         _stage_analyze(analysis_id, s, cancel)
         _stage_export(analysis_id, s)
-        set_progress(analysis_id, "export", 1.0, status="review")
-        emit(analysis_id, "export", "Analysis ready — review it and download the Excel", level="ok")
+        with session_scope() as db:
+            got_data = db.query(ECEntry).filter_by(analysis_id=analysis_id).count() > 0
+        if got_data:
+            set_progress(analysis_id, "export", 1.0, status="review")
+            emit(analysis_id, "export", "Analysis ready — review it and download the Excel", level="ok")
+        else:
+            # nothing was retrieved (all searches skipped/failed): back to the plan so the run can simply be repeated
+            set_progress(analysis_id, "plan", 1.0, status="plan_ready")
+            emit(analysis_id, "export", "No EC data was retrieved. Press Run to try the searches again.", level="warn")
     except Cancelled:
         broker.cancel_analysis(analysis_id)
         set_progress(analysis_id, status="cancelled")
