@@ -1,0 +1,261 @@
+"""Web research on a layout through real search APIs. Jina (s.jina.ai search + r.jina.ai reader) is the main one;
+Tavily, Serper and Brave are alternatives. No scraping of search engines.
+
+Flow (all parallel, hard time limits, failures never block the run):
+  1. a few searches (SERP only, ~1 s each): portals/RERA, launch date, and verified.realestate for RERA layouts
+  2. rank + drop pages that are not about this layout
+  3. read the best few pages in parallel (Jina Reader), keep only the relevant parts
+The result is *evidence* for Gemini; facts are never taken from it directly.
+"""
+from __future__ import annotations
+
+import concurrent.futures as cf
+import re
+import threading
+import time
+from dataclasses import dataclass
+from typing import Any
+from urllib.parse import urlparse
+
+import httpx
+
+from ..config import env
+
+TIMEOUT = httpx.Timeout(25.0, connect=8.0)
+READ_TIMEOUT = httpx.Timeout(24.0, connect=8.0)
+SERP_WAIT_S = 10   # searches normally finish in 1-2 s
+READ_WAIT_S = 13   # pages that are slower than this are dropped; the run never waits on them
+VERIFIED_EXTRA_S = 14  # ...except the RERA mirror, the richest page, which is slow on a cold fetch and then cached
+CACHE_TTL_S = 6 * 3600
+
+GENERIC = {"nagar", "city", "layout", "garden", "gardens", "avenue", "enclave", "phase", "plots", "plot", "estate", "township",
+           "town", "park", "homes", "villas", "meadows", "residency", "colony", "extension", "ext", "the", "sri", "new"}
+NO_READ = ("facebook.com", "instagram.com", "youtube.com", "twitter.com", "x.com", "linkedin.com", "99acres.com", "pinterest.com")
+VERIFIED_SITE = "verified.realestate"
+
+
+class SearchError(RuntimeError):
+    pass
+
+
+@dataclass
+class Hit:
+    title: str
+    url: str
+    snippet: str
+    published: str = ""
+    provider: str = ""
+
+    @property
+    def host(self) -> str:
+        return urlparse(self.url).netloc.lower().removeprefix("www.")
+
+
+def configured_providers() -> list[str]:
+    e = env()
+    return [n for n, k in (("jina", e.jina_api_key), ("tavily", e.tavily_api_key), ("serper", e.serper_api_key), ("brave", e.brave_api_key)) if k]
+
+
+def pick_provider(preference: str = "auto") -> str:
+    have = configured_providers()
+    if preference != "auto":
+        return preference if preference in have else ""
+    return have[0] if have else ""
+
+
+def split_domains(text: str) -> list[str]:
+    return [d.strip().lower().removeprefix("https://").removeprefix("http://").strip("/") for d in (text or "").replace("\n", ",").split(",") if d.strip()]
+
+
+def _client(transport: httpx.BaseTransport | None, timeout: httpx.Timeout = TIMEOUT) -> httpx.Client:
+    return httpx.Client(timeout=timeout, transport=transport)
+
+
+def _raise(r: httpx.Response, name: str) -> None:
+    if r.status_code >= 400:
+        raise SearchError(f"{name} failed: HTTP {r.status_code} {r.text[:100]}")
+
+
+# ------------------------------------------------------------------ providers
+def search_jina(query: str, domains: list[str], n: int, transport: httpx.BaseTransport | None = None) -> list[Hit]:
+    """SERP only (no page content): cheap and about 1 s. `domains[0]` limits the search to that site."""
+    headers = {"Authorization": f"Bearer {env().jina_api_key}", "Accept": "application/json", "X-Respond-With": "no-content"}
+    if domains:
+        headers["X-Site"] = domains[0]
+    with _client(transport) as c:
+        r = c.get("https://s.jina.ai/", params={"q": query}, headers=headers)
+    _raise(r, "Jina search")
+    return [Hit(x.get("title") or "", x.get("url") or "", (x.get("description") or x.get("content") or "")[:700], x.get("date") or "", "jina")
+            for x in (r.json().get("data") or [])[:n] if x.get("url")]
+
+
+def read_jina(url: str, transport: httpx.BaseTransport | None = None) -> str:
+    """Page text as markdown via Jina Reader. Fast 'html' page-ready timing; JS-only pages may come back empty."""
+    headers = {"Authorization": f"Bearer {env().jina_api_key}", "Accept": "application/json", "X-Retain-Images": "none",
+               "X-Respond-Timing": "html", "X-Timeout": "18"}
+    with _client(transport, READ_TIMEOUT) as c:
+        r = c.get("https://r.jina.ai/" + url, headers=headers)
+    if r.status_code >= 400:
+        return ""
+    return ((r.json().get("data") or {}).get("content") or "").strip()
+
+
+def search_tavily(query: str, domains: list[str], n: int, transport: httpx.BaseTransport | None = None) -> list[Hit]:
+    body: dict[str, Any] = {"query": query, "search_depth": "advanced", "max_results": n, "include_answer": False}
+    if domains:
+        body["include_domains"] = domains
+    with _client(transport) as c:
+        r = c.post("https://api.tavily.com/search", json=body, headers={"Authorization": f"Bearer {env().tavily_api_key}"})
+    _raise(r, "Tavily")
+    return [Hit(x.get("title", ""), x.get("url", ""), x.get("content", ""), x.get("published_date", "") or "", "tavily")
+            for x in r.json().get("results", [])]
+
+
+def search_serper(query: str, domains: list[str], n: int, transport: httpx.BaseTransport | None = None) -> list[Hit]:
+    q = query + (" (" + " OR ".join(f"site:{d}" for d in domains) + ")" if domains else "")
+    with _client(transport) as c:
+        r = c.post("https://google.serper.dev/search", json={"q": q, "gl": "in", "num": n}, headers={"X-API-KEY": env().serper_api_key})
+    _raise(r, "Serper")
+    return [Hit(x.get("title", ""), x.get("link", ""), x.get("snippet", ""), x.get("date", "") or "", "serper") for x in r.json().get("organic", [])]
+
+
+def search_brave(query: str, domains: list[str], n: int, transport: httpx.BaseTransport | None = None) -> list[Hit]:
+    q = query + (" (" + " OR ".join(f"site:{d}" for d in domains) + ")" if domains else "")
+    with _client(transport) as c:
+        r = c.get("https://api.search.brave.com/res/v1/web/search", params={"q": q, "count": n, "country": "IN"},
+                  headers={"X-Subscription-Token": env().brave_api_key, "Accept": "application/json"})
+    _raise(r, "Brave")
+    return [Hit(x.get("title", ""), x.get("url", ""), x.get("description", ""), x.get("age", "") or "", "brave")
+            for x in r.json().get("web", {}).get("results", [])]
+
+
+_PROVIDERS = {"jina": search_jina, "tavily": search_tavily, "serper": search_serper, "brave": search_brave}
+
+
+def search(provider: str, query: str, domains: list[str], n: int, transport: httpx.BaseTransport | None = None) -> list[Hit]:
+    if provider not in _PROVIDERS:
+        raise SearchError("no web-search provider is configured")
+    return _PROVIDERS[provider](query, domains, n, transport)
+
+
+# ------------------------------------------------------------------ relevance + trimming
+def distinctive_tokens(project: str) -> list[str]:
+    toks = [t for t in re.findall(r"[a-z0-9]+", project.lower()) if len(t) > 1]
+    key = [t for t in toks if t not in GENERIC and not re.fullmatch(r"i{1,3}|iv|v|\d", t)]
+    return (key or toks)[:2]
+
+
+def is_relevant(hit: Hit, project: str) -> bool:
+    text = f"{hit.title} {hit.snippet} {hit.url}".lower()
+    toks = distinctive_tokens(project)
+    return bool(toks) and all(t in text for t in toks)
+
+
+def focus(content: str, project: str, limit: int = 6500) -> str:
+    """Keep the head of the page plus the lines around mentions of the layout, within `limit` characters."""
+    if len(content) <= limit:
+        return content
+    lines = content.splitlines()
+    toks = distinctive_tokens(project)
+    keep: set[int] = set(range(min(20, len(lines))))
+    for i, ln in enumerate(lines):
+        low = ln.lower()
+        if any(t in low for t in toks) or re.search(r"survey|total plots|no of plots|launch|rera|sq\.? ?ft|per sq|plottable|extent|layout area", low):
+            keep.update(range(max(0, i - 2), min(len(lines), i + 4)))
+    out, size = [], 0
+    for i in sorted(keep):
+        ln = lines[i].strip()
+        if ln and size + len(ln) < limit:
+            out.append(ln)
+            size += len(ln) + 1
+    return "\n".join(out)
+
+
+def _rank(hits: list[Hit], domains: list[str]) -> list[Hit]:
+    pref = [d for d in domains]
+    return sorted(hits, key=lambda h: (0 if h.host == VERIFIED_SITE else 1 if any(h.host.endswith(d) for d in pref) else 2))
+
+
+# ------------------------------------------------------------------ the researcher
+_cache: dict[tuple, tuple[float, list[Hit]]] = {}
+_cache_lock = threading.Lock()
+
+
+def research(
+    project: str, village: str, district: str, developer: str, *, provider: str, domains: list[str], n: int,
+    read_pages: int = 3, rera_no: str = "", transport: httpx.BaseTransport | None = None,
+) -> list[Hit]:
+    """Cached for a few hours: re-preparing an analysis is instant and costs no search tokens."""
+    key = (provider, project.lower(), village.lower(), district.lower(), rera_no, n, read_pages)
+    with _cache_lock:
+        hit = _cache.get(key)
+        if hit and time.time() - hit[0] < CACHE_TTL_S and transport is None:
+            return list(hit[1])
+    result = _research(project, village, district, developer, provider=provider, domains=domains, n=n,
+                       read_pages=read_pages, rera_no=rera_no, transport=transport)
+    if transport is None and result:
+        with _cache_lock:
+            _cache[key] = (time.time(), list(result))
+    return result
+
+
+def _research(
+    project: str, village: str, district: str, developer: str, *, provider: str, domains: list[str], n: int,
+    read_pages: int, rera_no: str, transport: httpx.BaseTransport | None,
+) -> list[Hit]:
+    """Find pages about this layout (portals, RERA mirror, launch news) and read the best ones. Never raises on partial failure."""
+    place = " ".join(x for x in (village, district) if x)
+    who = f" {developer}" if developer else ""
+    jobs: list[tuple[str, list[str]]] = [
+        (f'"{project}" {place} plots RERA total plots survey no', []),
+        (f'"{project}"{who} {place} launched launch date plots price per sqft', []),
+    ]
+    if provider == "jina" and rera_no:
+        jobs.append((f"{project} {rera_no}", [VERIFIED_SITE]))
+    if provider != "jina" and domains:
+        jobs[0] = (jobs[0][0], domains)
+
+    found: list[Hit] = []
+    errors: list[str] = []
+    ex = cf.ThreadPoolExecutor(max_workers=len(jobs))
+    futs = [ex.submit(search, provider, q, d, n, transport) for q, d in jobs]
+    done, _pending = cf.wait(futs, timeout=SERP_WAIT_S)
+    ex.shutdown(wait=False, cancel_futures=True)  # NOT "with": leaving a with-block would wait for the slow ones
+    for f in futs:
+        if f in done:
+            try:
+                found += f.result()
+            except Exception as e:  # noqa: BLE001
+                errors.append(str(e)[:100])
+    if not found and errors:
+        raise SearchError(errors[0])
+
+    seen: set[str] = set()
+    hits: list[Hit] = []
+    for h in found:
+        if h.url and h.url not in seen and (h.snippet or h.title) and is_relevant(h, project):
+            seen.add(h.url)
+            hits.append(h)
+    hits = _rank(hits, domains)[: max(n, 1)]
+
+    if provider == "jina" and read_pages > 0:
+        targets = [h for h in hits if not any(h.host.endswith(b) for b in NO_READ)][:read_pages]
+        ex = cf.ThreadPoolExecutor(max_workers=max(1, len(targets)))
+        fut = {ex.submit(read_jina, h.url, transport): h for h in targets}
+        done, pending = cf.wait(list(fut), timeout=READ_WAIT_S)
+        slow_key_page = [f for f in pending if fut[f].host == VERIFIED_SITE]
+        if slow_key_page:
+            more, _ = cf.wait(slow_key_page, timeout=VERIFIED_EXTRA_S)
+            done = set(done) | set(more)
+        ex.shutdown(wait=False, cancel_futures=True)
+        for f in done:
+            try:
+                text = f.result()
+            except Exception:  # noqa: BLE001
+                continue
+            if len(text) > 200:
+                h = fut[f]
+                # the RERA mirror is a compact, structured page: keep all of it (areas sit near the bottom)
+                body = text[:9000] if h.host == VERIFIED_SITE else focus(text, project)
+                h.snippet = (h.snippet + "\n\n" + body)[:10000]
+    return hits

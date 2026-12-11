@@ -10,6 +10,16 @@ from typing import Any
 from ..config import env
 
 _sem = threading.BoundedSemaphore(3)  # be polite to the API / free-tier limits
+_GROUNDING_BLOCKED_UNTIL = 0.0  # when Google-Search grounding hits its quota, stop trying for a while (retrying is pointless)
+_GROUNDING_PAUSE_S = 30 * 60
+
+
+def grounding_status() -> str:
+    return "quota" if time.time() < _GROUNDING_BLOCKED_UNTIL else "ok"
+
+
+def _is_quota(msg: str) -> bool:
+    return "429" in msg or "RESOURCE_EXHAUSTED" in msg
 
 
 class GeminiError(RuntimeError):
@@ -75,6 +85,10 @@ def _generate(prompt: str, model: str, *, search: bool, json_mode: bool, tempera
         except Exception as e:  # noqa: BLE001 - SDK raises many types
             last = e
             msg = str(e).lower()
+            if search and _is_quota(str(e)):
+                global _GROUNDING_BLOCKED_UNTIL
+                _GROUNDING_BLOCKED_UNTIL = time.time() + _GROUNDING_PAUSE_S
+                break  # a search quota will not clear in a few seconds
             if any(s in msg for s in ("429", "503", "overloaded", "unavailable", "rate")) and attempt < 3:
                 time.sleep(2 * (attempt + 1))
                 continue
@@ -102,11 +116,12 @@ def lookup_layout(name: str, hints: dict[str, Any], model: str, use_search: bool
         f"{LAYOUT_FIELDS}.\n"
         "survey_numbers must list only base survey numbers/sub-divisions that you actually saw in a source."
     )
+    use_search = use_search and grounding_status() == "ok"
     grounded = use_search
     try:
         text, sources = _generate(prompt, model, search=use_search, json_mode=not use_search)
     except GeminiError as e:
-        if use_search and ("429" in str(e) or "RESOURCE_EXHAUSTED" in str(e)):
+        if use_search and _is_quota(str(e)):
             # web-search grounding quota used up: fall back to the model's own knowledge (flagged as ungrounded)
             grounded = False
             text, sources = _generate(prompt + "\nYou have no web access now: fill only what you know with high confidence.", model, search=False, json_mode=True)
@@ -170,3 +185,48 @@ def pick_candidate(context: str, options: list[str], model: str) -> int | None:
     data = extract_json(text)
     idx = data.get("index") if isinstance(data, dict) else None
     return idx if isinstance(idx, int) and 0 <= idx < len(options) else None
+
+
+EXTRACT_KEYS = ("total_plots", "launch_date", "completion_date", "launch_price_per_sqft", "current_price_per_sqft",
+                "unit_size_range", "plottable_area_sqm", "total_extent_sqm", "launched_sqft", "survey_numbers", "developer", "status", "village")
+
+
+def extract_layout_facts(name: str, hints: dict[str, Any], hits: list[Any], model: str) -> dict[str, Any]:
+    """Read facts about ONE layout out of search results. Every value must come from a numbered source."""
+    if not hits:
+        return {}
+    # the best pages (read in full) get generous room: key facts such as areas sit far down a RERA page
+    ev = "\n\n".join(f"[{i}] {h.title}\nURL: {h.url}\n{h.snippet[: (9500 if i <= 3 else 700)]}" for i, h in enumerate(hits, 1))
+    hint_txt = "; ".join(f"{k}: {v}" for k, v in hints.items() if v) or "none"
+    prompt = (
+        f"You extract facts about the plotted layout named {name!r} in Tamil Nadu, India. Known hints: {hint_txt}.\n"
+        "Below are numbered web search results. Use ONLY them. A fact counts only if the source clearly refers to THIS layout "
+        "(same name and area), not a similarly named one. Never guess or compute.\n\n"
+        f"{ev}\n\n"
+        "Return ONLY a JSON object. For each key give {\"value\": ..., \"source\": <number of the result it came from>} or null:\n"
+        "total_plots (integer: total plots/units in the project), launch_date (YYYY-MM-DD, or YYYY-MM if only month and year are given; "
+        "only if the page states when it was launched/started/registered), completion_date, launch_price_per_sqft (INR number), "
+        "current_price_per_sqft (INR number or range string like '4500-5000'), unit_size_range (e.g. '600 - 2400' sqft), "
+        "plottable_area_sqm (saleable/plottable area in square metres), total_extent_sqm (total layout area in square metres), "
+        "launched_sqft (area in sqft, only if stated in sqft), survey_numbers (array of strings exactly as listed, e.g. ['199/1A2','199/1B2']), "
+        "developer, status (Available / Sold out / Under development / Completed), village.\n"
+        "A RERA registration date is NOT a launch date unless the page calls it the launch; prefer pages that say launched/started/pre-launch.\n"
+        "A 'guideline value' (government registration rate, e.g. 'Guideline Value: Rs 825/sq.ft') is NOT a market price: never put it in any price field. "
+        "Price fields come only from developer/listing/asking prices for THIS layout; a total price for a plot must be divided by its sqft only if both are stated.\n"
+        "Add a top-level key \"conflicts\": a short string if sources disagree on plots or dates, else null."
+    )
+    text, _ = _generate(prompt, model, search=False, json_mode=True, temperature=0.0)
+    data = extract_json(text)
+    if not isinstance(data, dict):
+        return {}
+    out: dict[str, Any] = {}
+    for k in EXTRACT_KEYS:
+        v = data.get(k)
+        if isinstance(v, dict) and v.get("value") not in (None, "", "null"):
+            idx = v.get("source")
+            hit = hits[idx - 1] if isinstance(idx, int) and 1 <= idx <= len(hits) else None
+            if hit is not None:  # a value without a real source is dropped
+                out[k] = {"value": v["value"], "url": hit.url, "title": hit.title}
+    if data.get("conflicts"):
+        out["_conflicts"] = str(data["conflicts"])[:300]
+    return out

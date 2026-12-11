@@ -23,6 +23,11 @@ class Env(BaseSettings):
     gemini_model: str = "gemini-2.5-flash"
     tngis_user: str = ""
     tngis_password: str = ""
+    # optional web-search providers (any one is enough; see README)
+    jina_api_key: str = ""
+    tavily_api_key: str = ""
+    serper_api_key: str = ""
+    brave_api_key: str = ""
 
     database_url: str = f"sqlite:///{(ROOT / 'data' / 'plotwise.db').as_posix()}"
     data_dir: Path = ROOT / "data"

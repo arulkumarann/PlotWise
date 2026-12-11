@@ -10,10 +10,13 @@ from .models import AppSetting
 
 SCHEMA: list[dict[str, Any]] = [
     # --- EC search ---
-    {"key": "ec.start_date", "group": "EC search", "label": "EC start date", "type": "text",
-     "default": "01-Jan-2007", "help": "Format dd-Mon-yyyy. The portal's earliest allowed date is 01-Jan-1975."},
+    {"key": "ec.years_before_launch", "group": "EC search", "label": "Years before launch date", "type": "number",
+     "default": 15, "min": 0, "max": 50,
+     "help": "EC search starts this many years before the layout's launch date, to include the land's earlier history."},
+    {"key": "ec.start_date", "group": "EC search", "label": "Fallback start date", "type": "text",
+     "default": "01-Jan-2007", "help": "Used only when a layout's launch date is unknown. Format dd-Mon-yyyy (portal minimum 01-Jan-1975)."},
     {"key": "ec.end_date", "group": "EC search", "label": "EC end date", "type": "text",
-     "default": "", "help": "Leave empty for today."},
+     "default": "", "help": "Leave empty for yesterday (the portal rejects today). It is always cut back to each village's available data."},
     {"key": "ec.village_type", "group": "EC search", "label": "Village type", "type": "select",
      "options": ["registration", "revenue"], "default": "registration",
      "help": "Which village list the portal search should use."},
@@ -41,6 +44,16 @@ SCHEMA: list[dict[str, Any]] = [
      "help": "Only count documents whose property type is Plot."},
     # --- Sources ---
     {"key": "sources.rera", "group": "Sources", "label": "Use TNRERA registered layouts", "type": "bool", "default": True},
+    {"key": "sources.web_search", "group": "Sources", "label": "Search real-estate sites for plots and launch date", "type": "bool", "default": True,
+     "help": "Needs JINA_API_KEY (or Tavily/Serper/Brave) in .env. Facts are extracted only from the pages found, with links."},
+    {"key": "web.provider", "group": "Sources", "label": "Web search provider", "type": "select",
+     "options": ["auto", "jina", "tavily", "serper", "brave"], "default": "auto", "help": "auto = the first one that has a key in .env."},
+    {"key": "web.domains", "group": "Sources", "label": "Preferred real-estate sites", "type": "text",
+     "default": "verified.realestate, magicbricks.com, 99acres.com, housing.com, squareyards.com, nobroker.in, commonfloor.com, makaan.com, rera.tn.gov.in",
+     "help": "Searched first; if they list nothing, the whole web is searched."},
+    {"key": "web.max_results", "group": "Sources", "label": "Pages kept per layout", "type": "number", "default": 6, "min": 2, "max": 12},
+    {"key": "web.read_pages", "group": "Sources", "label": "Pages opened and read in full", "type": "number", "default": 3, "min": 0, "max": 6,
+     "help": "Jina Reader opens the best pages (e.g. verified.realestate) in parallel. 0 = search snippets only (fastest, least data)."},
     {"key": "sources.gemini", "group": "Sources", "label": "Use Gemini for lookups", "type": "bool", "default": True},
     {"key": "sources.gemini_search", "group": "Sources", "label": "Gemini may search the web", "type": "bool", "default": True,
      "help": "Grounds lookups with Google Search and stores the source links."},

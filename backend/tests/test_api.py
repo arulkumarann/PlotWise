@@ -210,3 +210,56 @@ def test_upload_ec_pdf_parses_and_recomputes(client, monkeypatch):
     assert detail["layouts"][0]["metrics"]["total_sold"] == 4  # recomputed immediately, no second step needed
     assert detail["analysis"]["status"] == "review" and detail["entries_count"] == 7
     assert detail["analysis"]["progress"] == 1.0  # the bar must agree with the status
+
+
+def test_web_research_sets_launch_date_and_drives_the_ec_period(client, monkeypatch):
+    from datetime import date, timedelta
+
+    from app.config import env
+    from app.models import ReraProject
+    from app.services import ec_dates, gemini, websearch
+
+    seed_geo()
+    with SessionLocal() as db:
+        db.add(ReraProject(reg_no="TNRERA/35/LO/0003/2026", reg_date=date(2026, 1, 2), year=2026, promoter="A PADMANABAN, Door 1",
+                           project_name="Demo Layout", name_norm="demo layout", plots=48, survey_numbers=["996/1A"], village="Thayur",
+                           taluk="Thiruporur", district="Chengalpattu", lat=12.6, lon=80.1, status="Completed"))
+        db.commit()
+    monkeypatch.setattr(env(), "gemini_api_key", "x")
+    monkeypatch.setattr(websearch, "pick_provider", lambda pref="auto": "jina")
+    monkeypatch.setattr(websearch, "research", lambda *a, **k: [websearch.Hit("Demo Layout", "https://verified.realestate/demo", "48 plots")])
+    src = lambda v: {"value": v, "url": "https://verified.realestate/demo", "title": "t"}  # noqa: E731
+    monkeypatch.setattr(gemini, "extract_layout_facts", lambda *a, **k: {
+        "launch_date": src("2024-03-01"), "total_plots": src(52), "survey_numbers": src(["996/1A", "1007"]),
+        "plottable_area_sqm": src(5849.12), "_conflicts": "page 2 says 50"})
+    monkeypatch.setattr(gemini, "lookup_layout", lambda *a, **k: (_ for _ in ()).throw(gemini.GeminiError("quota")))
+
+    body = {"name": "Web demo", "layouts": [{"project_name": "Demo Layout"}],
+            "overrides": {"sources.rera": True, "sources.gemini": True, "sources.web_search": True, "sources.tngis": False}}
+    d = client.post("/api/analyses", json=body).json()
+    aid = d["analysis"]["id"]
+    client.post(f"/api/analyses/{aid}/prepare")
+    wait_for(lambda: status(client, aid) in ("plan_ready", "failed"))
+    lay = client.get(f"/api/analyses/{aid}").json()["layouts"][0]
+
+    assert lay["launch_date"] == "2024-03-01"  # the web date replaced the TNRERA registration-date proxy
+    assert lay["provenance"]["launch_date"]["source"] == "web" and "verified.realestate" in lay["provenance"]["launch_date"]["url"]
+    assert lay["launched_units"] == 48  # TNRERA is authoritative for plots ...
+    assert "Listing sites say 52 plots" in lay["notes"] and "Sources disagree" in lay["notes"]  # ... but the disagreement is recorded
+    assert lay["launched_sqft"] == round(5849.12 * 10.7639)  # plottable area converted from square metres
+    assert lay["survey_numbers"] == ["996/1A"]  # existing TNRERA survey numbers are not overwritten
+    assert lay["ec_window"]["start"] == "01-Mar-2009"  # launch 2024-03-01 minus 15 years
+
+    seen = {}
+
+    def fake_search(spec, opts, ask, log, cancelled):
+        seen["spec"] = spec
+        return ECRunResult("empty", "no records", start_used="05-Mar-2009", end_used="30-Jul-2025")
+
+    monkeypatch.setattr(pipeline, "run_ec_search", fake_search)
+    client.post(f"/api/analyses/{aid}/run")
+    wait_for(lambda: status(client, aid) in ("plan_ready", "review", "failed"))
+    assert seen["spec"].start_date == "01-Mar-2009"
+    assert seen["spec"].end_date == ec_dates.fmt(date.today() - timedelta(days=1))
+    task = client.get(f"/api/analyses/{aid}").json()["tasks"][0]
+    assert (task["start_date"], task["end_date"]) == ("05-Mar-2009", "30-Jul-2025")  # the period the portal actually accepted

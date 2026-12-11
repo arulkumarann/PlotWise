@@ -7,10 +7,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime
 from typing import Any, Callable
+from urllib.parse import urlparse
 
 from sqlalchemy import func
 
@@ -19,7 +22,8 @@ from ..db import session_scope
 from ..models import Analysis, ECEntry, ECTask, GeoVillage, Layout, ReraProject
 from ..progress import emit, set_progress
 from ..settings_schema import effective
-from . import gemini, geo, tngis, tnrera
+from . import ec_dates as D
+from . import gemini, geo, tngis, tnrera, websearch
 from .analytics import apply_metrics, classify_first_sales, compute_metrics, fill_prices
 from .captcha import broker
 from .ec_parser import ParsedEC, parse_ec_pdf
@@ -138,8 +142,12 @@ def _check(cancel: threading.Event) -> None:
         raise Cancelled()
 
 
-def _apply(layout: Layout, fields: dict[str, Any], source: str, url: str | None = None, confidence: float | None = None) -> list[str]:
-    """Fill only empty fields, never touch anything the user typed. Returns the fields that were set."""
+def _apply(layout: Layout, fields: dict[str, Any], source: str, url: str | None = None, confidence: float | None = None,
+           overwrite: tuple[str, ...] = (), overwrite_from: tuple[str, ...] = ()) -> list[str]:
+    """Fill only empty fields, never touch anything the user typed. Returns the fields that were set.
+
+    `overwrite` lists fields that may replace a weaker, non-user value whose source is in `overwrite_from`
+    (e.g. a web-found launch date replaces the TNRERA registration-date proxy)."""
     prov = dict(layout.provenance or {})
     changed: list[str] = []
     for k, v in fields.items():
@@ -148,7 +156,8 @@ def _apply(layout: Layout, fields: dict[str, Any], source: str, url: str | None 
         if (prov.get(k) or {}).get("source") == "user":
             continue
         cur = getattr(layout, k)
-        if cur in (None, "", [], "-"):
+        weaker = k in overwrite and (prov.get(k) or {}).get("source") in overwrite_from
+        if cur in (None, "", [], "-") or weaker:
             setattr(layout, k, v)
             prov[k] = {"source": source, "confidence": confidence, "url": url}
             changed.append(k)
@@ -229,6 +238,96 @@ def _wait_sync(kind: str, cancel: threading.Event) -> None:
         time.sleep(1)
 
 
+
+SQM_TO_SQFT = 10.7639
+# extracted key -> Layout column. Order matters: the first value that fills an empty column wins.
+_WEB_FIELDS = [
+    ("total_plots", "launched_units"), ("launch_date", "launch_date"), ("completion_date", "completion_date"),
+    ("survey_numbers", "survey_numbers"), ("launch_price_per_sqft", "launch_bsp"), ("current_price_per_sqft", "current_bsp"),
+    ("unit_size_range", "unit_size_range"), ("plottable_area_sqm", "launched_sqft"), ("launched_sqft", "launched_sqft"),
+    ("total_extent_sqm", "launched_sqft"), ("developer", "developer"), ("status", "current_status"), ("village", "village"),
+]
+
+
+def _clean_web_value(key: str, col: str, v: Any) -> Any:
+    """Convert and sanity-check one extracted value; None = reject."""
+    if col in ("launch_date", "completion_date"):
+        d = _to_date(v)
+        return d if d and date(1990, 1, 1) <= d <= date.today().replace(year=date.today().year + 3) else None
+    if col == "launched_units":
+        n = _num(v, True)
+        return n if n and 1 <= n <= 20000 else None
+    if col == "launch_bsp":
+        n = _num(v)
+        return float(n) if n and 100 <= n <= 300000 else None
+    if col == "launched_sqft":
+        n = _num(v)
+        if not n:
+            return None
+        n = n * SQM_TO_SQFT if key.endswith("_sqm") else n
+        return round(float(n)) if 500 <= n <= 5e7 else None
+    if col == "survey_numbers":
+        items = v if isinstance(v, list) else re.split(r"[,;]", str(v))
+        out = [re.sub(r"\s+", "", str(x)) for x in items if re.search(r"\d", str(x))]
+        return out[:60] or None
+    return str(v).strip()[:80] or None
+
+
+def web_research(analysis_id: str, lay: Layout, subject: str, s: dict[str, Any], announce: Callable[[str], None]) -> int:
+    """Search real-estate sites for this layout and fill plots / launch date / survey numbers / prices with source links."""
+    if not s["sources.web_search"]:
+        return 0
+    provider = websearch.pick_provider(str(s["web.provider"]))
+    if not provider:
+        announce("Web search is off: add JINA_API_KEY (or TAVILY / SERPER / BRAVE) to .env so real-estate sites can be read")
+        return 0
+    name = lay.project_name
+    t0 = time.time()
+    try:
+        hits = websearch.research(name, lay.village, lay.district, lay.developer, provider=provider,
+                                  domains=websearch.split_domains(str(s["web.domains"])), n=int(s["web.max_results"]),
+                                  read_pages=int(s["web.read_pages"]), rera_no=lay.rera_no)
+    except websearch.SearchError as e:
+        emit(analysis_id, "layouts", f"{name}: web search failed ({str(e)[:110]})", level="warn")
+        return 0
+    if not hits:
+        emit(analysis_id, "layouts", f"{name}: no real-estate pages found for it", level="info")
+        return 0
+    if not (env().has_gemini and s["sources.gemini"]):
+        emit(analysis_id, "layouts", f"{name}: found {len(hits)} pages but Gemini is off, cannot read them", level="warn")
+        return 0
+    try:
+        facts = gemini.extract_layout_facts(name, {"village": lay.village, "district": lay.district, "developer": lay.developer, "near": subject},
+                                            hits, s["gemini.model"])
+    except Exception as e:  # noqa: BLE001
+        emit(analysis_id, "layouts", f"{name}: could not read the pages ({str(e)[:110]})", level="warn")
+        return 0
+    set_: list[str] = []
+    prov_before = dict(lay.provenance or {})
+    preferred = websearch.split_domains(str(s["web.domains"]))
+    for key, col in _WEB_FIELDS:
+        f = facts.get(key)
+        if not f:
+            continue
+        val = _clean_web_value(key, col, f["value"])
+        if val is None:
+            continue
+        if col == "launched_units" and lay.launched_units and lay.launched_units != val and (prov_before.get(col) or {}).get("source") == "rera":
+            lay.notes = (lay.notes + "\n" if lay.notes else "") + f"Listing sites say {val} plots ({f['url']}); TNRERA says {lay.launched_units}"
+            continue
+        conf = 0.8 if "verified.realestate" in f["url"] else 0.75 if any(d in f["url"] for d in preferred) else 0.6
+        set_ += _apply(lay, {col: val}, "web", f["url"], conf, overwrite=("launch_date",), overwrite_from=("rera", "derived", "gemini"))
+    if facts.get("_conflicts"):
+        lay.notes = (lay.notes + "\n" if lay.notes else "") + f"Sources disagree: {facts['_conflicts']}"
+    if set_:
+        urls = list(dict.fromkeys(h.url for h in hits))[:4]
+        lay.notes = (lay.notes + "\n" if lay.notes else "") + "Web sources: " + "; ".join(urls)
+    where = ", ".join(f"{c} ← {urlparse((lay.provenance.get(c) or {}).get('url') or '').netloc.removeprefix('www.')}" for c in dict.fromkeys(set_))
+    emit(analysis_id, "layouts", f"{name}: web research ({len(hits)} pages, {time.time() - t0:.0f}s) set {len(set_)} fields" + (f": {where}" if where else ""),
+         level="ok" if set_ else "info")
+    return len(set_)
+
+
 def _stage_layouts(analysis_id: str, layout_ids: list[str], s: dict[str, Any], cancel: threading.Event) -> None:
     use_rera = bool(s["sources.rera"])
     use_gemini = bool(s["sources.gemini"]) and env().has_gemini
@@ -255,6 +354,12 @@ def _stage_layouts(analysis_id: str, layout_ids: list[str], s: dict[str, Any], c
         emit(analysis_id, "layouts", "No GEMINI_API_KEY found — skipping Gemini lookups", level="warn")
 
     done = 0
+    said: set[str] = set()
+
+    def announce_once(msg: str) -> None:
+        if msg not in said:
+            said.add(msg)
+            emit(analysis_id, "layouts", msg, level="warn")
 
     def one(lid: str) -> None:
         _check(cancel)
@@ -280,6 +385,7 @@ def _stage_layouts(analysis_id: str, layout_ids: list[str], s: dict[str, Any], c
                     emit(analysis_id, "layouts", f"{name}: matched {matched}, filled {len(ch)} fields", level="ok")
                 else:
                     emit(analysis_id, "layouts", f"{name}: no confident TNRERA match", level="info")
+            web_research(analysis_id, lay, a.subject_name, s, announce_once)
             missing = [k for k in ("developer", "survey_numbers", "village", "launched_units", "launch_date", "city", "micro_market") if not getattr(lay, k)]
             if use_gemini and missing:
                 try:
@@ -293,7 +399,8 @@ def _stage_layouts(analysis_id: str, layout_ids: list[str], s: dict[str, Any], c
                         # no web evidence: keep only low-risk place labels and mark them as weak
                         fields = {k: v for k, v in fields.items() if k in ("city", "micro_market", "village", "taluk", "district")}
                         conf = min(conf, 0.35)
-                        emit(analysis_id, "layouts", f"{name}: Gemini web search is rate-limited, used model knowledge only (low confidence)", level="warn")
+                        announce_once("Gemini's own Google Search is out of quota on this key, so city / micro-market come from the model's knowledge "
+                                      "(low confidence, editable). Plots, dates and surveys come from the pages read by web search.")
                     ch = _apply(lay, fields, "gemini", srcs[0]["url"] if srcs else None, conf)
                     if srcs:
                         lay.notes = (lay.notes + "\n" if lay.notes else "") + "Gemini sources: " + "; ".join(x["url"] for x in srcs[:4])
@@ -407,14 +514,15 @@ def _signature(zone: str, district: str, sro: str, items: list[dict], start: str
 
 def build_tasks(analysis_id: str, s: dict[str, Any]) -> list[str]:
     """Turn every layout's plan into ECTask rows. Unchanged finished searches are reused."""
-    start = str(s["ec.start_date"]).strip() or "01-Jan-2007"
-    end = str(s["ec.end_date"]).strip() or _date_str(date.today())
     max_v = int(s["ec.max_villages"])
     keep: set[str] = set()
     with session_scope() as db:
         existing = {t.signature: t for t in db.query(ECTask).filter_by(analysis_id=analysis_id).all()}
         layouts = db.query(Layout).filter_by(analysis_id=analysis_id, enabled=True).order_by(Layout.sort).all()
         for lay in layouts:
+            # EC period = launch date minus N years .. yesterday (each village's available data is applied on the portal)
+            d_start, d_end, _why = D.desired_window(lay.launch_date, int(s["ec.years_before_launch"]), str(s["ec.start_date"]), str(s["ec.end_date"]))
+            start, end = D.fmt(d_start), D.fmt(d_end)
             for entry in lay.plan or []:
                 if not (entry.get("sro") and entry.get("zone") and entry.get("district")):
                     continue
@@ -524,7 +632,8 @@ def _run_task(analysis_id: str, task_id: str, s: dict[str, Any], cancel: threadi
     level = {"done": "ok", "empty": "info"}.get(res.status, "warn" if res.status in ("skipped", "cancelled") else "error")
     emit(analysis_id, "ec_fetch", f"{label}: {res.message}", level=level)
     status = {"cancelled": "pending"}.get(res.status, res.status)
-    _set_task(task_id, status=status, message=res.message, pdf_path=res.pdf_path, html_path=res.html_path)
+    extra = {"start_date": res.start_used, "end_date": res.end_used} if res.start_used else {}
+    _set_task(task_id, status=status, message=res.message, pdf_path=res.pdf_path, html_path=res.html_path, **extra)
 
 
 def _set_task(task_id: str, **fields: Any) -> None:
