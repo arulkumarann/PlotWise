@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { AnimatePresence, motion } from 'framer-motion'
 import { useMutation, useQuery } from '@tanstack/react-query'
@@ -20,6 +20,24 @@ const EXAMPLE = {
   layouts: ['Magizhchi Nagar', 'Skyline Meadows Enclave', 'Infinity Town', 'Coastal Crest'].map((n): LayoutInput => ({ project_name: n })),
 }
 
+// A layout only has sales history in the EC if it was registered a while ago and is big enough to matter.
+const MIN_AGE_MONTHS = 20
+const MIN_PLOTS = 8
+const MAX_AUTO = 10
+const cutoffDate = () => { const d = new Date(); d.setMonth(d.getMonth() - MIN_AGE_MONTHS); return d.toISOString().slice(0, 10) }
+const hasHistory = (r: ReraItem) => !!r.project_name && !!r.reg_date && r.reg_date <= cutoffDate() && (r.plots ?? 0) >= MIN_PLOTS
+
+// One layout per location (sectors/phases of one development share a spot), the biggest of each, nearest first.
+const autoPick = (items: ReraItem[]): ReraItem[] => {
+  const best = new Map<string, ReraItem>()
+  for (const r of items.filter(hasHistory)) {
+    const k = `${r.lat?.toFixed(3)},${r.lon?.toFixed(3)}`
+    const cur = best.get(k)
+    if (!cur || (r.plots ?? 0) > (cur.plots ?? 0)) best.set(k, r)
+  }
+  return items.filter((r) => best.get(`${r.lat?.toFixed(3)},${r.lon?.toFixed(3)}`) === r).slice(0, MAX_AUTO)
+}
+
 const fromRera = (r: ReraItem): LayoutInput => ({
   project_name: r.project_name || r.reg_no, source: 'rera', developer: r.developer, village: r.village, taluk: r.taluk,
   district: r.district, rera_no: r.reg_no, lat: r.lat, lon: r.lon, survey_numbers: r.survey_numbers,
@@ -30,12 +48,12 @@ export default function NewAnalysis() {
   const toast = useToast()
   const { data: meta } = useMeta()
   const [step, setStep] = useState(0)
-  const [name, setName] = useState(EXAMPLE.name)
-  const [subject, setSubject] = useState(EXAMPLE.subject)
-  const [coords, setCoords] = useState(EXAMPLE.coords)
-  const [radius, setRadius] = useState(EXAMPLE.radius)
+  const [name, setName] = useState('')
+  const [subject, setSubject] = useState('')
+  const [coords, setCoords] = useState('')
+  const [radius, setRadius] = useState(10)
   const [withSubject, setWithSubject] = useState(false)
-  const [layouts, setLayouts] = useState<LayoutInput[]>(EXAMPLE.layouts)
+  const [layouts, setLayouts] = useState<LayoutInput[]>([])
   const [typed, setTyped] = useState('')
   const [nearby, setNearby] = useState<ReraItem[] | null>(null)
   const [picked, setPicked] = useState<Set<string>>(new Set())
@@ -53,7 +71,7 @@ export default function NewAnalysis() {
 
   const findNearby = useMutation({
     mutationFn: () => api.reraNearby(ll![0], ll![1], radius),
-    onSuccess: (r) => { setNearby(r); setPicked(new Set()) },
+    onSuccess: (r) => { setNearby(r); setPicked(new Set(autoPick(r).filter((x) => !has(x.project_name)).map((x) => x.reg_no))) },
     onError: (e: Error) => toast(e.message, 'bad'),
   })
   const askGemini = useMutation({
@@ -61,6 +79,11 @@ export default function NewAnalysis() {
     onSuccess: setGem,
     onError: (e: Error) => toast(e.message, 'bad'),
   })
+  // Moving to the Layouts step with coordinates entered: look up nearby layouts straight away.
+  useEffect(() => {
+    if (step === 1 && ll && nearby === null && !findNearby.isPending && (meta?.counts.rera ?? 0) > 0) findNearby.mutate()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step, meta?.counts.rera])
   const create = useMutation({
     mutationFn: async () => {
       const all: LayoutInput[] = [...layouts]
@@ -85,7 +108,7 @@ export default function NewAnalysis() {
 
       <div className="mt-6 flex flex-wrap items-center gap-3 rounded-2xl border border-brand/30 bg-brand/[0.07] px-4 py-3 text-sm">
         <Sparkles size={16} className="shrink-0 text-brand" />
-        <span className="min-w-0 flex-1">{isExample ? <><strong>Example loaded.</strong> The names are filled in. Just press <strong>Start</strong>, or edit anything first.</> : 'Using your own details.'}</span>
+        <span className="min-w-0 flex-1">{isExample ? <><strong>Example loaded.</strong> The names are filled in. Just press <strong>Start</strong>, or edit anything first.</> : 'Enter your lead’s land below, or load the example to see how it works.'}</span>
         <button className="btn btn-ghost btn-sm" onClick={loadExample} disabled={isExample}>Load example</button>
         <button className="btn btn-ghost btn-sm" onClick={clearAll}>Clear all</button>
       </div>
@@ -109,11 +132,11 @@ export default function NewAnalysis() {
               <label className="grid gap-1.5 sm:col-span-2"><span className="label">Analysis name</span><input className="input" placeholder="e.g. Thirumazhisai Q4 review" value={name} onChange={(e) => setName(e.target.value)} /></label>
               <label className="grid gap-1.5 sm:col-span-2"><span className="label">Subject land (name or area)</span><input className="input" placeholder="e.g. Thirumazhisai plot near Karanai" value={subject} onChange={(e) => setSubject(e.target.value)} /></label>
               <label className="grid gap-1.5"><span className="label">Coordinates (lat, lon)</span>
-                <div className="relative"><MapPin size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-muted" /><input className="input !pl-10" placeholder="13.0416, 80.0393" value={coords} onChange={(e) => setCoords(e.target.value)} /></div>
+                <div className="relative"><MapPin size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-muted" /><input className="input !pl-10" placeholder="13.0416, 80.0393" value={coords} onChange={(e) => { setCoords(e.target.value); setNearby(null) }} /></div>
                 <span className={clsx('text-xs', coords && !ll ? 'text-bad' : 'text-muted')}>{coords && !ll ? 'Could not read that. Paste decimals (13.0416, 80.0393) or Google Maps degrees' : ll ? `Parsed ${ll[0]}, ${ll[1]}` : 'Paste them from Google Maps'}</span>
               </label>
               <label className="grid gap-1.5"><span className="label">Radius · {radius} km</span>
-                <input type="range" min={1} max={30} value={radius} onChange={(e) => setRadius(+e.target.value)} className="mt-3 accent-[rgb(var(--brand))]" />
+                <input type="range" min={1} max={30} value={radius} onChange={(e) => { setRadius(+e.target.value); setNearby(null) }} className="mt-3 accent-[rgb(var(--brand))]" />
               </label>
               <label className="flex cursor-pointer items-start gap-3 rounded-2xl border border-line bg-card/50 p-4 sm:col-span-2">
                 <input type="checkbox" className="mt-1 h-4 w-4 accent-[rgb(var(--brand))]" checked={withSubject} onChange={(e) => setWithSubject(e.target.checked)} />
@@ -165,6 +188,7 @@ export default function NewAnalysis() {
                     <div className="mt-4">
                       {nearby.length === 0 ? <p className="text-sm text-muted">No TNRERA layouts with coordinates inside this radius.</p> : (
                         <>
+                          <p className="mb-2 text-xs text-muted">Ticked for you: named layouts registered more than {MIN_AGE_MONTHS} months ago with {MIN_PLOTS}+ plots, one per location, nearest first. These have sales in the EC. Newer ones usually return nothing.</p>
                           <ul className="max-h-72 divide-y divide-line/60 overflow-y-auto rounded-2xl border border-line">
                             {nearby.map((r) => (
                               <li key={r.reg_no}>
