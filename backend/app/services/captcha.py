@@ -71,10 +71,10 @@ class CaptchaBroker:
     def resolve(self, captcha_id: str, action: str, text: str = "") -> bool:
         with self._lock:
             slot = self._slots.get(captcha_id)
-        if slot is None:
-            return False
-        slot.action, slot.text = action, text
-        slot.event.set()
+            if slot is None or slot.event.is_set():  # unknown, or already answered (e.g. a double click)
+                return False
+            slot.action, slot.text = action, text
+            slot.event.set()
         return True
 
     def pending_ids(self) -> set[str]:
