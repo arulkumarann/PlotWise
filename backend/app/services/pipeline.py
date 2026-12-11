@@ -720,13 +720,17 @@ def _stage_enrich(analysis_id: str, s: dict[str, Any], cancel: threading.Event) 
 
 def _stage_analyze(analysis_id: str, s: dict[str, Any], cancel: threading.Event) -> None:
     set_progress(analysis_id, "analyze", 0.0)
+    notes: list[str] = []
     with session_scope() as db:
-        lays = db.query(Layout).filter_by(analysis_id=analysis_id, enabled=True).all()
-        for i, lay in enumerate(lays, 1):
+        for lay in db.query(Layout).filter_by(analysis_id=analysis_id, enabled=True).all():
             m = recompute_layout(db, lay, s)
             lay.status = "done"
-            emit(analysis_id, "analyze", f"{lay.project_name}: {m['total_sold']} plots sold, avg ₹{m['avg_ppsf'] or '–'}/sqft", level="ok")
-        set_progress(analysis_id, "analyze", 1.0)
+            notes.append(f"{lay.project_name}: {m['total_sold']} plots sold, avg ₹{m['avg_ppsf'] or '–'}/sqft")
+    # Log only after the transaction is committed: writing events from a second connection while this one holds
+    # SQLite's single write lock makes the two wait on each other ("database is locked").
+    for n in notes:
+        emit(analysis_id, "analyze", n, level="ok")
+    set_progress(analysis_id, "analyze", 1.0)
 
 
 def _stage_export(analysis_id: str, s: dict[str, Any]) -> None:

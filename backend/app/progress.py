@@ -1,6 +1,7 @@
 """Pipeline stages, weighted overall progress and the persisted event log (drives the live UI)."""
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from .db import session_scope
@@ -36,8 +37,12 @@ def overall(stage: str, frac: float) -> float:
 
 
 def emit(analysis_id: str, stage: str, message: str, level: str = "info", **data: Any) -> None:
-    with session_scope() as db:
-        db.add(Event(analysis_id=analysis_id, stage=stage, message=message, level=level, data=data))
+    """Best effort: a failed log line must never fail an analysis."""
+    try:
+        with session_scope() as db:
+            db.add(Event(analysis_id=analysis_id, stage=stage, message=message, level=level, data=data))
+    except Exception:  # noqa: BLE001
+        logging.getLogger("plotwise").warning("could not write event: %s", message[:120], exc_info=True)
 
 
 def set_progress(

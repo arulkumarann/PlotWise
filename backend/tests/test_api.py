@@ -269,3 +269,27 @@ def test_web_research_sets_launch_date_and_drives_the_ec_period(client, monkeypa
     assert seen["spec"].end_date == ec_dates.fmt(date.today() - timedelta(days=1))
     task = client.get(f"/api/analyses/{aid}").json()["tasks"][0]
     assert (task["start_date"], task["end_date"]) == ("05-Mar-2009", "30-Jul-2025")  # the period the portal actually accepted
+
+
+def test_analyse_stage_logs_after_commit_instead_of_deadlocking_on_sqlite(client):
+    """Regression: layouts whose stored metrics change (a real write) must not block the 'N plots sold' log lines."""
+    import threading
+    import time
+
+    from app.db import session_scope
+    from app.models import Analysis, Event, Layout
+    from app.settings_schema import DEFAULTS
+
+    with session_scope() as db:
+        a = Analysis(name="lock check")
+        db.add(a)
+        db.flush()
+        aid = a.id
+        for n in ("Alpha Nagar", "Beta Nagar", "Gamma Nagar"):
+            db.add(Layout(analysis_id=aid, project_name=n, metrics={}))  # {} -> computed metrics is a real change
+    t = time.time()
+    pipeline._stage_analyze(aid, dict(DEFAULTS), threading.Event())
+    assert time.time() - t < 5  # the bug made this wait ~30 s and then raise "database is locked"
+    with session_scope() as db:
+        msgs = [e.message for e in db.query(Event).filter_by(analysis_id=aid, stage="analyze").all()]
+    assert len(msgs) == 3 and all("plots sold" in m for m in msgs)
