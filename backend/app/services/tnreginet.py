@@ -10,12 +10,14 @@ import contextlib
 import re
 import time
 from dataclasses import dataclass, field
+from datetime import date, timedelta
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Callable
 
 from playwright.sync_api import BrowserContext, Page
 
+from . import ec_dates as D
 from .browser import browser_session
 
 PORTAL = "https://tnreginet.gov.in/portal/"
@@ -63,6 +65,8 @@ class ECRunResult:
     pdf_path: str = ""
     html_path: str = ""
     debug: list[str] = field(default_factory=list)
+    start_used: str = ""
+    end_used: str = ""
 
 
 # ---------------------------------------------------------------- option matching
@@ -97,7 +101,20 @@ def read_options(page: Page, sel: str) -> list[tuple[str, str]]:
 
 
 # ---------------------------------------------------------------- portal navigation
-def open_ec_form(page: Page, timeout_ms: int = 60000) -> None:
+def open_ec_form(page: Page, timeout_ms: int = 60000, attempts: int = 3, log: Callable[[str], None] | None = None) -> None:
+    """The portal sometimes drops a connection or stalls under load: retry with a short back-off."""
+    for i in range(1, attempts + 1):
+        try:
+            return _open_ec_form_once(page, timeout_ms)
+        except Exception as e:  # noqa: BLE001
+            if i == attempts:
+                raise PortalError(f"TNREGINET did not respond after {attempts} tries ({str(e).splitlines()[0][:90]})") from None
+            if log:
+                log(f"Portal busy, retrying ({i}/{attempts - 1})")
+            time.sleep(4 * i)
+
+
+def _open_ec_form_once(page: Page, timeout_ms: int = 60000) -> None:
     page.goto(PORTAL, wait_until="domcontentloaded", timeout=timeout_ms)
     page.wait_for_function("typeof changeLanguage==='function'", timeout=timeout_ms)
     page.evaluate("changeLanguage('en')")
@@ -145,7 +162,70 @@ def _inline_alerts(page: Page) -> str:
     )
 
 
-def fill_form(page: Page, spec: ECRunSpec, timeout_s: int, log: Callable[[str], None]) -> None:
+_FETCH_WINDOWS_JS = """async (sroId)=>{
+  const csrf=document.querySelector('input[name=_csrf]').value;
+  const r=await fetch(`webHP?requestType=ApplicationRH&actionVal=fetchVillageData&screenId=8400001&sroId=${sroId}&_csrf=${csrf}`,
+    {method:'POST',headers:{'X-Requested-With':'XMLHttpRequest'}});
+  const t=await r.text(); return t.split('#')[1]||t;
+}"""
+_READ_DATES_JS = """()=>({start:document.getElementById('txt_PeriodStartDt').value, end:document.getElementById('txt_PeriodEndDt').value,
+  aFrom:(document.getElementById('incRegDateFrom')||{}).innerText||'', aTo:(document.getElementById('incRegDateTo')||{}).innerText||''})"""
+# NB: no synthetic "change"/"blur" events: those fire a legacy validator on the portal with a hard-coded 29-Dec-2017 limit.
+# Setting the value and calling the portal's own validators is exactly what picking from its calendar does.
+_SET_DATES_JS = """([s,e])=>{document.getElementById('txt_PeriodStartDt').value=s; document.getElementById('txt_PeriodEndDt').value=e;
+  if(typeof validateFromDate==='function') validateFromDate(); if(typeof validateToDate==='function') validateToDate();}"""
+
+
+def fetch_windows(page: Page) -> D.Windows:
+    """The portal's own 'EC data available periods' for every village of the selected office."""
+    sro_id = (page.eval_on_selector("#cmb_SroName", "s=>s.value") or "").split(":")[0]
+    if not sro_id or sro_id == "-1":
+        return {}
+    try:
+        return D.parse_availability(page.evaluate(_FETCH_WINDOWS_JS, sro_id))
+    except Exception:  # noqa: BLE001  (the corrections loop below still catches a bad range)
+        return {}
+
+
+def apply_dates(page: Page, start: date, end: date, log: Callable[[str], None]) -> tuple[date, date]:
+    """Type the dates, then obey the portal's own messages (on or before / on or after / future date) until it accepts them."""
+    last = ""
+    for _ in range(5):
+        page.evaluate(_SET_DATES_JS, [D.fmt(start), D.fmt(end)])
+        page.wait_for_timeout(600)
+        got = page.evaluate(_READ_DATES_JS)
+        alerts = f"{got['aFrom']} {got['aTo']}".strip()
+        if got["start"] and got["end"] and not alerts:
+            return D.parse(got["start"]) or start, D.parse(got["end"]) or end
+        lim = D.alert_limits(alerts)
+        last = alerts or "the date field was cleared"
+        if lim["before"] and lim["before"] < end:
+            end = lim["before"]
+        elif lim["future"] or (not got["end"] and not lim["before"]):
+            end = D.step_back(end)
+        if lim["after"] and lim["after"] > start:
+            start = lim["after"]
+        if start > end:
+            break
+        log(f"Portal adjusted the period: {last[:90]}")
+    raise PortalError(f"The portal rejected the EC dates: {last[:160]}")
+
+
+def verify_form_ready(page: Page, expected_surveys: int) -> None:
+    """Never ask a person for a CAPTCHA while the form is invalid."""
+    got = page.evaluate(_READ_DATES_JS)
+    problems = []
+    if not got["start"] or not got["end"]:
+        problems.append("a date field is empty")
+    if f"{got['aFrom']} {got['aTo']}".strip():
+        problems.append(f"{got['aFrom']} {got['aTo']}".strip())
+    if _survey_rows(page) - 1 < expected_surveys:
+        problems.append("a survey number is missing from the list")
+    if problems:
+        raise PortalError("Form not ready: " + "; ".join(problems))
+
+
+def fill_form(page: Page, spec: ECRunSpec, timeout_s: int, log: Callable[[str], None]) -> tuple[date, date, list[str]]:
     if spec.village_type == "revenue":
         page.evaluate("()=>document.querySelector('#REVENUE_VILLAGE').click()")
         page.wait_for_timeout(800)
@@ -153,6 +233,7 @@ def fill_form(page: Page, spec: ECRunSpec, timeout_s: int, log: Callable[[str], 
     dist = _select_when_ready(page, "#cmb_District", spec.district, timeout_s, "District")
     sro = _select_when_ready(page, "#cmb_SroName", spec.sro, timeout_s, "Sub Registrar Office")
     log(f"Portal selection: {zone} > {dist} > {sro}")
+    windows = fetch_windows(page)
     for it in spec.items:
         before = _survey_rows(page)
         _select_when_ready(page, "#cmb_Village", it["village"], timeout_s, "Village")
@@ -168,12 +249,16 @@ def fill_form(page: Page, spec: ECRunSpec, timeout_s: int, log: Callable[[str], 
         except Exception:  # noqa: BLE001
             raise PortalError(f"Could not add survey {it['survey']} ({it['village']}): {_inline_alerts(page) or 'no confirmation from portal'}") from None
         log(f"Added {it['village']} / survey {it['survey']}")
-    # dates last: the form clears them whenever a survey is added
-    page.evaluate(
-        """([s,e])=>{for(const [id,v] of [['txt_PeriodStartDt',s],['txt_PeriodEndDt',e]]){const el=document.getElementById(id); el.value=v;
-        el.dispatchEvent(new Event('change',{bubbles:true}));}}""",
-        [spec.start_date, spec.end_date],
-    )
+    # dates last (the form clears them whenever a survey is added), fitted to the portal's data window for these villages
+    want_start = D.parse(spec.start_date) or D.PORTAL_MIN
+    want_end = D.parse(spec.end_date) or (date.today() - timedelta(days=1))
+    win = D.clamp_window(want_start, want_end, [i["village"] for i in spec.items], windows)
+    for n in win.notes:
+        log(n)
+    start, end = apply_dates(page, win.start, win.end, log)
+    verify_form_ready(page, len(spec.items))
+    log(f"EC period {D.fmt(start)} to {D.fmt(end)}")
+    return start, end, win.notes
 
 
 def captcha_png(page: Page, timeout_ms: int = 15000) -> bytes:
@@ -259,6 +344,20 @@ def run_ec_search(
     log: Callable[[str], None],
     cancelled: Callable[[], bool],
 ) -> ECRunResult:
+    used: dict[str, str] = {}
+    res = _run_ec_search(spec, opts, ask_captcha, log, cancelled, used)
+    res.start_used, res.end_used = used.get("start", ""), used.get("end", "")
+    return res
+
+
+def _run_ec_search(
+    spec: ECRunSpec,
+    opts: ECRunOptions,
+    ask_captcha: Callable[[bytes, int], CaptchaAnswer],
+    log: Callable[[str], None],
+    cancelled: Callable[[], bool],
+    used: dict[str, str],
+) -> ECRunResult:
     opts.out_dir.mkdir(parents=True, exist_ok=True)
     timeout_ms = opts.timeout_s * 1000
     downloads: list[Path] = []
@@ -268,13 +367,22 @@ def run_ec_search(
         page.on("download", lambda dl: downloads.append(_save_download(dl, opts)))
         try:
             log("Opening TNREGINET")
-            open_ec_form(page, timeout_ms)
-            fill_form(page, spec, min(opts.timeout_s, 30), log)
+            open_ec_form(page, timeout_ms, log=log)
+            try:
+                start, end, _notes = fill_form(page, spec, min(opts.timeout_s, 30), log)
+            except D.NoDataWindow as e:
+                return ECRunResult("empty", f"No portal data for this period: {e}")
+            used["start"], used["end"] = D.fmt(start), D.fmt(end)
             attempt = 0
             while attempt < opts.captcha_retries:
                 if cancelled():
                     return ECRunResult("cancelled", "Cancelled")
                 attempt += 1
+                try:  # after a rejected CAPTCHA the portal may have cleared the dates: never ask for a code on an invalid form
+                    verify_form_ready(page, len(spec.items))
+                except PortalError:
+                    apply_dates(page, start, end, log)
+                    verify_form_ready(page, len(spec.items))
                 png = captcha_png(page)
                 while True:
                     ans = ask_captcha(png, attempt)
@@ -311,7 +419,9 @@ def run_ec_search(
                     pdf_path.write_bytes(_print_pdf(ctx, pg))
                     return ECRunResult("done", "EC retrieved", pdf_path=str(pdf_path), html_path=str(html_path))
                 dbg = _debug_dump(page, opts, "timeout")
-                return ECRunResult("failed", "The portal answered in a way I do not recognise (debug files saved).", debug=dbg)
+                said = _inline_alerts(page)
+                hint = f" The portal says: {said[:140]}" if said else ""
+                return ECRunResult("failed", f"The portal did not return a certificate after the search.{hint} (debug files saved)", debug=dbg)
             return ECRunResult("failed", f"CAPTCHA rejected {opts.captcha_retries} times")
         except PortalError as e:
             return ECRunResult("failed", str(e), debug=_debug_dump(page, opts, "portal"))
