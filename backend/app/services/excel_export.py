@@ -1,0 +1,218 @@
+"""Build the Excel deliverable in the client's sample format (details B-R, absorption, price trend)."""
+from __future__ import annotations
+
+import io
+from datetime import date
+from typing import Any
+
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
+
+from .analytics import from_qindex, parse_qlabel, qindex, qkey, qlabel, quarter_of
+
+HEADER_FILL = PatternFill("solid", fgColor="222B35")
+SUB_FILL = PatternFill("solid", fgColor="2F5597")
+ALT_FILL = PatternFill("solid", fgColor="F3F6FB")
+THIN = Side(style="thin", color="9AA5B8")
+MED = Side(style="medium", color="222B35")
+
+DETAIL_COLS: list[tuple[str, str, str, str, int]] = [
+    # header, attribute, number format, alignment, width
+    ("Developer Name", "developer", "General", "left", 37),
+    ("Project Name", "project_name", "General", "left", 35),
+    ("Phase", "phase", "General", "center", 8),
+    ("City", "city", "General", "left", 13),
+    ("Region", "region", "General", "left", 20),
+    ("Micro market", "micro_market", "General", "left", 22),
+    ("Project Type", "project_type", "General", "center", 13),
+    ("Current Status", "current_status", "General", "center", 12),
+    ("Launched Sqft", "launched_sqft", "#,##0", "center", 12),
+    ("Launched Units", "launched_units", "#,##0", "center", 11),
+    ("Unsold Units", "unsold_units", "#,##0", "center", 9),
+    ("UnitSize in Sqft (Range)", "unit_size_range", "General", "center", 12),
+    ("Launch BSP (INR/Sqft)", "launch_bsp", "#,##0", "center", 12),
+    ("Current BSP\nINR/Sqft\n(Range)", "current_bsp", "General", "center", 17),
+    ("%\n Absorbed", "absorbed_pct", "0.00", "center", 11),
+    ("Launch Date", "launch_date", "mmm-yy", "center", 10),
+    ("Completion Date", "completion_date", "mmm-yy", "center", 12),
+]
+
+
+def quarter_columns(settings: dict[str, Any], last_sale_iso: str | None, today: date | None = None) -> tuple[list[tuple[int, int]], tuple[int, int], tuple[int, int]]:
+    basis = str(settings.get("excel.quarter_basis", "calendar"))
+    today = today or date.today()
+    start = parse_qlabel(str(settings.get("excel.start_quarter", "Q3-2007")))
+    end = quarter_of(today, basis)
+    if last_sale_iso:
+        y, m, d = (int(x) for x in last_sale_iso.split("-"))
+        lq = quarter_of(date(y, m, d), basis)
+        if qindex(*lq) > qindex(*end):
+            end = lq
+    cols = [from_qindex(i) for i in range(qindex(*start), qindex(*end) + 1)]
+    return cols, start, end
+
+
+def _cell(ws, row: int, col: int, value: Any, font: Font, fmt: str = "General", align: str = "center", wrap: bool = False, fill=None, border=None):
+    c = ws.cell(row=row, column=col, value=value)
+    c.font = font
+    c.number_format = fmt
+    c.alignment = Alignment(horizontal=align, vertical="center", wrap_text=wrap)
+    if fill:
+        c.fill = fill
+    if border:
+        c.border = border
+    return c
+
+
+def build_workbook(
+    analysis: Any,
+    layouts: list[Any],
+    entries_by_layout: dict[str, list[Any]],
+    settings: dict[str, Any],
+    today: date | None = None,
+) -> bytes:
+    today = today or date.today()
+    fname = str(settings.get("excel.font", "Century Gothic"))
+    empty = str(settings.get("excel.empty_marker", "-"))
+    basis = str(settings.get("excel.quarter_basis", "calendar"))
+    f_body = Font(name=fname, size=9)
+    f_head = Font(name=fname, size=9, bold=True, color="FFFFFF")
+    f_title = Font(name=fname, size=9, bold=True)
+
+    rows = [l for l in layouts if l.enabled and (l.role != "subject" or settings.get("excel.include_subject"))]
+    last_sale = max((l.metrics.get("last_sale") for l in rows if l.metrics and l.metrics.get("last_sale")), default=None)
+    qcols, start_q, end_q = quarter_columns(settings, last_sale, today)
+    ongoing = quarter_of(today, basis)
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = str(settings.get("excel.sheet_name", "PlotWise data - Plotted"))[:31]
+    ws.sheet_view.showGridLines = False
+
+    n_detail = len(DETAIL_COLS)
+    c_detail0 = 2  # column B
+    c_abs0 = c_detail0 + n_detail  # cum column
+    c_abs_q0 = c_abs0 + 1
+    c_price0 = c_abs_q0 + len(qcols)
+    last_col = c_price0 + len(qcols) - 1
+
+    lat = f"{analysis.subject_lat:.6f}" if analysis.subject_lat is not None else "-"
+    lon = f"{analysis.subject_lon:.6f}" if analysis.subject_lon is not None else "-"
+    title = str(settings.get("excel.title", "")).format(radius=_num(analysis.radius_km), lat=lat, lon=lon)
+
+    # ---- row 1: group titles
+    _cell(ws, 1, c_detail0, title, f_title, align="left")
+    ws.merge_cells(start_row=1, start_column=c_detail0, end_row=1, end_column=c_abs0 - 1)
+    _cell(ws, 1, c_abs0, "Absorption (in Units)", f_title)
+    ws.merge_cells(start_row=1, start_column=c_abs0, end_row=1, end_column=c_price0 - 1)
+    _cell(ws, 1, c_price0, "Price Trend (INR/sqft)", f_title)
+    ws.merge_cells(start_row=1, start_column=c_price0, end_row=1, end_column=last_col)
+
+    # ---- row 2: headers
+    hb = Border(left=MED, right=MED, top=MED, bottom=MED)
+    for i, (h, _, _, _, w) in enumerate(DETAIL_COLS):
+        _cell(ws, 2, c_detail0 + i, h, f_head, wrap=True, fill=HEADER_FILL, border=hb)
+        ws.column_dimensions[get_column_letter(c_detail0 + i)].width = w
+    _cell(ws, 2, c_abs0, f"Cum. Till {qlabel(*from_qindex(qindex(*start_q) - 1))}", f_head, wrap=True, fill=HEADER_FILL, border=hb)
+    ws.column_dimensions[get_column_letter(c_abs0)].width = 10
+    for j, (y, q) in enumerate(qcols):
+        star = "*" if (y, q) == ongoing else ""
+        _cell(ws, 2, c_abs_q0 + j, qlabel(y, q) + star, f_head, wrap=True, fill=HEADER_FILL, border=hb)
+        _cell(ws, 2, c_price0 + j, qlabel(y, q), f_head, wrap=True, fill=HEADER_FILL, border=hb)
+        ws.column_dimensions[get_column_letter(c_abs_q0 + j)].width = 9
+        ws.column_dimensions[get_column_letter(c_price0 + j)].width = 9
+    ws.row_dimensions[2].height = 47.25
+    ws.column_dimensions["A"].width = 3
+
+    # ---- data
+    bb = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
+    for r, lay in enumerate(rows, start=3):
+        fill = ALT_FILL if r % 2 == 0 else None
+        for i, (_, attr, fmt, align, _) in enumerate(DETAIL_COLS):
+            v = getattr(lay, attr, None)
+            if v in (None, ""):
+                v = None
+            _cell(ws, r, c_detail0 + i, v, f_body, fmt=fmt, align=align, fill=fill, border=bb)
+        units = (lay.metrics or {}).get("units", {})
+        ppsf = (lay.metrics or {}).get("ppsf", {})
+        cum = sum(n for k, n in units.items() if qindex(*_pk(k)) < qindex(*start_q))
+        _cell(ws, r, c_abs0, cum if cum else empty, f_body, fmt="#,##0", fill=fill, border=bb)
+        for j, (y, q) in enumerate(qcols):
+            k = qkey(y, q)
+            n = units.get(k)
+            _cell(ws, r, c_abs_q0 + j, n if n else empty, f_body, fmt="#,##0", fill=fill, border=bb)
+            p = ppsf.get(k)
+            _cell(ws, r, c_price0 + j, round(p) if p else empty, f_body, fmt="#,##0", fill=fill, border=bb)
+    ws.freeze_panes = ws.cell(row=3, column=c_detail0 + 2)
+
+    _entries_sheet(wb, layouts, entries_by_layout, fname)
+    _sources_sheet(wb, layouts, fname)
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def _pk(k: str) -> tuple[int, int]:
+    y, q = k.split("-Q")
+    return int(y), int(q)
+
+
+def _num(v: float) -> str:
+    return str(int(v)) if float(v).is_integer() else str(v)
+
+
+def _sheet_header(ws, headers: list[str], fname: str) -> None:
+    f = Font(name=fname, size=9, bold=True, color="FFFFFF")
+    for i, h in enumerate(headers, start=1):
+        c = ws.cell(row=1, column=i, value=h)
+        c.font, c.fill = f, HEADER_FILL
+        c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        ws.column_dimensions[get_column_letter(i)].width = max(11, min(40, len(h) + 4))
+    ws.row_dimensions[1].height = 30
+    ws.freeze_panes = "A2"
+
+
+def _entries_sheet(wb: Workbook, layouts: list[Any], entries: dict[str, list[Any]], fname: str) -> None:
+    ws = wb.create_sheet("EC entries")
+    headers = ["Layout", "Sr", "Document", "Registered", "Nature", "Seller(s)", "Seller(s) EN", "Buyer(s)", "Buyer(s) EN",
+               "Consideration (INR)", "Market value (INR)", "Property", "Plot no.", "Area (sqft)", "INR / sqft",
+               "First sale", "Village", "Survey / extent", "Layout (in deed)", "Prior docs"]
+    _sheet_header(ws, headers, fname)
+    body = Font(name=fname, size=9)
+    r = 2
+    for lay in layouts:
+        for e in sorted(entries.get(lay.id, []), key=lambda x: (x.reg_date or date.min, x.serial)):
+            vals = [lay.project_name, e.serial, e.doc_no, e.reg_date, e.nature, "; ".join(e.executants or []),
+                    "; ".join(e.executants_en or []), "; ".join(e.claimants or []), "; ".join(e.claimants_en or []),
+                    e.consideration, e.market_value, e.property_type, ", ".join(e.plot_nos or []), e.area_sqft,
+                    e.price_per_sqft, "Yes" if e.is_first_sale else "", e.village, e.survey_extent, e.layout_name,
+                    ", ".join(e.pr_numbers or [])]
+            for i, v in enumerate(vals, start=1):
+                c = ws.cell(row=r, column=i, value=v)
+                c.font = body
+                if i == 4:
+                    c.number_format = "dd-mmm-yyyy"
+                if i in (10, 11, 14, 15):
+                    c.number_format = "#,##0"
+            r += 1
+    ws.auto_filter.ref = ws.dimensions
+
+
+def _sources_sheet(wb: Workbook, layouts: list[Any], fname: str) -> None:
+    ws = wb.create_sheet("Sources")
+    _sheet_header(ws, ["Layout", "Field", "Source", "Confidence", "Link / note"], fname)
+    body = Font(name=fname, size=9)
+    r = 2
+    for lay in layouts:
+        for field, p in sorted((lay.provenance or {}).items()):
+            vals = [lay.project_name, field, p.get("source", ""), p.get("confidence"), p.get("url") or p.get("note") or ""]
+            for i, v in enumerate(vals, start=1):
+                ws.cell(row=r, column=i, value=v).font = body
+            r += 1
+        if lay.notes:
+            ws.cell(row=r, column=1, value=lay.project_name).font = body
+            ws.cell(row=r, column=2, value="notes").font = body
+            ws.cell(row=r, column=5, value=lay.notes).font = body
+            r += 1
