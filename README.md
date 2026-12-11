@@ -44,6 +44,11 @@ Single-process alternative: `cd frontend; npm run build`, then `cd ../backend; p
 Excel layout matches the client sample: details (B–R), *Absorption (in Units)* per quarter, *Price Trend (INR/sqft)* per quarter;
 plus an *EC entries* audit sheet and a *Sources* sheet showing where every value came from.
 
+### What the portal does (observed live)
+Search → a *Data Availability Period* dialog (the worker presses **Ok** immediately) → either **"No Documents registered during the Search Period."**
+or an **Acknowledgement page with "Click here to download PDF"**. That link serves the portal's own PDF through the browser session; the worker downloads it
+and the parser reads it (including price blocks that the PDF splits across pages). Deleting an analysis also deletes its downloaded PDFs.
+
 ### How the EC search period is chosen
 - **Start** = the layout's **launch date − 15 years** (setting *Years before launch date*), so the land's earlier history is included.
   Launch date = what you typed › a launch date found on the web (with link) › the TNRERA registration date › the fallback start date.
@@ -75,7 +80,7 @@ Everything user-tunable is in **Settings** (schema in `backend/app/settings_sche
 
 ## Tests
 ```powershell
-cd backend; python -m pytest        # 46 tests: parsing, dates, web search, analytics, Excel, API, CAPTCHA flow
+cd backend; python -m pytest        # 51 tests: parsing, dates, web search, analytics, Excel, API, CAPTCHA flow
 cd frontend; npm run build          # typecheck + production build
 ```
 
@@ -99,9 +104,11 @@ data/               local database, downloaded ECs (git-ignored)
 
 ## Limitations (read before relying on it)
 - **CAPTCHAs are always typed by a person.** PlotWise never solves or bypasses them.
-- **TNREGINET result page**: form fill, date handling, the CAPTCHA and its submission are verified against the live portal up to the CAPTCHA.
-  Reading the *result* after a person types a correct CAPTCHA has not been confirmed since the date fix (the earlier attempt failed on the date, not the CAPTCHA).
-  If it fails, debug screenshots and HTML are saved to `data/ec/` and the search shows the portal's own message.
+- **TNREGINET** is fully verified end to end with real CAPTCHAs: form fill, dates, CAPTCHA, Ok on the data-period dialog, the portal's own
+  EC PDF download, parsing (Thayur-B, surveys 996 + 1007: 15 plots sold, ₹1,301/sqft, identical for a 2-year and a 15-year period).
+  If a search ever fails, debug screenshots and the portal's own message are saved to `data/ec/`.
+  A search for a single survey number sometimes returns "No Documents registered" even when another survey of the same layout has documents
+  (seen with Thayur-B 996 alone); always list every survey number of a layout. Brand-new layouts may have no sales yet in the portal's free data.
 - **TNGIS** has no public parcel API and needs your login. The adapter stays inert until you record the flow once:
   `cd backend; python -m app.tools.tngis_probe` (you sign in and click a parcel; passwords and cookies are never saved).
 - **Gemini's own Google Search** is out of quota on some keys (it was on this one). It is not needed: Jina does the searching and Gemini only reads the pages.

@@ -9,10 +9,10 @@
 - [x] PWA: installable, offline shell, install button; dark mode; mobile layout
 - [x] EC period = launch date − 15 years, fitted to each village's portal data window; form checked before any CAPTCHA
 - [x] Web research via Jina (verified.realestate etc.): plots, launch date, survey numbers, area, with source links
-- [x] Tests (46) and clean commit history
+- [x] Real end-to-end EC search verified with CAPTCHAs: Ok dialog, PDF download, parse, analysis (15 plots, ₹1,301/sqft)
+- [x] Tests (51) and clean commit history
 
 ## Next
-- [ ] Run one real search end to end after the date fix and confirm the result-page capture (needs a person to type the CAPTCHA)
 - [ ] Record the TNGIS flow once (`python -m app.tools.tngis_probe`), then finish the adapter
 - [ ] Offer-price calculator (waiting for the client's method)
 - [ ] More sample ECs from different layouts to harden the parser and the developer-sale rule
