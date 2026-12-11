@@ -7,7 +7,8 @@ and hands you an Excel workbook in the client's format. A person types the CAPTC
 - **Web app / PWA** (React): live progress bar and stage tracker, one CAPTCHA queue, editable plan and final list, charts, install button.
 - **API** (FastAPI): analyses, SSE live events, CAPTCHA queue, settings, Excel export.
 - **Workers** (Playwright): TNREGINET EC search, TNRERA layout list, TNREGINET geography.
-- **Gemini**: grounded layout lookups, nearby-layout suggestions, Tamil → English names.
+- **Web research** (Jina search + reader): finds each layout on verified.realestate, MagicBricks and others and reads the pages.
+- **Gemini**: extracts total plots, launch date, survey numbers, area and prices *from those pages* (with the link), suggests nearby layouts, Tamil → English names.
 
 ## Run it (Windows / PowerShell)
 
@@ -43,6 +44,19 @@ Single-process alternative: `cd frontend; npm run build`, then `cd ../backend; p
 Excel layout matches the client sample: details (B–R), *Absorption (in Units)* per quarter, *Price Trend (INR/sqft)* per quarter;
 plus an *EC entries* audit sheet and a *Sources* sheet showing where every value came from.
 
+### How the EC search period is chosen
+- **Start** = the layout's **launch date − 15 years** (setting *Years before launch date*), so the land's earlier history is included.
+  Launch date = what you typed › a launch date found on the web (with link) › the TNRERA registration date › the fallback start date.
+- **End** = **yesterday** (the portal treats today as a "future date"), cut back to the data the portal holds for each selected village
+  (it publishes a per-village window; e.g. Karanai's free data ends 30-Jul-2025). The period actually used is shown on each search.
+- The form is checked *before* a CAPTCHA is requested, so you never type a code for an invalid form.
+
+### Where layout facts come from
+TNRERA list (plots, survey numbers, village, coordinates) › **web research** (verified.realestate = RERA mirror with plots, survey numbers,
+extent and plottable area; listing sites for prices) › Gemini's own knowledge (city / micro-market only, low confidence) › you.
+Your edits always win. If sources disagree (e.g. 48 vs 50 plots) both are kept in the layout notes. Guideline values are never used as prices.
+Web research costs Jina tokens (~10k per search plus pages read); results are cached for 6 hours.
+
 ### What counts as a sale
 By default a document is an absorbed unit when it is a **sale deed of a plot** whose seller is the layout's developer
 (identified as the people who appear as sellers across the plot sales). Resales between individuals, mortgages and gifts are excluded.
@@ -53,14 +67,15 @@ Everything user-tunable is in **Settings** (schema in `backend/app/settings_sche
 
 | Variable | Purpose |
 |---|---|
-| `GEMINI_API_KEY` | Gemini lookups. A key in `.env` overrides any stale one in your OS environment. |
+| `GEMINI_API_KEY` | Gemini extraction. A key in `.env` overrides any stale one in your OS environment. |
+| `JINA_API_KEY` | Web research (search + page reader). `TAVILY_API_KEY`, `SERPER_API_KEY` or `BRAVE_API_KEY` also work. |
 | `TNGIS_USER`, `TNGIS_PASSWORD` | Optional TNGIS survey lookup (see Limitations). |
 | `DATABASE_URL` | Defaults to local SQLite (`data/plotwise.db`). |
 | `CORS_ORIGINS` | Allowed web origins when the frontend is hosted elsewhere. |
 
 ## Tests
 ```powershell
-cd backend; python -m pytest        # 26 tests: parsing, analytics, Excel, API, CAPTCHA flow
+cd backend; python -m pytest        # 46 tests: parsing, dates, web search, analytics, Excel, API, CAPTCHA flow
 cd frontend; npm run build          # typecheck + production build
 ```
 
@@ -84,9 +99,11 @@ data/               local database, downloaded ECs (git-ignored)
 
 ## Limitations (read before relying on it)
 - **CAPTCHAs are always typed by a person.** PlotWise never solves or bypasses them.
-- **TNREGINET result page**: the form fill, CAPTCHA capture and submit are verified live; reading the *result* has only been exercised
-  with a real EC PDF (upload path) and fakes. The first real search may need a small selector tweak; debug screenshots and HTML are saved to `data/ec/`.
+- **TNREGINET result page**: form fill, date handling, the CAPTCHA and its submission are verified against the live portal up to the CAPTCHA.
+  Reading the *result* after a person types a correct CAPTCHA has not been confirmed since the date fix (the earlier attempt failed on the date, not the CAPTCHA).
+  If it fails, debug screenshots and HTML are saved to `data/ec/` and the search shows the portal's own message.
 - **TNGIS** has no public parcel API and needs your login. The adapter stays inert until you record the flow once:
   `cd backend; python -m app.tools.tngis_probe` (you sign in and click a parcel; passwords and cookies are never saved).
-- **Gemini web search** is quota-limited on some keys; PlotWise then falls back to the model's own knowledge for low-risk place labels and marks them low-confidence.
+- **Gemini's own Google Search** is out of quota on some keys (it was on this one). It is not needed: Jina does the searching and Gemini only reads the pages.
+  Without a search key, only TNRERA data and Gemini's low-confidence place labels are available.
 - ECs contain personal data: they stay on your machine/server and are git-ignored.
