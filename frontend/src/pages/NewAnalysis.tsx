@@ -5,6 +5,7 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import { ArrowLeft, ArrowRight, Check, MapPin, Plus, Search, Sparkles, Trash2 } from 'lucide-react'
 import clsx from 'clsx'
 import { api, type LayoutInput, type ReraItem } from '../lib/api'
+import { parseLatLon } from '../lib/geo'
 import { useDebounced, useMeta } from '../lib/hooks'
 import { Spinner, useToast } from '../components/ui'
 
@@ -17,11 +18,6 @@ const EXAMPLE = {
   coords: '12.6251, 80.1400',
   radius: 10,
   layouts: ['Magizhchi Nagar', 'Skyline Meadows Enclave', 'Infinity Town', 'Coastal Crest'].map((n): LayoutInput => ({ project_name: n })),
-}
-
-function parseLatLon(s: string): [number, number] | null {
-  const m = s.match(/(-?\d+(?:\.\d+)?)\s*[,\s]\s*(-?\d+(?:\.\d+)?)/)
-  return m ? [parseFloat(m[1]), parseFloat(m[2])] : null
 }
 
 const fromRera = (r: ReraItem): LayoutInput => ({
@@ -114,7 +110,7 @@ export default function NewAnalysis() {
               <label className="grid gap-1.5 sm:col-span-2"><span className="label">Subject land (name or area)</span><input className="input" placeholder="e.g. Thirumazhisai plot near Karanai" value={subject} onChange={(e) => setSubject(e.target.value)} /></label>
               <label className="grid gap-1.5"><span className="label">Coordinates (lat, lon)</span>
                 <div className="relative"><MapPin size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-muted" /><input className="input !pl-10" placeholder="13.0416, 80.0393" value={coords} onChange={(e) => setCoords(e.target.value)} /></div>
-                <span className={clsx('text-xs', coords && !ll ? 'text-bad' : 'text-muted')}>{coords && !ll ? 'Use the form 13.0416, 80.0393' : ll ? `Parsed ${ll[0]}, ${ll[1]}` : 'Paste them from Google Maps'}</span>
+                <span className={clsx('text-xs', coords && !ll ? 'text-bad' : 'text-muted')}>{coords && !ll ? 'Could not read that. Paste decimals (13.0416, 80.0393) or Google Maps degrees' : ll ? `Parsed ${ll[0]}, ${ll[1]}` : 'Paste them from Google Maps'}</span>
               </label>
               <label className="grid gap-1.5"><span className="label">Radius · {radius} km</span>
                 <input type="range" min={1} max={30} value={radius} onChange={(e) => setRadius(+e.target.value)} className="mt-3 accent-[rgb(var(--brand))]" />
