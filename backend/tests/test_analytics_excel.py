@@ -93,3 +93,16 @@ def test_workbook_matches_sample_layout():
     assert ws["C3"].value == "Proj" and ws["Q3"].value.year == 2024
     assert wb.sheetnames[1:] == ["EC entries", "Sources"]
     assert wb["EC entries"].max_row == 1 + len(es)
+
+
+def test_older_sales_labelled_conveyance_count_as_sales_and_other_deeds_do_not():
+    from app.services.analytics import is_candidate
+
+    def deed(nature):
+        return NS(nature=nature, property_type="Plot", consideration=500000, market_value=None, reg_date=date(2014, 5, 1))
+
+    assert is_candidate(deed("Conveyance Non Metro/UA"), DEFAULTS)  # how the portal records older sales
+    assert is_candidate(deed("Sale deed"), DEFAULTS)
+    for other in ("Settlement deed", "Partition deed", "Mortgage without possession deed", "Agreement", "Gift deed"):
+        assert not is_candidate(deed(other), DEFAULTS)
+    assert not is_candidate(deed("Conveyance Non Metro/UA"), {**DEFAULTS, "analysis.sale_keyword": "sale"})  # still configurable

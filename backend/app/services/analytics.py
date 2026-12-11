@@ -57,8 +57,9 @@ def _price(e: Any, basis: str) -> float | None:
 
 
 def is_candidate(e: Any, s: dict[str, Any]) -> bool:
-    kw = str(s.get("analysis.sale_keyword", "sale")).lower().strip()
-    if kw and kw not in (getattr(e, "nature", "") or "").lower():
+    kws = [k.strip() for k in str(s.get("analysis.sale_keyword", "sale, conveyance")).lower().split(",") if k.strip()]
+    nature = (getattr(e, "nature", "") or "").lower()
+    if kws and not any(k in nature for k in kws):  # the portal calls older sales "Conveyance Non Metro/UA"
         return False
     if s.get("analysis.plot_only", True) and "plot" not in (getattr(e, "property_type", "") or "").lower():
         return False
