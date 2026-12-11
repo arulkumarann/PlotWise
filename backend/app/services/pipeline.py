@@ -549,6 +549,7 @@ def store_parsed(db, analysis_id: str, layout_id: str, task_id: str, parsed: Par
 
 
 def recompute_layout(db, lay: Layout, s: dict[str, Any]) -> dict[str, Any]:
+    db.flush()  # sessions have autoflush off: make sure just-added entries are visible to the query below
     entries = db.query(ECEntry).filter_by(layout_id=lay.id).all()
     fill_prices(entries, s)
     classify_first_sales(entries, s)

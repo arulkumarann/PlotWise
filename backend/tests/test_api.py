@@ -195,3 +195,17 @@ def test_init_db_adds_missing_columns():
     assert "signature" not in {col["name"] for col in inspect(engine).get_columns("ec_tasks")}
     init_db()
     assert "signature" in {col["name"] for col in inspect(engine).get_columns("ec_tasks")}
+
+
+def test_upload_ec_pdf_parses_and_recomputes(client, monkeypatch):
+    from app.routers import analyses as analyses_router
+
+    monkeypatch.setattr(analyses_router, "parse_ec_pdf", lambda _data: parse_ec_rows(sample_rows()))
+    d = make_analysis(client)
+    aid, lid = d["analysis"]["id"], d["layouts"][0]["id"]
+    assert client.post(f"/api/layouts/{lid}/ec-upload", files={"file": ("x.txt", b"hello", "text/plain")}).status_code == 400
+    r = client.post(f"/api/layouts/{lid}/ec-upload", files={"file": ("ec.pdf", b"%PDF-1.4 fake", "application/pdf")})
+    assert r.status_code == 200 and r.json()["entries"] == 7
+    detail = client.get(f"/api/analyses/{aid}").json()
+    assert detail["layouts"][0]["metrics"]["total_sold"] == 4  # recomputed immediately, no second step needed
+    assert detail["analysis"]["status"] == "review" and detail["entries_count"] == 7
