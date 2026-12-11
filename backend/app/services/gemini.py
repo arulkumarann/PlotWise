@@ -102,13 +102,23 @@ def lookup_layout(name: str, hints: dict[str, Any], model: str, use_search: bool
         f"{LAYOUT_FIELDS}.\n"
         "survey_numbers must list only base survey numbers/sub-divisions that you actually saw in a source."
     )
-    text, sources = _generate(prompt, model, search=use_search, json_mode=not use_search)
+    grounded = use_search
+    try:
+        text, sources = _generate(prompt, model, search=use_search, json_mode=not use_search)
+    except GeminiError as e:
+        if use_search and ("429" in str(e) or "RESOURCE_EXHAUSTED" in str(e)):
+            # web-search grounding quota used up: fall back to the model's own knowledge (flagged as ungrounded)
+            grounded = False
+            text, sources = _generate(prompt + "\nYou have no web access now: fill only what you know with high confidence.", model, search=False, json_mode=True)
+        else:
+            raise
     data = extract_json(text)
     if isinstance(data, list):
         data = data[0] if data else {}
     if not isinstance(data, dict):
         raise GeminiError("unexpected reply shape")
     data["_sources"] = sources
+    data["_grounded"] = grounded
     return data
 
 

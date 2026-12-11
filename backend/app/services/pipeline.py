@@ -232,13 +232,22 @@ def _wait_sync(kind: str, cancel: threading.Event) -> None:
 def _stage_layouts(analysis_id: str, layout_ids: list[str], s: dict[str, Any], cancel: threading.Event) -> None:
     use_rera = bool(s["sources.rera"])
     use_gemini = bool(s["sources.gemini"]) and env().has_gemini
+    base = 0.0  # share of this stage's bar spent on the one-time TNRERA download
     if use_rera and data_counts()["rera"] == 0:
         emit(analysis_id, "layouts", "TNRERA list not cached yet — downloading it once (about a minute)", level="info")
         if SYNC["rera"]["running"]:
             _wait_sync("rera", cancel)
         else:
+            base = 0.4
+            seen = {"n": 0}
+
+            def on_msg(m: str) -> None:
+                seen["n"] += 1
+                emit(analysis_id, "layouts", f"TNRERA: {m}")
+                set_progress(analysis_id, "layouts", min(base - 0.02, 0.05 * seen["n"]))
+
             try:
-                n = sync_rera(lambda m: emit(analysis_id, "layouts", f"TNRERA: {m}"))
+                n = sync_rera(on_msg)
                 emit(analysis_id, "layouts", f"TNRERA cached: {n} registered layouts", level="ok")
             except Exception as e:  # noqa: BLE001
                 emit(analysis_id, "layouts", f"TNRERA download failed: {str(e)[:160]}", level="warn")
@@ -271,7 +280,7 @@ def _stage_layouts(analysis_id: str, layout_ids: list[str], s: dict[str, Any], c
                     emit(analysis_id, "layouts", f"{name}: matched {matched}, filled {len(ch)} fields", level="ok")
                 else:
                     emit(analysis_id, "layouts", f"{name}: no confident TNRERA match", level="info")
-            missing = [k for k in ("developer", "survey_numbers", "village", "launched_units", "launch_date") if not getattr(lay, k)]
+            missing = [k for k in ("developer", "survey_numbers", "village", "launched_units", "launch_date", "city", "micro_market") if not getattr(lay, k)]
             if use_gemini and missing:
                 try:
                     hints = {"village": lay.village, "taluk": lay.taluk, "district": lay.district, "developer": lay.developer,
@@ -279,7 +288,13 @@ def _stage_layouts(analysis_id: str, layout_ids: list[str], s: dict[str, Any], c
                     data = gemini.lookup_layout(lay.project_name, hints, s["gemini.model"], bool(s["sources.gemini_search"]))
                     srcs = data.get("_sources") or []
                     conf = min(0.8, float(data.get("confidence") or 0.5))
-                    ch = _apply(lay, _gemini_fields(data), "gemini", srcs[0]["url"] if srcs else None, conf)
+                    fields = _gemini_fields(data)
+                    if not data.get("_grounded", True):
+                        # no web evidence: keep only low-risk place labels and mark them as weak
+                        fields = {k: v for k, v in fields.items() if k in ("city", "micro_market", "village", "taluk", "district")}
+                        conf = min(conf, 0.35)
+                        emit(analysis_id, "layouts", f"{name}: Gemini web search is rate-limited, used model knowledge only (low confidence)", level="warn")
+                    ch = _apply(lay, fields, "gemini", srcs[0]["url"] if srcs else None, conf)
                     if srcs:
                         lay.notes = (lay.notes + "\n" if lay.notes else "") + "Gemini sources: " + "; ".join(x["url"] for x in srcs[:4])
                     emit(analysis_id, "layouts", f"{name}: Gemini filled {len(ch)} fields", level="ok" if ch else "info")
@@ -294,7 +309,7 @@ def _stage_layouts(analysis_id: str, layout_ids: list[str], s: dict[str, Any], c
         for f in as_completed(futs):
             f.result()
             done += 1
-            set_progress(analysis_id, "layouts", done / max(1, len(layout_ids)))
+            set_progress(analysis_id, "layouts", base + (1 - base) * done / max(1, len(layout_ids)))
     set_progress(analysis_id, "layouts", 1.0)
 
 
@@ -321,13 +336,23 @@ def _stage_surveys(analysis_id: str, layout_ids: list[str], s: dict[str, Any], c
 
 def _stage_plan(analysis_id: str, layout_ids: list[str], s: dict[str, Any], cancel: threading.Event) -> None:
     set_progress(analysis_id, "plan", 0.0)
+    base = 0.0
     if data_counts()["geo"] == 0:
-        emit(analysis_id, "plan", "Registration geography not cached yet — loading it once (a few minutes)")
+        emit(analysis_id, "plan", "Registration geography not cached yet — loading it once (a minute or two)")
         if SYNC["geo"]["running"]:
             _wait_sync("geo", cancel)
         else:
+            base = 0.6
+            seen = {"n": 0}
+
+            def on_msg(m: str) -> None:
+                seen["n"] += 1
+                if seen["n"] % 4 == 1:  # the crawl reports every district; keep the log readable
+                    emit(analysis_id, "plan", f"Geography: {m}")
+                set_progress(analysis_id, "plan", min(base - 0.02, 0.02 * seen["n"]))
+
             try:
-                n = sync_geo(lambda m: emit(analysis_id, "plan", f"Geography: {m}"))
+                n = sync_geo(on_msg)
                 emit(analysis_id, "plan", f"Geography cached: {n} villages", level="ok")
             except Exception as e:  # noqa: BLE001
                 emit(analysis_id, "plan", f"Geography load failed: {str(e)[:160]}", level="warn")
@@ -372,7 +397,7 @@ def _stage_plan(analysis_id: str, layout_ids: list[str], s: dict[str, Any], canc
             emit(analysis_id, "plan",
                  f"{lay.project_name}: {entry['sro'] or '?'} / {entry['villages'][0]['village'] or '?'} · {len(bases)} survey numbers",
                  level="ok" if entry["sro"] and bases else "warn")
-        set_progress(analysis_id, "plan", i / max(1, len(layout_ids)))
+        set_progress(analysis_id, "plan", base + (1 - base) * i / max(1, len(layout_ids)))
 
 
 # ====================================================================== RUN
