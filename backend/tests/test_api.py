@@ -181,3 +181,15 @@ def test_delete_analysis(client):
     aid = make_analysis(client)["analysis"]["id"]
     assert client.delete(f"/api/analyses/{aid}").json() == {"ok": True}
     assert client.get(f"/api/analyses/{aid}").status_code == 404
+
+
+def test_init_db_adds_missing_columns():
+    from sqlalchemy import inspect, text
+
+    from app.db import engine, init_db
+
+    with engine.begin() as c:
+        c.execute(text("ALTER TABLE ec_tasks DROP COLUMN signature"))
+    assert "signature" not in {col["name"] for col in inspect(engine).get_columns("ec_tasks")}
+    init_db()
+    assert "signature" in {col["name"] for col in inspect(engine).get_columns("ec_tasks")}
