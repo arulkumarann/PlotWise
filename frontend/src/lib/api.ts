@@ -1,0 +1,147 @@
+export const API = ((import.meta.env.VITE_API_URL as string | undefined) ?? '').replace(/\/$/, '')
+
+export class ApiError extends Error {
+  status: number
+  constructor(message: string, status: number) {
+    super(message)
+    this.status = status
+  }
+}
+
+async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers: Record<string, string> = { Accept: 'application/json' }
+  if (init.body && !(init.body instanceof FormData)) headers['Content-Type'] = 'application/json'
+  let res: Response
+  try {
+    res = await fetch(API + path, { ...init, headers: { ...headers, ...(init.headers as Record<string, string>) } })
+  } catch {
+    throw new ApiError('Cannot reach the server. Is the backend running?', 0)
+  }
+  if (!res.ok) {
+    let msg = res.statusText
+    try {
+      const j = await res.json()
+      msg = typeof j.detail === 'string' ? j.detail : JSON.stringify(j.detail ?? j)
+    } catch { /* keep status text */ }
+    throw new ApiError(msg, res.status)
+  }
+  return res.json() as Promise<T>
+}
+
+const body = (b: unknown) => JSON.stringify(b)
+
+// ------------------------------------------------------------------ types
+export interface Analysis {
+  id: string; name: string; subject_name: string; subject_lat: number | null; subject_lon: number | null
+  radius_km: number; status: string; stage: string; stage_progress: number; progress: number
+  overrides: Record<string, unknown>; error: string; created_at: string; updated_at: string
+  layout_count?: number; entries_count?: number; pending_captchas?: number
+}
+export interface PlanVillage { village: string; surveys: string[] }
+export interface PlanEntry {
+  zone: string; district: string; sro: string; villages: PlanVillage[]; confidence: number; note: string
+  alternatives: { zone: string; district: string; sro: string; village: string; score: number }[]
+}
+export interface Metrics {
+  units?: Record<string, number>; ppsf?: Record<string, number>; total_sold?: number; avg_ppsf?: number | null
+  first_sale?: string | null; last_sale?: string | null; size_range?: string; sold_sqft?: number; total_value?: number
+}
+export interface Layout {
+  id: string; analysis_id: string; role: 'peer' | 'subject'; sort: number; enabled: boolean; source: string; status: string
+  developer: string; project_name: string; phase: string; city: string; region: string; micro_market: string
+  project_type: string; current_status: string; launched_sqft: number | null; launched_units: number | null
+  unsold_units: number | null; unit_size_range: string; launch_bsp: number | null; current_bsp: string
+  absorbed_pct: number | null; launch_date: string | null; completion_date: string | null
+  lat: number | null; lon: number | null; distance_km: number | null; village: string; taluk: string; district: string
+  rera_no: string; survey_numbers: string[]; plan: PlanEntry[]; provenance: Record<string, { source: string; confidence?: number; url?: string }>
+  notes: string; metrics: Metrics
+}
+export interface ECTask {
+  id: string; layout_id: string; zone: string; district: string; sro: string; items: { village: string; survey: string }[]
+  status: string; attempts: number; message: string; entry_count: number
+}
+export interface StageDef { key: string; label: string; weight: number }
+export interface Detail {
+  analysis: Analysis; layouts: Layout[]; tasks: ECTask[]; stages: StageDef[]
+  entries_count: number; pending_captchas: number; running: boolean
+}
+export interface ECEntryRow {
+  id: string; layout_id: string; serial: number; doc_no: string; nature: string; reg_date: string | null
+  executants: string[]; claimants: string[]; executants_en: string[]; claimants_en: string[]
+  consideration: number | null; market_value: number | null; property_type: string; area_sqft: number | null
+  plot_nos: string[]; price_per_sqft: number | null; is_first_sale: boolean; overridden: boolean; village: string
+  survey_extent: string; layout_name: string
+}
+export interface CaptchaItem {
+  id: string; analysis_id: string; analysis_name: string; label: string; attempt: number; created_at: string
+}
+export interface LogEvent { id: number; ts: string; stage: string; level: 'info' | 'warn' | 'error' | 'ok'; message: string; data: Record<string, unknown> }
+export interface LiveState { status: string; stage: string; stage_progress: number; progress: number; error: string; pending_captchas: number }
+export interface SettingSpec {
+  key: string; group: string; label: string; type: 'text' | 'number' | 'bool' | 'select'; default: unknown
+  options?: string[]; min?: number; max?: number; help?: string
+}
+export interface Meta {
+  stages: StageDef[]
+  env: { gemini: boolean; tngis_credentials: boolean; tngis_calibrated: boolean }
+  counts: { rera: number; geo: number }
+  sync: Record<'rera' | 'geo', { running: boolean; message: string; updated: string | null; error: string }>
+}
+export interface ReraItem {
+  reg_no: string; project_name: string; developer: string; village: string; taluk: string; district: string
+  plots: number | null; lat: number | null; lon: number | null; reg_date: string | null; survey_numbers: string[]
+  distance_km: number | null; score: number | null
+}
+export interface LayoutInput {
+  project_name: string; role?: string; source?: string; developer?: string; village?: string; taluk?: string
+  district?: string; rera_no?: string; lat?: number | null; lon?: number | null; survey_numbers?: string[]
+}
+
+// ------------------------------------------------------------------ calls
+export const api = {
+  meta: () => req<Meta>('/api/meta'),
+  settings: () => req<{ schema: SettingSpec[]; values: Record<string, unknown> }>('/api/settings'),
+  saveSettings: (v: Record<string, unknown>) => req<{ schema: SettingSpec[]; values: Record<string, unknown> }>('/api/settings', { method: 'PUT', body: body(v) }),
+  resetSettings: () => req<{ schema: SettingSpec[]; values: Record<string, unknown> }>('/api/settings/reset', { method: 'POST' }),
+  dataStatus: () => req<Pick<Meta, 'counts' | 'sync'>>('/api/data/status'),
+  startSync: (kind: 'rera' | 'geo') => req<{ ok: boolean }>(`/api/data/${kind}/sync`, { method: 'POST' }),
+
+  analyses: () => req<Analysis[]>('/api/analyses'),
+  analysis: (id: string) => req<Detail>(`/api/analyses/${id}`),
+  createAnalysis: (b: unknown) => req<Detail>('/api/analyses', { method: 'POST', body: body(b) }),
+  patchAnalysis: (id: string, b: unknown) => req<Detail>(`/api/analyses/${id}`, { method: 'PATCH', body: body(b) }),
+  deleteAnalysis: (id: string) => req<{ ok: boolean }>(`/api/analyses/${id}`, { method: 'DELETE' }),
+  prepare: (id: string) => req<{ ok: boolean }>(`/api/analyses/${id}/prepare`, { method: 'POST' }),
+  run: (id: string) => req<{ ok: boolean }>(`/api/analyses/${id}/run`, { method: 'POST' }),
+  cancel: (id: string) => req<{ ok: boolean }>(`/api/analyses/${id}/cancel`, { method: 'POST' }),
+  recompute: (id: string) => req<Detail>(`/api/analyses/${id}/recompute`, { method: 'POST' }),
+  log: (id: string, since = 0) => req<LogEvent[]>(`/api/analyses/${id}/log?since=${since}`),
+  entries: (id: string, layoutId?: string) => req<ECEntryRow[]>(`/api/analyses/${id}/entries${layoutId ? `?layout_id=${layoutId}` : ''}`),
+  addLayout: (id: string, l: LayoutInput) => req<Detail>(`/api/analyses/${id}/layouts`, { method: 'POST', body: body(l) }),
+  patchLayout: (id: string, b: Partial<Layout>) => req<Layout>(`/api/layouts/${id}`, { method: 'PATCH', body: body(b) }),
+  deleteLayout: (id: string) => req<{ ok: boolean }>(`/api/layouts/${id}`, { method: 'DELETE' }),
+  putPlan: (id: string, plan: PlanEntry[]) => req<Layout>(`/api/layouts/${id}/plan`, { method: 'PUT', body: body(plan) }),
+  patchEntry: (id: string, b: Partial<ECEntryRow>) => req<{ entry: ECEntryRow; layout: Layout }>(`/api/entries/${id}`, { method: 'PATCH', body: body(b) }),
+  uploadEC: (layoutId: string, file: File) => {
+    const f = new FormData()
+    f.append('file', file)
+    return req<{ entries: number; village: string; sro: string }>(`/api/layouts/${layoutId}/ec-upload`, { method: 'POST', body: f })
+  },
+  exportUrl: (id: string) => `${API}/api/analyses/${id}/export.xlsx`,
+
+  captchas: () => req<CaptchaItem[]>('/api/captchas'),
+  captchaImage: (id: string) => `${API}/api/captchas/${id}/image`,
+  solve: (id: string, text: string) => req<{ ok: boolean }>(`/api/captchas/${id}/solve`, { method: 'POST', body: body({ text }) }),
+  refreshCaptcha: (id: string) => req<{ ok: boolean }>(`/api/captchas/${id}/refresh`, { method: 'POST' }),
+  skipCaptcha: (id: string) => req<{ ok: boolean }>(`/api/captchas/${id}/skip`, { method: 'POST' }),
+
+  reraSearch: (q: string) => req<ReraItem[]>(`/api/rera/search?q=${encodeURIComponent(q)}`),
+  reraNearby: (lat: number, lon: number, radius: number) => req<ReraItem[]>(`/api/rera/nearby?lat=${lat}&lon=${lon}&radius=${radius}`),
+  suggestGemini: (b: { area: string; lat: number | null; lon: number | null; radius_km: number }) =>
+    req<{ name: string; developer?: string | null; village?: string | null; note?: string | null }[]>('/api/suggest/gemini', { method: 'POST', body: body(b) }),
+  zones: () => req<{ id: string; name: string }[]>('/api/geo/zones'),
+  districts: (zone: string) => req<{ id: string; name: string }[]>(`/api/geo/districts?zone=${encodeURIComponent(zone)}`),
+  sros: (zone: string, district: string) => req<{ id: string; name: string }[]>(`/api/geo/sros?zone=${encodeURIComponent(zone)}&district=${encodeURIComponent(district)}`),
+  villages: (zone: string, district: string, sro: string) =>
+    req<{ id: string; name: string }[]>(`/api/geo/villages?zone=${encodeURIComponent(zone)}&district=${encodeURIComponent(district)}&sro=${encodeURIComponent(sro)}`),
+}

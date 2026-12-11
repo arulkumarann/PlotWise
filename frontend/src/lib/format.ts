@@ -1,0 +1,56 @@
+import type { Analysis } from './api'
+
+export const inr = (n: number | null | undefined) =>
+  n == null ? '–' : '₹' + new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 }).format(n)
+
+export const num = (n: number | null | undefined, d = 0) =>
+  n == null ? '–' : new Intl.NumberFormat('en-IN', { maximumFractionDigits: d }).format(n)
+
+export const pct = (n: number | null | undefined) => (n == null ? '–' : `${n.toFixed(1)}%`)
+
+export function date(s: string | null | undefined): string {
+  if (!s) return '–'
+  const d = new Date(s)
+  return isNaN(+d) ? s : d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
+}
+
+export function ago(s: string): string {
+  const diff = (Date.now() - new Date(s + (s.endsWith('Z') ? '' : 'Z')).getTime()) / 1000
+  if (diff < 60) return 'just now'
+  if (diff < 3600) return `${Math.floor(diff / 60)} min ago`
+  if (diff < 86400) return `${Math.floor(diff / 3600)} h ago`
+  return `${Math.floor(diff / 86400)} d ago`
+}
+
+export const STATUS: Record<string, { label: string; tone: 'muted' | 'brand' | 'ok' | 'warn' | 'bad' }> = {
+  draft: { label: 'Draft', tone: 'muted' },
+  preparing: { label: 'Preparing', tone: 'brand' },
+  plan_ready: { label: 'Plan ready', tone: 'warn' },
+  running: { label: 'Running', tone: 'brand' },
+  review: { label: 'Ready to review', tone: 'ok' },
+  done: { label: 'Done', tone: 'ok' },
+  failed: { label: 'Failed', tone: 'bad' },
+  cancelled: { label: 'Cancelled', tone: 'muted' },
+}
+
+export type StageState = 'done' | 'active' | 'pending' | 'failed' | 'waiting'
+
+/** Work out each stage's state from the analysis' status + current stage. */
+export function stageStates(a: Analysis, keys: string[]): Record<string, StageState> {
+  const out: Record<string, StageState> = {}
+  const cur = keys.indexOf(a.stage)
+  keys.forEach((k, i) => {
+    let s: StageState = 'pending'
+    if (a.status === 'review' || a.status === 'done') s = 'done'
+    else if (a.status === 'plan_ready') s = i <= keys.indexOf('plan') ? 'done' : 'pending'
+    else if (a.status === 'preparing' || a.status === 'running') s = cur === -1 ? 'pending' : i < cur ? 'done' : i === cur ? 'active' : 'pending'
+    else if (a.status === 'failed' || a.status === 'cancelled') s = cur === -1 ? 'pending' : i < cur ? 'done' : i === cur ? 'failed' : 'pending'
+    out[k] = s
+  })
+  return out
+}
+
+export const qLabel = (k: string) => {
+  const [y, q] = k.split('-Q')
+  return `Q${q}-${y}`
+}
