@@ -1,0 +1,30 @@
+# secrets
+.env
+.env.*
+!.env.example
+
+# private working files (EC PDFs contain personal data)
+misc/*
+!misc/README.md
+data/
+*.db
+*.sqlite3
+
+# python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+
+# node
+node_modules/
+frontend/dist/
+frontend/dev-dist/
+
+# os / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
