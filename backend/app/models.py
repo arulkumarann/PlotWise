@@ -1,0 +1,232 @@
+"""ORM models. Plain SQL types + generic JSON so the schema ports to Postgres unchanged."""
+from __future__ import annotations
+
+import uuid
+from datetime import date, datetime, timezone
+from typing import Any
+
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Date,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from .db import Base
+
+
+def uid() -> str:
+    return uuid.uuid4().hex[:12]
+
+
+def now() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+class Analysis(Base):
+    __tablename__ = "analyses"
+
+    id: Mapped[str] = mapped_column(String(16), primary_key=True, default=uid)
+    name: Mapped[str] = mapped_column(String(200))
+    subject_name: Mapped[str] = mapped_column(String(200), default="")
+    subject_lat: Mapped[float | None] = mapped_column(Float, nullable=True)
+    subject_lon: Mapped[float | None] = mapped_column(Float, nullable=True)
+    radius_km: Mapped[float] = mapped_column(Float, default=10.0)
+    # draft | preparing | plan_ready | running | review | done | failed | cancelled
+    status: Mapped[str] = mapped_column(String(20), default="draft")
+    stage: Mapped[str] = mapped_column(String(24), default="")
+    stage_progress: Mapped[float] = mapped_column(Float, default=0.0)  # 0..1 inside the stage
+    progress: Mapped[float] = mapped_column(Float, default=0.0)  # 0..1 overall
+    overrides: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)  # per-analysis settings
+    error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
+
+
+class Layout(Base):
+    __tablename__ = "layouts"
+
+    id: Mapped[str] = mapped_column(String(16), primary_key=True, default=uid)
+    analysis_id: Mapped[str] = mapped_column(ForeignKey("analyses.id", ondelete="CASCADE"), index=True)
+    role: Mapped[str] = mapped_column(String(10), default="peer")  # peer | subject
+    sort: Mapped[int] = mapped_column(Integer, default=0)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    source: Mapped[str] = mapped_column(String(16), default="manual")  # manual | rera | gemini
+    status: Mapped[str] = mapped_column(String(16), default="new")
+
+    # --- Excel columns B..R (all editable in the UI) ---
+    developer: Mapped[str] = mapped_column(String(200), default="")
+    project_name: Mapped[str] = mapped_column(String(200), default="")
+    phase: Mapped[str] = mapped_column(String(40), default="-")
+    city: Mapped[str] = mapped_column(String(80), default="")
+    region: Mapped[str] = mapped_column(String(80), default="")
+    micro_market: Mapped[str] = mapped_column(String(120), default="")
+    project_type: Mapped[str] = mapped_column(String(40), default="Plots")
+    current_status: Mapped[str] = mapped_column(String(40), default="")
+    launched_sqft: Mapped[float | None] = mapped_column(Float, nullable=True)
+    launched_units: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    unsold_units: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    unit_size_range: Mapped[str] = mapped_column(String(60), default="")
+    launch_bsp: Mapped[float | None] = mapped_column(Float, nullable=True)
+    current_bsp: Mapped[str] = mapped_column(String(60), default="")
+    absorbed_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    launch_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    completion_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+
+    # --- location / identity ---
+    lat: Mapped[float | None] = mapped_column(Float, nullable=True)
+    lon: Mapped[float | None] = mapped_column(Float, nullable=True)
+    distance_km: Mapped[float | None] = mapped_column(Float, nullable=True)
+    village: Mapped[str] = mapped_column(String(120), default="")
+    taluk: Mapped[str] = mapped_column(String(120), default="")
+    district: Mapped[str] = mapped_column(String(120), default="")
+    rera_no: Mapped[str] = mapped_column(String(80), default="")
+    survey_numbers: Mapped[list[str]] = mapped_column(JSON, default=list)
+
+    # EC search plan: [{zone,district,sro,village,surveys:[...],confidence,note}]
+    plan: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    # per-field provenance: {"developer": {"source":"rera","url":"...","confidence":0.9}}
+    provenance: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    notes: Mapped[str] = mapped_column(Text, default="")
+    metrics: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)  # computed (read-only)
+
+
+class ECTask(Base):
+    """One EC search on TNREGINET: one SRO, up to 3 villages, several survey numbers."""
+
+    __tablename__ = "ec_tasks"
+
+    id: Mapped[str] = mapped_column(String(16), primary_key=True, default=uid)
+    analysis_id: Mapped[str] = mapped_column(ForeignKey("analyses.id", ondelete="CASCADE"), index=True)
+    layout_id: Mapped[str] = mapped_column(ForeignKey("layouts.id", ondelete="CASCADE"), index=True)
+    zone: Mapped[str] = mapped_column(String(80), default="")
+    district: Mapped[str] = mapped_column(String(80), default="")
+    sro: Mapped[str] = mapped_column(String(80), default="")
+    items: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)  # [{village,survey,sub}]
+    start_date: Mapped[str] = mapped_column(String(16), default="")
+    end_date: Mapped[str] = mapped_column(String(16), default="")
+    signature: Mapped[str] = mapped_column(String(40), default="")  # hash of the search spec; reuse if unchanged
+    # pending | running | captcha | done | empty | failed | skipped
+    status: Mapped[str] = mapped_column(String(12), default="pending")
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    message: Mapped[str] = mapped_column(Text, default="")
+    pdf_path: Mapped[str] = mapped_column(String(300), default="")
+    html_path: Mapped[str] = mapped_column(String(300), default="")
+    entry_count: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class CaptchaRequest(Base):
+    __tablename__ = "captchas"
+
+    id: Mapped[str] = mapped_column(String(16), primary_key=True, default=uid)
+    analysis_id: Mapped[str] = mapped_column(String(16), index=True)
+    task_id: Mapped[str] = mapped_column(String(16), default="")
+    kind: Mapped[str] = mapped_column(String(16), default="tnreginet")
+    label: Mapped[str] = mapped_column(String(300), default="")
+    image_b64: Mapped[str] = mapped_column(Text, default="")
+    attempt: Mapped[int] = mapped_column(Integer, default=1)
+    status: Mapped[str] = mapped_column(String(12), default="pending")  # pending|solved|refresh|skipped|expired
+    answer: Mapped[str] = mapped_column(String(40), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class ECEntry(Base):
+    __tablename__ = "ec_entries"
+    __table_args__ = (Index("ix_ec_entries_layout", "layout_id"),)
+
+    id: Mapped[str] = mapped_column(String(16), primary_key=True, default=uid)
+    analysis_id: Mapped[str] = mapped_column(ForeignKey("analyses.id", ondelete="CASCADE"), index=True)
+    layout_id: Mapped[str] = mapped_column(String(16))
+    task_id: Mapped[str] = mapped_column(String(16), default="")
+    serial: Mapped[int] = mapped_column(Integer, default=0)
+    doc_no: Mapped[str] = mapped_column(String(40), default="")
+    doc_year: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    nature: Mapped[str] = mapped_column(String(80), default="")
+    reg_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    exec_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    executants: Mapped[list[str]] = mapped_column(JSON, default=list)
+    claimants: Mapped[list[str]] = mapped_column(JSON, default=list)
+    executants_en: Mapped[list[str]] = mapped_column(JSON, default=list)
+    claimants_en: Mapped[list[str]] = mapped_column(JSON, default=list)
+    consideration: Mapped[float | None] = mapped_column(Float, nullable=True)
+    market_value: Mapped[float | None] = mapped_column(Float, nullable=True)
+    property_type: Mapped[str] = mapped_column(String(60), default="")
+    village: Mapped[str] = mapped_column(String(120), default="")
+    survey_extent: Mapped[str] = mapped_column(Text, default="")
+    area_sqft: Mapped[float | None] = mapped_column(Float, nullable=True)
+    plot_nos: Mapped[list[str]] = mapped_column(JSON, default=list)
+    layout_name: Mapped[str] = mapped_column(String(160), default="")
+    pr_numbers: Mapped[list[str]] = mapped_column(JSON, default=list)
+    price_per_sqft: Mapped[float | None] = mapped_column(Float, nullable=True)
+    is_first_sale: Mapped[bool] = mapped_column(Boolean, default=False)
+    overridden: Mapped[bool] = mapped_column(Boolean, default=False)  # user changed is_first_sale
+    remarks: Mapped[str] = mapped_column(Text, default="")
+
+
+class Event(Base):
+    __tablename__ = "events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    analysis_id: Mapped[str] = mapped_column(String(16), index=True)
+    ts: Mapped[datetime] = mapped_column(DateTime, default=now)
+    stage: Mapped[str] = mapped_column(String(24), default="")
+    level: Mapped[str] = mapped_column(String(8), default="info")  # info|warn|error|ok
+    message: Mapped[str] = mapped_column(Text, default="")
+    data: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+
+
+class AppSetting(Base):
+    __tablename__ = "app_settings"
+
+    key: Mapped[str] = mapped_column(String(80), primary_key=True)
+    value: Mapped[Any] = mapped_column(JSON, nullable=True)
+
+
+class GeoVillage(Base):
+    """Cached TNREGINET registration geography (zone > district > SRO > village)."""
+
+    __tablename__ = "geo_villages"
+    __table_args__ = (Index("ix_geo_name", "village_norm"), Index("ix_geo_sro", "sro_id"))
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    zone_id: Mapped[str] = mapped_column(String(10))
+    zone: Mapped[str] = mapped_column(String(80))
+    district_id: Mapped[str] = mapped_column(String(10))
+    district: Mapped[str] = mapped_column(String(80))
+    sro_id: Mapped[str] = mapped_column(String(16))
+    sro: Mapped[str] = mapped_column(String(80))
+    village_id: Mapped[str] = mapped_column(String(16))
+    village: Mapped[str] = mapped_column(String(120))
+    village_norm: Mapped[str] = mapped_column(String(120))
+
+
+class ReraProject(Base):
+    """Cache of TNRERA's public registered-layout list."""
+
+    __tablename__ = "rera_projects"
+    __table_args__ = (Index("ix_rera_name", "name_norm"),)
+
+    reg_no: Mapped[str] = mapped_column(String(60), primary_key=True)
+    reg_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    year: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    promoter: Mapped[str] = mapped_column(Text, default="")
+    project_name: Mapped[str] = mapped_column(String(300), default="")
+    name_norm: Mapped[str] = mapped_column(String(300), default="")
+    plots: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    survey_numbers: Mapped[list[str]] = mapped_column(JSON, default=list)
+    village: Mapped[str] = mapped_column(String(160), default="")
+    taluk: Mapped[str] = mapped_column(String(160), default="")
+    district: Mapped[str] = mapped_column(String(160), default="")
+    lat: Mapped[float | None] = mapped_column(Float, nullable=True)
+    lon: Mapped[float | None] = mapped_column(Float, nullable=True)
+    status: Mapped[str] = mapped_column(String(60), default="")
+    completion_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    description: Mapped[str] = mapped_column(Text, default="")

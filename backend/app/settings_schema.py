@@ -1,0 +1,125 @@
+"""Every user-tunable parameter lives here. The UI renders its settings form from this schema."""
+from __future__ import annotations
+
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+from .config import env
+from .models import AppSetting
+
+SCHEMA: list[dict[str, Any]] = [
+    # --- EC search ---
+    {"key": "ec.start_date", "group": "EC search", "label": "EC start date", "type": "text",
+     "default": "01-Jan-2007", "help": "Format dd-Mon-yyyy. The portal's earliest allowed date is 01-Jan-1975."},
+    {"key": "ec.end_date", "group": "EC search", "label": "EC end date", "type": "text",
+     "default": "", "help": "Leave empty for today."},
+    {"key": "ec.village_type", "group": "EC search", "label": "Village type", "type": "select",
+     "options": ["registration", "revenue"], "default": "registration",
+     "help": "Which village list the portal search should use."},
+    {"key": "ec.concurrency", "group": "EC search", "label": "Parallel searches", "type": "number",
+     "default": 3, "min": 1, "max": 6, "help": "Searches prepared at the same time, so CAPTCHAs queue up for you."},
+    {"key": "ec.captcha_retries", "group": "EC search", "label": "CAPTCHA attempts per search", "type": "number",
+     "default": 3, "min": 1, "max": 8, "help": "New CAPTCHA is queued automatically after a wrong answer."},
+    {"key": "ec.captcha_wait_min", "group": "EC search", "label": "CAPTCHA wait (minutes)", "type": "number",
+     "default": 30, "min": 1, "max": 240, "help": "How long a search waits for you to type its CAPTCHA."},
+    {"key": "ec.timeout_s", "group": "EC search", "label": "Page timeout (seconds)", "type": "number",
+     "default": 90, "min": 20, "max": 300},
+    {"key": "ec.max_villages", "group": "EC search", "label": "Max villages per search", "type": "number",
+     "default": 3, "min": 1, "max": 3, "help": "The portal allows at most 3 villages per EC search."},
+    # --- Analysis ---
+    {"key": "analysis.first_sale_rule", "group": "Analysis", "label": "Which sales count as absorption", "type": "select",
+     "options": ["developer", "all"], "default": "developer",
+     "help": "developer = first sales by the layout developer only. all = every plot sale (includes resales)."},
+    {"key": "analysis.price_basis", "group": "Analysis", "label": "Price basis", "type": "select",
+     "options": ["consideration", "market_value", "higher"], "default": "consideration"},
+    {"key": "analysis.sale_keyword", "group": "Analysis", "label": "Sale nature keyword", "type": "text",
+     "default": "sale", "help": "A document counts as a sale if its nature contains this word."},
+    {"key": "analysis.min_price", "group": "Analysis", "label": "Ignore sales below (INR)", "type": "number",
+     "default": 10000, "min": 0, "max": 100000000, "help": "Skips nominal-value documents."},
+    {"key": "analysis.plot_only", "group": "Analysis", "label": "Plots only", "type": "bool", "default": True,
+     "help": "Only count documents whose property type is Plot."},
+    # --- Sources ---
+    {"key": "sources.rera", "group": "Sources", "label": "Use TNRERA registered layouts", "type": "bool", "default": True},
+    {"key": "sources.gemini", "group": "Sources", "label": "Use Gemini for lookups", "type": "bool", "default": True},
+    {"key": "sources.gemini_search", "group": "Sources", "label": "Gemini may search the web", "type": "bool", "default": True,
+     "help": "Grounds lookups with Google Search and stores the source links."},
+    {"key": "sources.gemini_translate", "group": "Sources", "label": "Gemini transliterates owner names", "type": "bool", "default": True},
+    {"key": "sources.tngis", "group": "Sources", "label": "Use TNGIS for survey numbers", "type": "bool", "default": True,
+     "help": "Needs TNGIS_USER and TNGIS_PASSWORD in .env."},
+    {"key": "gemini.model", "group": "Sources", "label": "Gemini model", "type": "text", "default": ""},
+    {"key": "layouts.default_radius_km", "group": "Sources", "label": "Default radius (km)", "type": "number",
+     "default": 10, "min": 1, "max": 50},
+    # --- Excel ---
+    {"key": "excel.start_quarter", "group": "Excel", "label": "First quarter column", "type": "text", "default": "Q3-2007",
+     "help": "Everything before it is rolled into the 'Cum. Till' column."},
+    {"key": "excel.quarter_basis", "group": "Excel", "label": "Quarter basis", "type": "select",
+     "options": ["calendar", "fiscal"], "default": "calendar", "help": "Fiscal = April to March."},
+    {"key": "excel.title", "group": "Excel", "label": "Sheet title", "type": "text",
+     "default": "Plotted Development Projects Details within {radius}km Radius of {lat}, {lon}"},
+    {"key": "excel.sheet_name", "group": "Excel", "label": "Sheet name", "type": "text", "default": "PlotWise data - Plotted"},
+    {"key": "excel.font", "group": "Excel", "label": "Font", "type": "text", "default": "Century Gothic"},
+    {"key": "excel.empty_marker", "group": "Excel", "label": "Marker for empty quarters", "type": "text", "default": "-"},
+    {"key": "excel.include_subject", "group": "Excel", "label": "Include subject land row", "type": "bool", "default": False},
+    # --- Browser ---
+    {"key": "browser.headless", "group": "Browser", "label": "Run browser hidden", "type": "bool", "default": True,
+     "help": "Turn off to watch the automated browser (local debugging)."},
+]
+
+DEFAULTS: dict[str, Any] = {s["key"]: s["default"] for s in SCHEMA}
+_BY_KEY = {s["key"]: s for s in SCHEMA}
+
+
+def _coerce(key: str, value: Any) -> Any:
+    spec = _BY_KEY[key]
+    t = spec["type"]
+    if t == "bool":
+        return value if isinstance(value, bool) else str(value).lower() in ("1", "true", "yes", "on")
+    if t == "number":
+        n = float(value)
+        if "min" in spec:
+            n = max(spec["min"], n)
+        if "max" in spec:
+            n = min(spec["max"], n)
+        return int(n) if float(n).is_integer() else n
+    if t == "select":
+        return value if value in spec["options"] else spec["default"]
+    return "" if value is None else str(value)
+
+
+def stored_values(db: Session) -> dict[str, Any]:
+    rows = db.query(AppSetting).all()
+    return {r.key: r.value for r in rows if r.key in _BY_KEY}
+
+
+def effective(db: Session, overrides: dict[str, Any] | None = None) -> dict[str, Any]:
+    """defaults < saved global settings < per-analysis overrides (+ env fallbacks)."""
+    out = dict(DEFAULTS)
+    out.update(stored_values(db))
+    for k, v in (overrides or {}).items():
+        if k in _BY_KEY:
+            out[k] = v
+    if not out.get("gemini.model"):
+        out["gemini.model"] = env().gemini_model
+    if "browser.headless" not in stored_values(db) and not (overrides or {}).get("browser.headless"):
+        out["browser.headless"] = env().headless
+    return out
+
+
+def save_values(db: Session, values: dict[str, Any]) -> dict[str, Any]:
+    for k, v in values.items():
+        if k not in _BY_KEY:
+            continue
+        v = _coerce(k, v)
+        row = db.get(AppSetting, k)
+        if row is None:
+            db.add(AppSetting(key=k, value=v))
+        else:
+            row.value = v
+    db.commit()
+    return effective(db)
+
+
+def reset_values(db: Session) -> None:
+    db.query(AppSetting).delete()
+    db.commit()
