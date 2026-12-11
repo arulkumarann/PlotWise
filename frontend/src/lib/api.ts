@@ -92,7 +92,7 @@ export interface Meta {
 export interface ReraItem {
   reg_no: string; project_name: string; developer: string; village: string; taluk: string; district: string
   plots: number | null; lat: number | null; lon: number | null; reg_date: string | null; survey_numbers: string[]
-  distance_km: number | null; score: number | null
+  distance_km: number | null; score: number | null; suggested?: boolean
 }
 export interface LayoutInput {
   project_name: string; role?: string; source?: string; developer?: string; village?: string; taluk?: string

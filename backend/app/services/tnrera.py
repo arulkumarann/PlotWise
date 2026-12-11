@@ -276,10 +276,67 @@ def nearby(db: Session, lat: float, lon: float, radius_km: float, limit: int = 2
     return out[:limit]
 
 
+# TNRERA often stores the whole registration wording in the name: "PARIMAL GARDEN Registration of Layout for House sites with 11 Plots comprised in S.No. ..."
+_DESCRIPTION = re.compile(r"\s*[-–,(]?\s*\b(?:registrat\w*\s+(?:of|for)\b|layout\s+(?:of|for)\b|comprised\s+in\b|house\s+sites\b)", re.I)
+
+
+def clean_name(name: str, limit: int = 150) -> str:
+    """The layout's own name without the registration wording that follows it."""
+    raw = " ".join((name or "").split())
+    m = _DESCRIPTION.search(raw)
+    cut = raw[: m.start()] if m else raw
+    cut = cut.strip(" -–,(")
+    return (cut or raw)[:limit].strip()
+
+
+def months_before(today: date, months: int) -> date:
+    """`today` minus whole calendar months (day clamped to the month's length)."""
+    y, m = divmod(today.year * 12 + (today.month - 1) - months, 12)
+    m += 1
+    last = [31, 29 if y % 4 == 0 and (y % 100 or y % 400 == 0) else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1]
+    return date(y, m, min(today.day, last))
+
+
+def suggest(rows: list[tuple[float, ReraProject]], *, min_age_months: int, min_plots: int, max_layouts: int,
+            one_per_location: bool, today: date | None = None) -> set[str]:
+    """Which nearby layouts are worth an EC search: named, old enough to have sales, big enough to matter.
+    `rows` is nearest-first; returns the reg_no of the picks (at most `max_layouts`, nearest first)."""
+    cutoff = months_before(today or date.today(), min_age_months)
+    eligible = [(d, p) for d, p in rows
+                if (p.project_name or "").strip()
+                and (min_age_months <= 0 or (p.reg_date is not None and p.reg_date <= cutoff))
+                and (p.plots or 0) >= min_plots]
+    if one_per_location:
+        best: dict[tuple[float, float], ReraProject] = {}
+        for _, p in eligible:
+            k = (round(p.lat or 0, 3), round(p.lon or 0, 3))
+            if k not in best or (p.plots or 0) > (best[k].plots or 0):
+                best[k] = p
+        eligible = [(d, p) for d, p in eligible if best[(round(p.lat or 0, 3), round(p.lon or 0, 3))] is p]
+    seen: set[str] = set()  # one development registered twice under the same name: keep the nearest
+    picks: list[ReraProject] = []
+    for _, p in eligible:
+        key = clean_name(p.project_name).lower()
+        if key not in seen:
+            seen.add(key)
+            picks.append(p)
+    return {p.reg_no for p in picks[:max_layouts]}
+
+
+def rank_by_proximity(hits: list[tuple[float, ReraProject]], lat: float, lon: float) -> list[tuple[float, ReraProject]]:
+    """Several layouts can share a name; when the user gave coordinates, prefer the closest one. Scores are unchanged."""
+    def key(h: tuple[float, ReraProject]) -> float:
+        score, p = h
+        if p.lat is None or p.lon is None:
+            return score
+        return score + 0.1 * max(0.0, 1 - haversine_km(lat, lon, p.lat, p.lon) / 5)
+    return sorted(hits, key=key, reverse=True)
+
+
 def rera_to_layout_fields(p: ReraProject) -> dict[str, Any]:
     return {
         "developer": _developer_from_promoter(p.promoter),
-        "project_name": p.project_name,
+        "project_name": clean_name(p.project_name),
         "rera_no": p.reg_no,
         "launched_units": p.plots,
         "survey_numbers": list(p.survey_numbers or []),

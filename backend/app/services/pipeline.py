@@ -373,6 +373,8 @@ def _stage_layouts(analysis_id: str, layout_ids: list[str], s: dict[str, Any], c
                 if lay.rera_no:
                     exact = db.get(ReraProject, lay.rera_no)
                     hits = [(1.0, exact)] + hits if exact else hits
+                if hits and not lay.rera_no and lay.lat is not None and lay.lon is not None:
+                    hits = tnrera.rank_by_proximity(hits, lay.lat, lay.lon)  # same name twice: take the one at the coordinates given
                 if hits and hits[0][0] >= 0.72:
                     score, p = hits[0]
                     ch = _apply(lay, tnrera.rera_to_layout_fields(p), "rera", "https://rera.tn.gov.in/registered-layout/tn", round(score, 2))

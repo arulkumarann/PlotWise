@@ -313,3 +313,67 @@ def test_subject_land_is_not_web_searched(client, monkeypatch):
     wait_for(lambda: status(client, aid) in ("plan_ready", "failed"))
     assert "Real Layout" in seen and "gemini:Real Layout" in seen
     assert not any("Plot near Karanai" in x for x in seen)  # neither the web search nor Gemini was asked about the subject land
+
+
+# ---------------------------------------------------------------- nearby layouts (New analysis form)
+def _seed_rera(rows):
+    from datetime import date
+
+    from app.db import session_scope
+    from app.models import ReraProject
+
+    with session_scope() as db:
+        for reg, name, lat, lon, plots, reg_date in rows:
+            db.add(ReraProject(reg_no=reg, project_name=name, name_norm=name.lower(), lat=lat, lon=lon, plots=plots,
+                               reg_date=date.fromisoformat(reg_date) if reg_date else None, promoter="X Ltd", survey_numbers=[]))
+
+
+def test_nearby_marks_suggested_layouts_from_the_settings_rules(client):
+    from datetime import date
+
+    from app.services import tnrera
+
+    today = date.today()
+    old = tnrera.months_before(today, 30).isoformat()
+    new = tnrera.months_before(today, 3).isoformat()
+    _seed_rera([
+        ("R1", "Old big", 12.7500, 80.1800, 50, old),        # suggested
+        ("R2", "Too new", 12.7510, 80.1810, 50, new),        # no sales history yet
+        ("R3", "Old tiny", 12.7520, 80.1820, 3, old),        # too small
+        ("R4", "Sector A", 12.7600, 80.1900, 20, old),       # same spot as Sector B...
+        ("R5", "Sector B", 12.7600, 80.1900, 90, old),       # ...the bigger one wins
+        ("R6", "", 12.7700, 80.1700, 40, old),               # unnamed: never auto-picked
+        ("R8", "OLD BIG Registration of Layout for House sites with 9 Plots", 12.7800, 80.1500, 30, old),  # same name as R1 once cleaned
+        ("R7", "Far away", 13.5000, 80.5000, 40, old),       # outside the radius
+    ])
+    r = client.get("/api/rera/nearby", params={"lat": 12.75, "lon": 80.18, "radius": 10})
+    assert r.status_code == 200
+    by = {x["reg_no"]: x["suggested"] for x in r.json()}
+    assert "R7" not in by
+    assert by == {"R1": True, "R2": False, "R3": False, "R4": False, "R5": True, "R6": False, "R8": False}
+
+    # the rules are settings, not code: relaxing them changes the answer
+    client.put("/api/settings", json={"nearby.min_age_months": 0, "nearby.min_plots": 0, "nearby.one_per_location": False, "nearby.max_layouts": 2})
+    by = {x["reg_no"]: x["suggested"] for x in client.get("/api/rera/nearby", params={"lat": 12.75, "lon": 80.18, "radius": 10}).json()}
+    assert [k for k, v in by.items() if v] == ["R1", "R2"]  # nearest two, capped by max_layouts; the duplicate name R8 never appears
+
+
+def test_manual_layout_with_coordinates_gets_distance_and_the_nearer_same_name_match(client, monkeypatch):
+    _seed_rera([
+        ("N1", "Green Meadows", 12.9000, 80.3000, 30, "2022-01-01"),   # same name, 20+ km away
+        ("N2", "Green Meadows", 12.7510, 80.1820, 40, "2022-01-01"),   # same name, right where the user pointed
+    ])
+    d = client.post("/api/analyses", json={
+        "name": "m", "subject_name": "Thayyur", "subject_lat": 12.75, "subject_lon": 80.18, "radius_km": 10,
+        "layouts": [{"project_name": "Green Meadows", "lat": 12.7511, "lon": 80.1821, "source": "manual"}]}).json()
+    client.put("/api/settings", json={"sources.gemini": False, "sources.web_search": False, "sources.tngis": False})
+    assert client.post(f"/api/analyses/{d['analysis']['id']}/prepare").status_code == 200
+    import time
+    for _ in range(60):
+        det = client.get(f"/api/analyses/{d['analysis']['id']}").json()
+        if det["analysis"]["status"] not in ("created", "preparing"):
+            break
+        time.sleep(0.5)
+    lay = det["layouts"][0]
+    assert lay["rera_no"] == "N2"
+    assert lay["distance_km"] is not None and lay["distance_km"] < 1
