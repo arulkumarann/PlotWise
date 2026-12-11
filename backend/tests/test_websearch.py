@@ -106,3 +106,13 @@ def test_results_are_cached():
     # transport-injected calls bypass the cache by design; the real path caches (checked via the cache dict)
     W._cache[("jina", "magizhchi nagar", "karanai", "chengalpattu", "", 4, 0)] = (time.time(), [W.Hit("c", "https://c.com", "cached")])
     assert W.research("Magizhchi Nagar", "Karanai", "Chengalpattu", "", **args)[0].snippet == "cached" and len(log) == n
+
+
+def test_jina_no_results_is_an_empty_list_not_an_error():
+    nothing = httpx.MockTransport(lambda r: httpx.Response(
+        422, json={"data": None, "code": 422, "name": "AssertionFailureError", "message": 'No search results available for query "Plot near X"'}))
+    assert W.search_jina('"Plot near X" plots', [], 5, nothing) == []
+    assert W.research("Plot near X", "", "", "", provider="jina", domains=[], n=4, read_pages=0, transport=nothing) == []  # no exception
+    broken = httpx.MockTransport(lambda r: httpx.Response(401, text="bad key"))
+    with pytest.raises(W.SearchError):  # a real failure (bad key) is still reported
+        W.search_jina("q", [], 5, broken)

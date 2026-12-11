@@ -84,6 +84,8 @@ def search_jina(query: str, domains: list[str], n: int, transport: httpx.BaseTra
         headers["X-Site"] = domains[0]
     with _client(transport) as c:
         r = c.get("https://s.jina.ai/", params={"q": query}, headers=headers)
+    if r.status_code == 422 and "No search results" in r.text:
+        return []  # Jina's way of saying "nothing found for this query": an empty result, not a failure
     _raise(r, "Jina search")
     return [Hit(x.get("title") or "", x.get("url") or "", (x.get("description") or x.get("content") or "")[:700], x.get("date") or "", "jina")
             for x in (r.json().get("data") or [])[:n] if x.get("url")]

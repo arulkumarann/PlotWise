@@ -385,9 +385,11 @@ def _stage_layouts(analysis_id: str, layout_ids: list[str], s: dict[str, Any], c
                     emit(analysis_id, "layouts", f"{name}: matched {matched}, filled {len(ch)} fields", level="ok")
                 else:
                     emit(analysis_id, "layouts", f"{name}: no confident TNRERA match", level="info")
-            web_research(analysis_id, lay, a.subject_name, s, announce_once)
+            is_subject = lay.role == "subject"  # your own land is not a marketed layout: nothing to look up on the web
+            if not is_subject:
+                web_research(analysis_id, lay, a.subject_name, s, announce_once)
             missing = [k for k in ("developer", "survey_numbers", "village", "launched_units", "launch_date", "city", "micro_market") if not getattr(lay, k)]
-            if use_gemini and missing:
+            if use_gemini and missing and not is_subject:
                 try:
                     hints = {"village": lay.village, "taluk": lay.taluk, "district": lay.district, "developer": lay.developer,
                              "rera_no": lay.rera_no, "near": a.subject_name}

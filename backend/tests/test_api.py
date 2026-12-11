@@ -293,3 +293,23 @@ def test_analyse_stage_logs_after_commit_instead_of_deadlocking_on_sqlite(client
     with session_scope() as db:
         msgs = [e.message for e in db.query(Event).filter_by(analysis_id=aid, stage="analyze").all()]
     assert len(msgs) == 3 and all("plots sold" in m for m in msgs)
+
+
+def test_subject_land_is_not_web_searched(client, monkeypatch):
+    from app.config import env
+    from app.services import websearch
+
+    seed_geo()  # otherwise the app would crawl the real portal for its village list
+    seen = []
+    monkeypatch.setattr(env(), "gemini_api_key", "x")
+    monkeypatch.setattr(websearch, "pick_provider", lambda pref="auto": "jina")
+    monkeypatch.setattr(websearch, "research", lambda name, *a, **k: seen.append(name) or [])
+    body = {"name": "subject check", "overrides": {"sources.rera": False, "sources.gemini": True, "sources.web_search": True, "sources.tngis": False},
+            "layouts": [{"project_name": "Real Layout"}, {"project_name": "Plot near Karanai, Thirumazhisai", "role": "subject"}]}
+    from app.services import gemini
+    monkeypatch.setattr(gemini, "lookup_layout", lambda name, *a, **k: seen.append(f"gemini:{name}") or {})
+    aid = client.post("/api/analyses", json=body).json()["analysis"]["id"]
+    client.post(f"/api/analyses/{aid}/prepare")
+    wait_for(lambda: status(client, aid) in ("plan_ready", "failed"))
+    assert "Real Layout" in seen and "gemini:Real Layout" in seen
+    assert not any("Plot near Karanai" in x for x in seen)  # neither the web search nor Gemini was asked about the subject land
