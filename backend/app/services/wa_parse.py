@@ -68,20 +68,70 @@ def _content(msg: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _save_message(db: Session, key: str, contact: str, direction: str, ts: datetime, source: str, msg: dict[str, Any], name: str = "") -> bool:
-    if not key or not contact or db.query(WaMessage.id).filter_by(key=key).first():
+def _fields(c: dict[str, Any], ts: datetime) -> dict[str, Any]:
+    status = c["media_status"]
+    if status == "pending" and ts < now() - timedelta(days=MEDIA_DAYS):
+        status = "expired"  # too old to fetch; do not even try
+    return {"type": c["type"], "text": c["text"], "media_id": c["media_id"], "media_mime": c["media_mime"], "media_status": status,
+            "lat": c["lat"], "lon": c["lon"],
+            "extract_status": "pending" if (c["text"] or c["lat"] is not None or status in ("pending", "ok")) else "skipped"}
+
+
+def _save_message(db: Session, key: str, contact: str, direction: str, ts: datetime, source: str, msg: dict[str, Any], name: str = "",
+                  repair: bool = False, stats: dict[str, int] | None = None) -> bool:
+    """Store one message. True only when a NEW row was added.
+
+    With repair=True (a replay after a parser fix) a row that already exists is corrected instead of skipped:
+    its sent/received direction, and an `edit` row that an older parser stored with no text.
+    """
+    if not key or not contact:
+        return False
+    old = db.query(WaMessage).filter_by(key=key).first()
+    if old is not None:
+        if repair:
+            fixed = False
+            if old.direction != direction:
+                old.direction, fixed = direction, True
+            if old.type == "edit":  # legacy: an edit that was stored empty
+                for k, v in _fields(_content(msg), ts).items():
+                    setattr(old, k, v)
+                fixed = True
+            if fixed and stats is not None:
+                stats["repaired"] = stats.get("repaired", 0) + 1
         return False
     c = _content(msg)
     if c["type"] == "reaction":
         return False
-    status = c["media_status"]
-    if status == "pending" and ts < now() - timedelta(days=MEDIA_DAYS):
-        status = "expired"  # too old to fetch; do not even try
-    db.add(WaMessage(key=key, contact=contact, contact_name=name, direction=direction, ts=ts, source=source, type=c["type"],
-                     text=c["text"], media_id=c["media_id"], media_mime=c["media_mime"], media_status=status, lat=c["lat"], lon=c["lon"],
-                     extract_status="pending" if (c["text"] or c["lat"] is not None or status in ("pending", "ok")) else "skipped"))
+    db.add(WaMessage(key=key, contact=contact, contact_name=name, direction=direction, ts=ts, source=source, **_fields(c, ts)))
     db.flush()  # autoflush is off: make the key visible so a duplicate inside the same body is caught
     return True
+
+
+def _edit(db: Session, m: dict[str, Any], contact: str, direction: str, source: str, repair: bool, stats: dict[str, int] | None) -> bool:
+    """A message that was edited on the phone. If we hold the original, it gets the new text.
+
+    If we do not (the history only carries the edit event), the edit itself is kept as the message:
+    its text is the latest version, which is what a lead needs.
+    """
+    e = m.get("edit") or {}
+    nested = e.get("message") or {}
+    orig = db.query(WaMessage).filter_by(key=str(e.get("original_message_id") or "")).first()
+    new = _content(nested)
+    if orig is not None:
+        if new["text"] and orig.text != new["text"]:
+            orig.text, orig.extract_status = new["text"], "pending"
+        return False
+    flat = dict(nested)
+    flat["id"], flat["timestamp"] = m.get("id"), m.get("timestamp")
+    return _save_message(db, str(m.get("id") or ""), contact, direction, to_dt(m.get("timestamp")), source, flat, repair=repair, stats=stats)
+
+
+def _history_direction(m: dict[str, Any], frm: str, contact: str) -> str:
+    """WhatsApp marks who sent a history message (history_context.from_me); fall back to comparing numbers."""
+    fm = (m.get("history_context") or {}).get("from_me")
+    if isinstance(fm, bool):
+        return "out" if fm else "in"
+    return "in" if frm == contact else "out"
 
 
 def _upsert_contact(db: Session, wa_id: str, profile: str = "", book: str | None = None) -> None:
@@ -105,10 +155,13 @@ def _is_mine(number: Any) -> bool:
     return bool(mine) and digits(number) == mine
 
 
-def parse_event(db: Session, ev: WebhookEvent) -> dict[str, int]:
-    """Parse one stored body. Returns counts; raises on a body that is not JSON (the caller records the error)."""
+def parse_event(db: Session, ev: WebhookEvent, repair: bool = False) -> dict[str, int]:
+    """Parse one stored body. Returns counts; raises on a body that is not JSON (the caller records the error).
+
+    repair=True is for a replay: rows already stored are corrected (see _save_message) instead of skipped.
+    """
     body = json.loads(ev.raw)
-    counts = {"messages": 0, "contacts": 0, "history": 0, "echoes": 0, "other": 0}
+    counts = {"messages": 0, "contacts": 0, "history": 0, "echoes": 0, "other": 0, "repaired": 0}
     notes: list[str] = []
     for entry in body.get("entry") or []:
         for ch in entry.get("changes") or []:
@@ -121,7 +174,8 @@ def parse_event(db: Session, ev: WebhookEvent) -> dict[str, int]:
                     sender = digits(m.get("from"))
                     direction = "out" if _is_mine(sender) else "in"
                     contact = digits(m.get("to")) if direction == "out" else sender
-                    if _save_message(db, m.get("id", ""), contact, direction, to_dt(m.get("timestamp")), "webhook", m, names.get(contact, "")):
+                    if _save_message(db, m.get("id", ""), contact, direction, to_dt(m.get("timestamp")), "webhook", m, names.get(contact, ""),
+                                     repair=repair, stats=counts):
                         counts["messages"] += 1
             elif field == "history":
                 for h in val.get("history") or []:
@@ -135,8 +189,13 @@ def parse_event(db: Session, ev: WebhookEvent) -> dict[str, int]:
                         for m in th.get("messages") or []:
                             frm = digits(m.get("from"))
                             contact = tid or (digits(m.get("to")) if _is_mine(frm) else frm)
-                            direction = "in" if frm == contact else "out"
-                            if _save_message(db, m.get("id", ""), contact, direction, to_dt(m.get("timestamp")), "history", m):
+                            direction = _history_direction(m, frm, contact)
+                            if m.get("type") == "edit":
+                                added = _edit(db, m, contact, direction, "history", repair, counts)
+                            else:
+                                added = _save_message(db, m.get("id", ""), contact, direction, to_dt(m.get("timestamp")), "history", m,
+                                                      repair=repair, stats=counts)
+                            if added:
                                 counts["history"] += 1
             elif field == "smb_message_echoes":
                 for m in val.get("message_echoes") or []:
@@ -148,13 +207,10 @@ def parse_event(db: Session, ev: WebhookEvent) -> dict[str, int]:
                             orig.text, orig.type = "", "revoked"
                         continue
                     if t == "edit":
-                        e = m.get("edit") or {}
-                        orig = db.query(WaMessage).filter_by(key=e.get("original_message_id", "")).first()
-                        new = _content(e.get("message") or {})
-                        if orig:
-                            orig.text, orig.extract_status = new["text"], "pending"
+                        if _edit(db, m, contact, "out", "echo", repair, counts):
+                            counts["echoes"] += 1
                         continue
-                    if _save_message(db, m.get("id", ""), contact, "out", to_dt(m.get("timestamp")), "echo", m):
+                    if _save_message(db, m.get("id", ""), contact, "out", to_dt(m.get("timestamp")), "echo", m, repair=repair, stats=counts):
                         counts["echoes"] += 1
             elif field == "smb_app_state_sync":
                 for s in val.get("state_sync") or []:
@@ -197,13 +253,17 @@ def ingest(event_id: int) -> None:
 
 
 def reprocess_all(db: Session) -> dict[str, int]:
-    """Replay every stored body (after a parser fix). Messages already stored are skipped by their unique key."""
-    total = {"events": 0, "errors": 0}
+    """Replay every stored body (after a parser fix).
+
+    Messages are never duplicated (unique key). Rows an older parser stored wrongly are corrected: their sent/received
+    direction, and edits that were stored with no text. `repaired` says how many rows were changed.
+    """
+    total = {"events": 0, "errors": 0, "repaired": 0}
     for ev in db.query(WebhookEvent).order_by(WebhookEvent.id).all():
         total["events"] += 1
         try:
             with db.begin_nested():
-                parse_event(db, ev)
+                total["repaired"] += parse_event(db, ev, repair=True)["repaired"]
                 ev.parsed, ev.error = True, ""
         except Exception as e:  # noqa: BLE001
             ev.error = f"{type(e).__name__}: {e}"[:500]

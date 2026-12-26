@@ -150,6 +150,68 @@ def test_history_declined_is_noted_and_shown_in_status(wa, monkeypatch):
     assert h["declined"] is True and h["latest_progress"] is None
 
 
+def test_history_direction_follows_whatsapps_own_from_me_flag(wa):
+    ts = "1766000000"
+    post(wa, body("history", {"history": [{"metadata": {"phase": 0, "chunk_order": 1, "progress": 10}, "threads": [{"id": SELLER, "messages": [
+        # sender number equals the thread, but WhatsApp says it was sent from our phone: the flag wins
+        {"from": SELLER, "id": "d.1", "timestamp": ts, "type": "media_placeholder", "history_context": {"status": "sent", "from_me": True}},
+        # sender number is not the thread, but the flag says it was received
+        {"from": SHOP, "id": "d.2", "timestamp": ts, "type": "text", "text": {"body": "x"}, "history_context": {"status": "read", "from_me": False}},
+        # no flag: fall back to comparing numbers
+        {"from": SELLER, "id": "d.3", "timestamp": ts, "type": "text", "text": {"body": "y"}, "history_context": {"status": "read"}},
+        {"from": SHOP, "id": "d.4", "timestamp": ts, "type": "text", "text": {"body": "z"}, "history_context": {"status": "read"}},
+    ]}]}]}))
+    assert {m.key: m.direction for m in msgs()} == {"d.1": "out", "d.2": "in", "d.3": "in", "d.4": "out"}
+
+
+def history_edit(mid, orig, text, ts="1766000100"):
+    return {"from": SELLER, "id": mid, "timestamp": ts, "type": "edit", "history_context": {"status": "read"},
+            "edit": {"original_message_id": orig, "message": {"type": "text", "text": {"body": text}}}}
+
+
+def test_history_edit_without_its_original_is_kept_as_the_message(wa):
+    post(wa, body("history", {"history": [{"metadata": {"phase": 1, "chunk_order": 1, "progress": 50},
+                                           "threads": [{"id": SELLER, "messages": [history_edit("ed.1", "gone.1", "2 acres, 35 lakh per acre")]}]}]}))
+    (m,) = msgs()
+    assert (m.key, m.type, m.text, m.direction, m.source, m.extract_status) == ("ed.1", "text", "2 acres, 35 lakh per acre", "in", "history", "pending")
+
+
+def test_history_edit_with_its_original_updates_it_without_a_second_row(wa):
+    first = {"from": SELLER, "id": "o.1", "timestamp": "1766000000", "type": "text", "text": {"body": "land 30 lakh"}, "history_context": {"status": "read"}}
+    post(wa, body("history", {"history": [{"metadata": {"phase": 1, "chunk_order": 1, "progress": 50},
+                                           "threads": [{"id": SELLER, "messages": [first, history_edit("ed.2", "o.1", "land 35 lakh")]}]}]}))
+    assert [(m.key, m.text) for m in msgs()] == [("o.1", "land 35 lakh")]
+
+
+def test_echo_edit_without_its_original_is_kept_too(wa):
+    post(wa, body("smb_message_echoes", {"message_echoes": [{"from": SHOP, "to": SELLER, "id": "ee.1", "timestamp": "1766000200", "type": "edit",
+                                                            "edit": {"original_message_id": "unknown", "message": {"type": "text", "text": {"body": "call me"}}}}]}))
+    (m,) = msgs()
+    assert (m.key, m.text, m.direction, m.source) == ("ee.1", "call me", "out", "echo")
+
+
+def test_replay_repairs_rows_an_older_parser_stored_wrongly(wa, monkeypatch):
+    ts = "1766000000"
+    post(wa, body("history", {"history": [{"metadata": {"phase": 0, "chunk_order": 1, "progress": 10}, "threads": [{"id": SELLER, "messages": [
+        {"from": SELLER, "id": "r.1", "timestamp": ts, "type": "media_placeholder", "history_context": {"status": "sent", "from_me": True}},
+        history_edit("r.2", "gone", "plot 40 lakh"),
+        {"from": SELLER, "id": "r.3", "timestamp": ts, "type": "text", "text": {"body": "fine"}, "history_context": {"status": "read"}},
+    ]}]}]}))
+    with SessionLocal() as db:  # put the rows back the way the old parser stored them
+        db.query(WaMessage).filter_by(key="r.1").one().direction = "in"
+        old = db.query(WaMessage).filter_by(key="r.2").one()
+        old.type, old.text, old.extract_status = "edit", "", "skipped"
+        db.commit()
+    _login(wa, monkeypatch)
+    res = wa.post("/api/whatsapp/reprocess").json()
+    assert res == {"events": 1, "errors": 0, "repaired": 2}
+    by = {m.key: m for m in msgs()}
+    assert by["r.1"].direction == "out"
+    assert (by["r.2"].type, by["r.2"].text, by["r.2"].extract_status) == ("text", "plot 40 lakh", "pending")
+    assert by["r.3"].text == "fine" and len(by) == 3
+    assert wa.post("/api/whatsapp/reprocess").json()["repaired"] == 0  # nothing left to fix: idempotent
+
+
 def test_echoes_are_outgoing_and_revoke_and_edit_apply(wa):
     ts = "1766000000"
     post(wa, body("smb_message_echoes", {"message_echoes": [{"from": SHOP, "to": SELLER, "id": "e.1", "timestamp": ts, "type": "text", "text": {"body": "price?"}}]}))
@@ -204,7 +266,7 @@ def test_replay_rebuilds_messages_from_stored_bodies(wa, monkeypatch):
     assert not msgs()
     _login(wa, monkeypatch)
     res = wa.post("/api/whatsapp/reprocess").json()
-    assert res == {"events": 1, "errors": 0} and [m.key for m in msgs()] == ["rp.1"]
+    assert res == {"events": 1, "errors": 0, "repaired": 0} and [m.key for m in msgs()] == ["rp.1"]
     assert wa.post("/api/whatsapp/reprocess").json()["errors"] == 0 and len(msgs()) == 1  # idempotent
 
 

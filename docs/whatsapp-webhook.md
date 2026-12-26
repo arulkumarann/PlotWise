@@ -16,7 +16,7 @@ Fields handled: `messages`, `history`, `smb_message_echoes`, `smb_app_state_sync
 | `GET  /api/whatsapp/webhook/<key>` | no | Meta's check: answers the `hub.challenge` number as plain text if `hub.verify_token` is right, else 403 |
 | `POST /api/whatsapp/webhook/<key>` | no | stores the raw body, answers 200 immediately, parses afterwards |
 | `GET  /api/whatsapp/status` | yes | counts, history progress, last account event, which settings exist (never their values) |
-| `POST /api/whatsapp/reprocess` | yes | replays every stored body through the parser (after a parser fix; duplicates are skipped) |
+| `POST /api/whatsapp/reprocess` | yes | replays every stored body through the parser after a parser fix. Nothing is duplicated; rows an older parser stored wrongly (sent/received direction, edits with no text) are corrected, and `repaired` says how many |
 
 The webhook is outside the shared login because Meta cannot sign in. It is protected by the secret `<key>` in the URL (wrong key = 404)
 and by the verify token. If `WA_APP_SECRET` is set, the `X-Hub-Signature-256` signature is also required. If `WA_WEBHOOK_KEY` is
