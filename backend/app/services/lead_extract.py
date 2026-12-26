@@ -26,7 +26,8 @@ _FAIL: dict[str, float] = {}  # sender -> when the last attempt failed
 RETRY_AFTER_S = 15 * 60
 LAST: dict[str, Any] = {"running": False, "at": None, "error": "", "stats": {}, "total": 0, "done": 0, "current": "", "started_at": None}
 _prog = threading.Lock()
-WORKERS = 3  # senders read at the same time (Gemini calls dominate; the database is only touched in short bursts)
+_PAUSE_UNTIL = 0.0  # set when Gemini answers 'slow down' (429): every reader waits, instead of burning its retries
+RATE_PAUSE_S = 65
 
 # fields the extractor fills; anything in lead.edited is left alone
 AUTO_FIELDS = ("mediator_name", "party_type", "deal_type", "land_extent", "land_details", "road_width", "frontage",
@@ -219,6 +220,10 @@ def _apply(L: Lead, n: dict[str, Any]) -> None:
         setattr(L, k, v)
 
 
+def _class_inputs(L: Lead) -> tuple:
+    return (L.deal_type, L.ask_per_sqft, L.landowner_share_pct, L.road_width)
+
+
 def upsert(db: Session, contact: str, n: dict[str, Any], settings: dict[str, Any], contact_row: WaContact | None,
            first_dir: str, total_msgs: int) -> tuple[Lead, bool]:
     """Store one offer. Returns (lead, created)."""
@@ -229,6 +234,7 @@ def upsert(db: Session, contact: str, n: dict[str, Any], settings: dict[str, Any
     created = L is None
     first = min((m.ts for m in ev), default=None)
     last = max((m.ts for m in ev), default=None)
+    inputs0 = None if created else _class_inputs(L)
     if created:
         L = Lead(contact=contact, mobile=F.mobile_of(contact), mode="Outbound" if first_dir == "out" else "Inbound",
                  first_msg_at=first, last_msg_at=last)
@@ -250,6 +256,8 @@ def upsert(db: Session, contact: str, n: dict[str, Any], settings: dict[str, Any
         L.mediator_name = names or n.get("mediator_name", "")
     n.pop("mediator_name", None)
     _apply(L, n)
+    if inputs0 is not None and _class_inputs(L) != inputs0 and L.class_by != "manual":
+        L.classified_at = None  # what the class is based on changed (say a new price): the next pass works the class out again
     L.evidence = sorted(set((L.evidence or []) + ev_ids))
     L.msg_count = total_msgs
     if n.get("confidence") is not None:
@@ -291,6 +299,8 @@ def _read_one(contact: str, resolver, ask) -> dict[str, Any]:
     offers: list[dict[str, Any]] = []
     sender: dict[str, Any] = {}
     if has_text:
+        while time.time() < _PAUSE_UNTIL:
+            time.sleep(1.0)
         data = ask(PROMPT + text, str(s["gemini.model"]))
         offers = [o for o in (data.get("offers") if isinstance(data, dict) else []) or [] if isinstance(o, dict)]
         sender = (data.get("sender") or {}) if isinstance(data, dict) and isinstance(data.get("sender"), dict) else {}
@@ -330,8 +340,10 @@ def run(limit_contacts: int | None = None, resolver: Callable[[str], tuple[Any, 
             return {**stats, "error": LAST["error"]}
         with session_scope() as db:
             todo = pending_contacts(db)
+            s_ = effective(db)
         if limit_contacts:
             todo = todo[:limit_contacts]
+        parallel = max(1, int(s_["leads.read_parallel"]))
         waiting = [c for c in todo if time.time() - _FAIL.get(c, 0) < RETRY_AFTER_S]  # failed a moment ago: try again later, not on every pass
         todo = [c for c in todo if c not in waiting]
         if not todo:
@@ -339,14 +351,21 @@ def run(limit_contacts: int | None = None, resolver: Callable[[str], tuple[Any, 
                 lead_log.log("read", f"{len(waiting)} sender(s) are waiting to be retried after an error", "warn")
             return stats
         LAST.update(total=len(todo))
-        lead_log.log("read", f"Reading {len(todo)} sender(s) with new messages" + (f" ({len(waiting)} more wait to be retried)" if waiting else ""))
+        lead_log.log("read", f"Reading {len(todo)} sender(s) with new messages, {parallel} at a time" + (f" ({len(waiting)} more wait to be retried)" if waiting else ""))
 
         def work(contact: str) -> None:
             try:
                 r = _read_one(contact, resolver, ask)
             except Exception as e:  # noqa: BLE001 - one sender failing must not stop the others
+                global _PAUSE_UNTIL
                 _FAIL[contact] = time.time()
                 msg = lead_log.safe(e)
+                if "429" in msg or "RESOURCE_EXHAUSTED" in msg:
+                    with _prog:
+                        fresh = time.time() >= _PAUSE_UNTIL
+                        _PAUSE_UNTIL = time.time() + RATE_PAUSE_S
+                    if fresh:
+                        lead_log.log("read", f"Gemini says it is being asked too fast: pausing all reading for {RATE_PAUSE_S} seconds", "warn")
                 with _prog:
                     stats["errors"] += 1
                     LAST["error"] = msg
@@ -367,7 +386,7 @@ def run(limit_contacts: int | None = None, resolver: Callable[[str], tuple[Any, 
             else:
                 lead_log.log("read", f"{r['label']}: {r['msgs']} messages -> no land offer", "info")
 
-        with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        with ThreadPoolExecutor(max_workers=parallel) as pool:
             for f in as_completed([pool.submit(work, c) for c in todo]):
                 f.result()
         level = "warn" if stats["errors"] else "ok"

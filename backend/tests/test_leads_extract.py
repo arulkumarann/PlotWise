@@ -17,6 +17,7 @@ T0 = datetime(2026, 12, 1, 10, 0)
 @pytest.fixture()
 def db(client):
     X._FAIL.clear()
+    X._PAUSE_UNTIL = 0.0
     with SessionLocal() as s:
         yield s
 

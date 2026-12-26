@@ -85,6 +85,8 @@ SCHEMA: list[dict[str, Any]] = [
      "help": "In auto mode: more leads wait in line, so you are not flooded with CAPTCHAs."},
     {"key": "leads.context_messages", "group": "Leads", "label": "Messages read per sender", "type": "number", "default": 80, "min": 10, "max": 300,
      "help": "The latest this many messages of a conversation are sent to Gemini to find land offers."},
+    {"key": "leads.read_parallel", "group": "Leads", "label": "Senders read at the same time", "type": "number", "default": 2, "min": 1, "max": 6,
+     "help": "Gemini's free plan allows only a few requests a minute. If the Activity log keeps showing 'asked too fast', lower this to 1."},
     {"key": "leads.repeat_min", "group": "Leads", "label": "Flag as repeat offer from this many times", "type": "number", "default": 2, "min": 2, "max": 20,
      "help": "The same land offered again by the same sender counts as one more time."},
     {"key": "leads.repeat_gap_hours", "group": "Leads", "label": "Same land sent again counts after (hours)", "type": "number", "default": 24, "min": 1, "max": 720,
