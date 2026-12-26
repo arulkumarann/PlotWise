@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from . import auth
 from .config import ROOT, env
 from .db import init_db
-from .routers import analyses, captchas, meta
+from .routers import analyses, captchas, meta, whatsapp
 from .services import pipeline
 
 
@@ -43,6 +43,9 @@ def health():
 
 _guard = [Depends(auth.require_auth)]
 app.include_router(auth.router)
+# The provider/Meta webhook cannot sign in: it is public by design, protected by its secret URL segment + verify token.
+app.include_router(whatsapp.public)
+app.include_router(whatsapp.private, dependencies=_guard)
 app.include_router(meta.router, dependencies=_guard)
 app.include_router(analyses.router, dependencies=_guard)
 app.include_router(captchas.router, dependencies=_guard)

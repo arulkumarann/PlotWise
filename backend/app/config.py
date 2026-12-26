@@ -36,6 +36,12 @@ class Env(BaseSettings):
     cors_origin_regex: str = ""  # e.g. https://.*\\.vercel\\.app$ : every Vercel address, so a new deployment URL needs no change here
     headless: bool = True
 
+    # WhatsApp receiver (Phase 1). Read-only: nothing in this app ever sends a message from the number.
+    wa_verify_token: str = ""  # typed into the provider when subscribing; Meta's GET check must carry exactly this
+    wa_webhook_key: str = ""  # secret path segment: the webhook URL is /api/whatsapp/webhook/<this>
+    wa_app_secret: str = ""  # OPTIONAL: only if the provider signs bodies (X-Hub-Signature-256) with an app secret we hold
+    wa_business_number: str = ""  # OPTIONAL: Subham's number (digits), to tell his own messages from the sender's
+
     # Sign-in for a hosted copy: one shared username/password. Leave empty locally and the app stays open.
     auth_user: str = Field(default="", validation_alias="PLOTWISE_USER")
     auth_password: str = Field(default="", validation_alias="PLOTWISE_PASSWORD")

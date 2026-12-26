@@ -230,3 +230,49 @@ class ReraProject(Base):
     status: Mapped[str] = mapped_column(String(60), default="")
     completion_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     description: Mapped[str] = mapped_column(Text, default="")
+
+
+# ---------------------------------------------------------------- WhatsApp receiver (Phase 1)
+class WebhookEvent(Base):
+    """Every webhook body exactly as received (raw text), before any parsing, so a parser fix can replay it."""
+
+    __tablename__ = "wa_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    received_at: Mapped[datetime] = mapped_column(DateTime, default=now, index=True)
+    fields: Mapped[str] = mapped_column(String(200), default="")  # comma list of change fields in the body
+    note: Mapped[str] = mapped_column(Text, default="")  # e.g. history progress, account_update event name
+    raw: Mapped[str] = mapped_column(Text, default="")
+    parsed: Mapped[bool] = mapped_column(Boolean, default=False)
+    error: Mapped[str] = mapped_column(Text, default="")
+
+
+class WaContact(Base):
+    __tablename__ = "wa_contacts"
+
+    wa_id: Mapped[str] = mapped_column(String(40), primary_key=True)  # digits with country code
+    profile_name: Mapped[str] = mapped_column(String(200), default="")  # the name they set on WhatsApp
+    book_name: Mapped[str] = mapped_column(String(200), default="")  # the name in the phone's address book
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
+
+
+class WaMessage(Base):
+    __tablename__ = "wa_messages"
+    __table_args__ = (Index("ix_wa_msg_contact", "contact", "ts"),)
+
+    id: Mapped[str] = mapped_column(String(16), primary_key=True, default=uid)
+    key: Mapped[str] = mapped_column(String(160), unique=True)  # wamid; makes a re-delivery or replay harmless
+    contact: Mapped[str] = mapped_column(String(80), index=True)  # the other party: digits with country code
+    contact_name: Mapped[str] = mapped_column(String(200), default="")
+    direction: Mapped[str] = mapped_column(String(3), default="in")  # in = from the sender, out = typed on Subham's phone
+    ts: Mapped[datetime] = mapped_column(DateTime, default=now)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    source: Mapped[str] = mapped_column(String(10), default="webhook")  # webhook | history | echo
+    type: Mapped[str] = mapped_column(String(20), default="text")
+    text: Mapped[str] = mapped_column(Text, default="")
+    media_id: Mapped[str] = mapped_column(String(200), default="")
+    media_mime: Mapped[str] = mapped_column(String(80), default="")
+    media_status: Mapped[str] = mapped_column(String(10), default="none")  # none | pending | expired | placeholder
+    lat: Mapped[float | None] = mapped_column(Float, nullable=True)
+    lon: Mapped[float | None] = mapped_column(Float, nullable=True)
+    extract_status: Mapped[str] = mapped_column(String(8), default="pending")  # for the lead extractor (next step)
