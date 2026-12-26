@@ -13,9 +13,9 @@ from sqlalchemy.orm import Session
 
 from ..config import env
 from ..db import get_db
-from ..models import Analysis, Layout, Lead, ReraProject, WaContact, WaMessage, now
+from ..models import Analysis, Layout, Lead, LeadLog, ReraProject, WaContact, WaMessage, now
 from ..serialize import row, rows
-from ..services import lead_class, lead_ec, lead_extract, lead_fields as F, leads_excel, maplink, pipeline, wa_media
+from ..services import lead_class, lead_ec, lead_extract, lead_fields as F, lead_worker, leads_excel, maplink, pipeline, wa_media
 from ..settings_schema import effective
 
 router = APIRouter(prefix="/api/leads", tags=["leads"])
@@ -125,6 +125,7 @@ def summary(db: Session = Depends(get_db)):
         "rera_layouts": db.query(func.count(ReraProject.reg_no)).scalar() or 0,
         "messages": db.query(func.count(WaMessage.id)).scalar() or 0,
         "media": wa_media.counts(),
+        "worker": {"alive": lead_worker.alive(), "enabled": env().lead_worker, **{k: lead_worker.STATE[k] for k in ("started_at", "last_pass_at", "passes", "last_error")}},
     }
 
 
@@ -133,9 +134,26 @@ def extract_now(db: Session = Depends(get_db)):
     """Read the senders who have new messages. Runs in the background; poll /summary for 'extract'."""
     if not env().has_gemini:
         raise HTTPException(400, "GEMINI_API_KEY is not set on the server")
+    if lead_extract.LAST["running"]:
+        raise HTTPException(409, "Already reading messages: the progress bar shows how far it is")
+    pending = lead_extract.pending_contacts(db)
+    if not pending:
+        return {"ok": True, "pending": 0}
     if not pipeline.jobs.start("leads:extract", lambda _ev: lead_extract.run()):
-        raise HTTPException(409, "Already reading messages")
-    return {"ok": True}
+        raise HTTPException(409, "Already reading messages: the progress bar shows how far it is")
+    return {"ok": True, "pending": len(pending)}
+
+
+@router.get("/log")
+def activity(kind: str | None = None, level: str | None = None, limit: int = 200, since: int = 0, db: Session = Depends(get_db)):
+    """The Activity log, newest first: what reading, media, pin and EC steps have done (and why they failed)."""
+    q = db.query(LeadLog).filter(LeadLog.id > since)
+    if kind:
+        q = q.filter(LeadLog.kind == kind)
+    if level:
+        q = q.filter(LeadLog.level == level)
+    return [{"id": r.id, "ts": r.ts.isoformat(), "kind": r.kind, "level": r.level, "message": r.message, "ref": r.ref}
+            for r in q.order_by(LeadLog.id.desc()).limit(max(1, min(limit, 1000))).all()]
 
 
 @router.get("/preview")

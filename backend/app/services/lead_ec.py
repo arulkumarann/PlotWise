@@ -15,7 +15,7 @@ from ..progress import emit
 from ..settings_schema import effective
 import time
 
-from . import lead_class, maplink, pipeline, tnrera
+from . import lead_class, lead_log, maplink, pipeline, tnrera
 
 # ec_status values: none (no pin yet) is shown as no_pin
 ACTIVE = ("preparing", "running")
@@ -46,8 +46,21 @@ def _prepare_then_run(aid: str, cancel) -> None:
         pipeline.run_analysis(aid, cancel)
 
 
+_QUIET = ("Lead not found", "An analysis is already running for this lead", "This analysis is already running")
+
+
 def start_ec(lead_id: str, start_job: Callable[[str, Callable], bool] | None = None) -> tuple[bool, str]:
-    """Create the analysis for a lead and start it. Returns (started, message)."""
+    """Create the analysis for a lead and start it. Returns (started, message). A refusal is written to the Activity log."""
+    ok, msg = _start_ec(lead_id, start_job)
+    if not ok and msg not in _QUIET:
+        with session_scope() as db:
+            L = db.get(Lead, lead_id)
+            who = _who(L) if L else "lead"
+        lead_log.log("ec", f"{who}: EC analysis not started: {msg}", "warn", lead_id)
+    return ok, msg
+
+
+def _start_ec(lead_id: str, start_job: Callable[[str, Callable], bool] | None = None) -> tuple[bool, str]:
     start_job = start_job or (lambda aid, fn: pipeline.jobs.start(aid, fn))
     with session_scope() as db:
         L = db.get(Lead, lead_id)
@@ -71,12 +84,13 @@ def start_ec(lead_id: str, start_job: Callable[[str, Callable], bool] | None = N
             if L.class_by != "manual":
                 L.lead_class, L.class_reason, L.class_metrics = "", "", {}
             aid, n = old.id, db.query(Layout).filter_by(analysis_id=old.id, enabled=True).count()
-            again = True
+            again, again_who = True, _who(L)
         else:
-            again = False
+            again, again_who = False, ""
     if again:
         if not start_job(aid, lambda ev: _prepare_then_run(aid, ev)):
             return False, "This analysis is already running"
+        lead_log.log("ec", f"{again_who}: EC analysis started again with {n} layouts (finished searches are reused)", "ok", lead_id)
         return True, f"Started again: {n} layouts"
     with session_scope() as db:
         L = db.get(Lead, lead_id)
@@ -113,11 +127,28 @@ def start_ec(lead_id: str, start_job: Callable[[str, Callable], bool] | None = N
     emit(aid, "", f"Analysis created from a WhatsApp lead with {n} nearby layouts")
     if not start_job(aid, lambda ev: _prepare_then_run(aid, ev)):
         return False, "This analysis is already running"
+    lead_log.log("ec", f"{who}: EC analysis started with {n} nearby layouts. Open the lead to type its CAPTCHAs", "ok", lead_id)
     return True, f"Started: {n} nearby layouts"
 
 
-def sync_lead(db, L: Lead, explain=None) -> bool:
-    """Bring a lead's EC state in line with its analysis, and classify it when the analysis is finished. True if anything changed."""
+def _who(L: Lead) -> str:
+    return (L.mediator_name or "").strip() or f"…{(L.mobile or '')[-4:]}"
+
+
+def sync_lead(db, L: Lead, explain=None, notes: list | None = None) -> bool:
+    """Bring a lead's EC state in line with its analysis, and classify it when the analysis is finished. True if anything changed.
+    Lines for the Activity log are added to `notes` (the caller writes them after its transaction ends)."""
+    status0 = L.ec_status
+    changed = _sync(db, L, explain)
+    if notes is not None and L.ec_status != status0:
+        if L.ec_status == "review":
+            notes.append(("ec", f"{_who(L)}: EC analysis finished, class {lead_class.LABEL.get(L.lead_class, '')}" + (f" ({L.class_reason[:120]})" if L.class_reason else ""), "ok", L.id))
+        elif L.ec_status == "failed":
+            notes.append(("ec", f"{_who(L)}: EC analysis needs attention: {(L.ec_note or '')[:160]}", "warn", L.id))
+    return changed
+
+
+def _sync(db, L: Lead, explain=None) -> bool:
     before = (L.ec_status, L.ec_note, L.lead_class, L.class_reason)
     if not L.analysis_id:
         pinned = L.lat is not None and L.lon is not None
@@ -153,31 +184,40 @@ def resolve_pins(resolver=maplink.pin_for, now_s=None) -> int:
     at most once every 20 minutes per lead. Returns how many got a pin."""
     now_s = time.time() if now_s is None else now_s
     got = 0
+    notes: list = []
     with session_scope() as db:
         for L in db.query(Lead).filter(Lead.archived.is_(False), Lead.pin_url != "", Lead.lat.is_(None)).all():
             last = _PIN_TRY.get(L.id)
             if "lat" in (L.edited or []) or (last is not None and now_s - last < PIN_RETRY_S):
                 continue
             _PIN_TRY[L.id] = now_s
-            pin, _link, _why = resolver(L.pin_url)
+            pin, _link, why = resolver(L.pin_url)
             if pin is not None:
                 L.lat, L.lon, L.pin_source = pin.lat, pin.lon, "link"
                 got += 1
+                notes.append(("pin", f"{_who(L)}: map link opened, pin saved ({pin.lat:.4f}, {pin.lon:.4f})" + ("" if pin.in_tn else ", outside Tamil Nadu"), "ok" if pin.in_tn else "warn", L.id))
+            else:
+                notes.append(("pin", f"{_who(L)}: map link could not be read yet: {why or 'no coordinates'}. Will try again in {PIN_RETRY_S // 60} min", "warn", L.id))
+    for kind, msg, level, ref in notes:
+        lead_log.log(kind, msg, level, ref)
     return got
 
 
 def tick(explain=None, start_job=None) -> dict[str, int]:
     """One pass of the worker: sync every lead, and in 'auto' mode start queued leads up to the parallel limit."""
     changed = started = 0
+    notes: list = []
     with session_scope() as db:
         s = effective(db)
         leads = db.query(Lead).all()
         for L in leads:
-            changed += 1 if sync_lead(db, L, explain) else 0
+            changed += 1 if sync_lead(db, L, explain, notes) else 0
         active = sum(1 for L in leads if L.ec_status in ACTIVE)
         auto = s["leads.ec_mode"] == "auto"
         room = max(0, int(s["leads.max_parallel_ec"]) - active)
         queue = [L.id for L in sorted((x for x in leads if x.ec_status == "queued" and not x.analysis_id), key=lambda x: x.created_at)] if auto else []
+    for kind, msg, level, ref in notes:
+        lead_log.log(kind, msg, level, ref)
     for lid in queue[:room]:
         ok, _ = start_ec(lid, start_job)
         started += 1 if ok else 0

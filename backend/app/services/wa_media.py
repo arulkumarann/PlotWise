@@ -16,6 +16,7 @@ import httpx
 from ..config import env
 from ..db import session_scope
 from ..models import WaMessage, now
+from . import lead_log
 from .media_store import Store, get_store
 
 BASE = "https://api.dualhook.com/v25.0"
@@ -82,6 +83,7 @@ def download_pending(limit: int = 25, client: httpx.Client | None = None, store:
         return out
     own = client is None
     client = client or make_client()
+    auth_msg = ""
     try:
         with session_scope() as db:
             ids = [m.id for m in db.query(WaMessage).filter_by(media_status="pending").order_by(WaMessage.created_at).limit(limit).all()]
@@ -99,6 +101,7 @@ def download_pending(limit: int = 25, client: httpx.Client | None = None, store:
                 except AuthError as err:
                     m.media_error = str(err)[:300]
                     out["retry"] += 1
+                    auth_msg = str(err)
                     break
                 except LookupError as err:
                     m.media_status, m.media_error = "expired", str(err)[:300]
@@ -129,6 +132,11 @@ def download_pending(limit: int = 25, client: httpx.Client | None = None, store:
                 m.media_status, m.media_key, m.media_bytes, m.media_error = "ok", key, len(data), ""
                 m.media_sha256, m.media_mime = hashlib.sha256(data).hexdigest(), mime
                 out["ok"] += 1
+        if auth_msg:
+            lead_log.log("media", f"{auth_msg}. Check DUALHOOK_API_KEY in the server .env", "error")
+        if out["ok"] or out["failed"] or out["expired"]:
+            lead_log.log("media", f"Media: {out['ok']} saved to the bucket, {out['expired']} expired, {out['failed']} failed, {out['retry']} to retry",
+                         "ok" if out["ok"] and not out["failed"] else "warn")
         return out
     finally:
         if own:

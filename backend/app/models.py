@@ -345,3 +345,16 @@ class Lead(Base):
     edited: Mapped[list[str]] = mapped_column(JSON, default=list)  # fields changed by hand
     confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
     extract_model: Mapped[str] = mapped_column(String(60), default="")
+
+
+class LeadLog(Base):
+    """What the lead machinery is doing, in plain words, for the Activity log page (reading chats, saving media, pins, EC runs)."""
+
+    __tablename__ = "lead_log"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    ts: Mapped[datetime] = mapped_column(DateTime, default=now, index=True)
+    kind: Mapped[str] = mapped_column(String(10), default="system")  # read | media | pin | ec | system
+    level: Mapped[str] = mapped_column(String(8), default="info")  # info | ok | warn | error
+    message: Mapped[str] = mapped_column(Text, default="")
+    ref: Mapped[str] = mapped_column(String(16), default="")  # a lead id, so a line can link to its lead

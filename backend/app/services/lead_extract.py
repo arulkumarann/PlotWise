@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
 from difflib import SequenceMatcher
 from typing import Any, Callable
@@ -18,12 +19,14 @@ from ..config import env
 from ..db import session_scope
 from ..models import Lead, WaContact, WaMessage, now
 from ..settings_schema import effective
-from . import gemini, lead_fields as F, maplink
+from . import gemini, lead_fields as F, lead_log, maplink
 
 _lock = threading.Lock()
 _FAIL: dict[str, float] = {}  # sender -> when the last attempt failed
 RETRY_AFTER_S = 15 * 60
-LAST: dict[str, Any] = {"running": False, "at": None, "error": "", "stats": {}}
+LAST: dict[str, Any] = {"running": False, "at": None, "error": "", "stats": {}, "total": 0, "done": 0, "current": "", "started_at": None}
+_prog = threading.Lock()
+WORKERS = 3  # senders read at the same time (Gemini calls dominate; the database is only touched in short bursts)
 
 # fields the extractor fills; anything in lead.edited is left alone
 AUTO_FIELDS = ("mediator_name", "party_type", "deal_type", "land_extent", "land_details", "road_width", "frontage",
@@ -266,64 +269,111 @@ def pending_contacts(db: Session) -> list[str]:
     return [c for (c,) in rows]
 
 
+def _label(row: WaContact | None, contact: str) -> str:
+    """How a sender is named in the log: the saved name and the last 4 digits, never the whole number."""
+    name = ((row.book_name or row.profile_name) if row else "") or ""
+    return f"{name.strip()[:40]} (…{contact[-4:]})" if name.strip() else f"…{contact[-4:]}"
+
+
+def _read_one(contact: str, resolver, ask) -> dict[str, Any]:
+    """One sender, in three short steps so nothing is held open while Gemini or the network is slow:
+    1) read the chat  2) ask Gemini and read maps links (no database open)  3) save the leads and mark the messages read."""
+    with session_scope() as db:
+        s = effective(db)
+        text, by_no = transcript(db, contact, int(s["leads.context_messages"]))
+        row = db.get(WaContact, contact)
+        total = db.query(WaMessage).filter_by(contact=contact).count()
+        first = db.query(WaMessage).filter_by(contact=contact).order_by(WaMessage.ts).first()
+        pending_ids = [m.id for m in db.query(WaMessage).filter_by(contact=contact, extract_status="pending").all()]
+        first_dir = first.direction if first else "in"
+        has_text = any(m.type != "sticker" and (m.text or m.lat is not None) for m in by_no.values())
+    label = _label(row, contact)
+    offers: list[dict[str, Any]] = []
+    sender: dict[str, Any] = {}
+    if has_text:
+        data = ask(PROMPT + text, str(s["gemini.model"]))
+        offers = [o for o in (data.get("offers") if isinstance(data, dict) else []) or [] if isinstance(o, dict)]
+        sender = (data.get("sender") or {}) if isinstance(data, dict) and isinstance(data.get("sender"), dict) else {}
+    ready: list[dict[str, Any]] = []
+    for raw in offers:
+        n = normalize(raw, by_no, s, resolver)  # may open a Maps link: no database is held here
+        if not _meaningful(n):
+            continue
+        n["mediator_name"] = _clean(sender.get("name"))
+        if sender.get("is_owner") is True:
+            n["party_type"] = "Owner"
+        ready.append(n)
+    new = upd = 0
+    with session_scope() as db:
+        for n in ready:
+            _L, created = upsert(db, contact, n, s, row, first_dir, total)
+            db.flush()
+            new, upd = new + (1 if created else 0), upd + (0 if created else 1)
+        if pending_ids:
+            db.query(WaMessage).filter(WaMessage.id.in_(pending_ids)).update({"extract_status": "done"}, synchronize_session=False)
+    return {"label": label, "msgs": len(by_no), "new": new, "updated": upd, "pins": sum(1 for n in ready if n.get("lat") is not None),
+            "unpinned_links": sum(1 for n in ready if n.get("lat") is None and n.get("pin_url"))}
+
+
 def run(limit_contacts: int | None = None, resolver: Callable[[str], tuple[Any, str, str]] = maplink.pin_for,
         ask: Callable[[str, str], Any] | None = None) -> dict[str, Any]:
-    """Read every sender who has new messages. Safe to call from the worker and from a button; one run at a time."""
+    """Read every sender who has new messages (three at a time). Safe to call from the worker and from a button; one run at a time."""
     if not _lock.acquire(blocking=False):
         return {"busy": True}
     ask = ask or _ask
     stats = {"contacts": 0, "new": 0, "updated": 0, "empty": 0, "errors": 0}
-    LAST.update(running=True, error="")
+    LAST.update(running=True, error="", total=0, done=0, current="", started_at=now().isoformat())
     try:
         if ask is _ask and not env().has_gemini:
             LAST["error"] = "GEMINI_API_KEY is not set"
+            lead_log.log("read", "Cannot read messages: GEMINI_API_KEY is not set on the server", "error")
             return {**stats, "error": LAST["error"]}
         with session_scope() as db:
             todo = pending_contacts(db)
-            s = effective(db)
         if limit_contacts:
             todo = todo[:limit_contacts]
-        for contact in todo:
-            if time.time() - _FAIL.get(contact, 0) < RETRY_AFTER_S:
-                continue  # it failed a moment ago (e.g. Gemini was busy): try again later, not on every tick
+        waiting = [c for c in todo if time.time() - _FAIL.get(c, 0) < RETRY_AFTER_S]  # failed a moment ago: try again later, not on every pass
+        todo = [c for c in todo if c not in waiting]
+        if not todo:
+            if waiting:
+                lead_log.log("read", f"{len(waiting)} sender(s) are waiting to be retried after an error", "warn")
+            return stats
+        LAST.update(total=len(todo))
+        lead_log.log("read", f"Reading {len(todo)} sender(s) with new messages" + (f" ({len(waiting)} more wait to be retried)" if waiting else ""))
+
+        def work(contact: str) -> None:
             try:
-                with session_scope() as db:
-                    s = effective(db)
-                    text, by_no = transcript(db, contact, int(s["leads.context_messages"]))
-                    row = db.get(WaContact, contact)
-                    total = db.query(WaMessage).filter_by(contact=contact).count()
-                    first = db.query(WaMessage).filter_by(contact=contact).order_by(WaMessage.ts).first()
-                    pending = db.query(WaMessage).filter_by(contact=contact, extract_status="pending").all()
-                    has_text = any(m.type != "sticker" and (m.text or m.lat is not None) for m in by_no.values())
-                    offers: list[dict[str, Any]] = []
-                    if has_text:
-                        data = ask(PROMPT + text, str(s["gemini.model"]))
-                        offers = [o for o in (data.get("offers") if isinstance(data, dict) else []) or [] if isinstance(o, dict)]
-                        sender = (data.get("sender") or {}) if isinstance(data, dict) else {}
-                    else:
-                        sender = {}
-                    made = 0
-                    for raw in offers:
-                        n = normalize(raw, by_no, s, resolver)
-                        if not _meaningful(n):
-                            continue
-                        n["mediator_name"] = _clean(sender.get("name"))
-                        if sender.get("is_owner") is True:
-                            n["party_type"] = "Owner"
-                        L, created = upsert(db, contact, n, s, row, first.direction if first else "in", total)
-                        db.flush()
-                        stats["new" if created else "updated"] += 1
-                        made += 1
-                    if not made:
-                        stats["empty"] += 1
-                    for m in pending:
-                        m.extract_status = "done"
-                    stats["contacts"] += 1
+                r = _read_one(contact, resolver, ask)
             except Exception as e:  # noqa: BLE001 - one sender failing must not stop the others
-                stats["errors"] += 1
-                LAST["error"] = str(e)[:200]
                 _FAIL[contact] = time.time()
+                msg = lead_log.safe(e)
+                with _prog:
+                    stats["errors"] += 1
+                    LAST["error"] = msg
+                    LAST["done"] += 1
+                lead_log.log("read", f"…{contact[-4:]}: could not be read: {msg}. Will retry in {RETRY_AFTER_S // 60} min", "error")
+                return
+            with _prog:
+                stats["contacts"] += 1
+                stats["new"] += r["new"]
+                stats["updated"] += r["updated"]
+                stats["empty"] += 0 if (r["new"] or r["updated"]) else 1
+                LAST["done"] += 1
+                LAST["current"] = r["label"]
+            if r["new"] or r["updated"]:
+                bits = [f"{r['new']} new lead(s)" if r["new"] else "", f"{r['updated']} updated" if r["updated"] else ""]
+                pin = f", {r['pins']} with a pin" if r["pins"] else (f", map link could not be opened yet (will retry)" if r["unpinned_links"] else "")
+                lead_log.log("read", f"{r['label']}: {r['msgs']} messages -> " + ", ".join(b for b in bits if b) + pin, "ok")
+            else:
+                lead_log.log("read", f"{r['label']}: {r['msgs']} messages -> no land offer", "info")
+
+        with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+            for f in as_completed([pool.submit(work, c) for c in todo]):
+                f.result()
+        level = "warn" if stats["errors"] else "ok"
+        lead_log.log("read", f"Finished: {stats['contacts']} read, {stats['new']} new and {stats['updated']} updated lead(s), "
+                             f"{stats['empty']} without a land offer, {stats['errors']} error(s)", level)
         return stats
     finally:
-        LAST.update(running=False, at=now().isoformat(), stats=stats)
+        LAST.update(running=False, at=now().isoformat(), stats=stats, current="")
         _lock.release()
