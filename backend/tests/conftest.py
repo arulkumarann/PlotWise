@@ -9,6 +9,7 @@ os.environ["PLOTWISE_ENV_FILE"] = str(_tmp / "no.env")  # never read the real .e
 os.environ["DATABASE_URL"] = f"sqlite:///{(_tmp / 'test.db').as_posix()}"
 os.environ["DATA_DIR"] = str(_tmp)
 os.environ["GEMINI_API_KEY"] = ""
+os.environ["LEAD_WORKER"] = "0"  # no background loop in tests: they call the steps directly
 os.environ["TNGIS_USER"] = ""
 os.environ["TNGIS_PASSWORD"] = ""
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))

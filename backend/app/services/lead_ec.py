@@ -1,0 +1,152 @@
+"""A lead with a pin -> an EC analysis around it -> a class.
+
+The analysis is the same one you can start by hand: nearby TNRERA layouts picked by the rules in Settings, then the usual
+prepare -> run pipeline. Run from a lead, both steps happen in one go (you still type every CAPTCHA). Nothing here sends a message.
+"""
+from __future__ import annotations
+
+from typing import Any, Callable
+
+from sqlalchemy import func
+
+from ..db import session_scope
+from ..models import Analysis, Layout, Lead, ReraProject
+from ..progress import emit
+from ..settings_schema import effective
+from . import lead_class, pipeline, tnrera
+
+# ec_status values: none (no pin yet) is shown as no_pin
+ACTIVE = ("preparing", "running")
+START_FROM = ("none", "no_pin", "queued", "failed", "review")  # statuses a (re)start is allowed from
+
+
+def _place(L: Lead) -> str:
+    t = (L.land_details or "").strip()
+    return (t[:60] + "…") if len(t) > 60 else t
+
+
+def _prepare_then_run(aid: str, cancel) -> None:
+    pipeline.prepare(aid, cancel)
+    if cancel.is_set():
+        return
+    with session_scope() as db:
+        a = db.get(Analysis, aid)
+        ready = a is not None and a.status == "plan_ready"
+    if ready:
+        pipeline.run_analysis(aid, cancel)
+
+
+def start_ec(lead_id: str, start_job: Callable[[str, Callable], bool] | None = None) -> tuple[bool, str]:
+    """Create the analysis for a lead and start it. Returns (started, message)."""
+    start_job = start_job or (lambda aid, fn: pipeline.jobs.start(aid, fn))
+    with session_scope() as db:
+        L = db.get(Lead, lead_id)
+        if L is None:
+            return False, "Lead not found"
+        if L.ec_status in ACTIVE:
+            return False, "An analysis is already running for this lead"
+        if L.lat is None or L.lon is None:
+            L.ec_status, L.ec_note = "no_pin", "Add the pin location first"
+            return False, L.ec_note
+        old = db.get(Analysis, L.analysis_id) if L.analysis_id else None
+        if old is not None and old.subject_lat is not None and old.subject_lon is not None \
+                and tnrera.haversine_km(old.subject_lat, old.subject_lon, L.lat, L.lon) > 0.15:
+            old = None  # the pin moved: the nearby layouts are different, so this needs a new analysis (the old one stays as a record)
+        if old is not None:  # run the same analysis again: finished EC searches are reused, nothing is created twice
+            old.status, old.error = "preparing", ""
+            L.ec_status, L.ec_note, L.classified_at = "preparing", "", None
+            if L.class_by != "manual":
+                L.lead_class, L.class_reason, L.class_metrics = "", "", {}
+            aid, n = old.id, db.query(Layout).filter_by(analysis_id=old.id, enabled=True).count()
+            again = True
+        else:
+            again = False
+    if again:
+        if not start_job(aid, lambda ev: _prepare_then_run(aid, ev)):
+            return False, "This analysis is already running"
+        return True, f"Started again: {n} layouts"
+    with session_scope() as db:
+        L = db.get(Lead, lead_id)
+        s = effective(db)
+        if not db.query(func.count(ReraProject.reg_no)).scalar():
+            L.ec_status, L.ec_note = "failed", "The TNRERA list is not downloaded yet: open the Data page and sync it"
+            return False, L.ec_note
+        radius = float(s["layouts.default_radius_km"])
+        rows = tnrera.nearby(db, L.lat, L.lon, radius)
+        picks = tnrera.suggest(rows, min_age_months=int(s["nearby.min_age_months"]), min_plots=int(s["nearby.min_plots"]),
+                               max_layouts=int(s["nearby.max_layouts"]), one_per_location=bool(s["nearby.one_per_location"]))
+        chosen = [(d, p) for d, p in rows if p.reg_no in picks]
+        if not chosen:
+            L.ec_status = "failed"
+            L.ec_note = (f"No registered layouts within {radius:g} km passed the rules in Settings, "
+                         "Nearby layouts. Widen the radius or relax the rules, then try again")
+            return False, L.ec_note
+        who = L.mediator_name or L.mobile or "lead"
+        a = Analysis(name=f"Lead: {who}"[:190], subject_name=_place(L), subject_lat=L.lat, subject_lon=L.lon, radius_km=radius,
+                     status="preparing")
+        db.add(a)
+        db.flush()
+        for i, (d, p) in enumerate(chosen):
+            f = tnrera.rera_to_layout_fields(p)
+            lay = Layout(analysis_id=a.id, sort=i, role="peer", source="rera", distance_km=d, project_name=f["project_name"] or p.reg_no,
+                         developer=f["developer"], village=f["village"], taluk=f["taluk"], district=f["district"], rera_no=p.reg_no,
+                         lat=p.lat, lon=p.lon, survey_numbers=f["survey_numbers"])
+            lay.provenance = {k: {"source": "rera"} for k in ("project_name", "developer", "village", "taluk", "district", "rera_no",
+                                                              "lat", "lon", "survey_numbers") if getattr(lay, k)}
+            db.add(lay)
+        L.analysis_id, L.ec_status, L.ec_note = a.id, "preparing", ""
+        L.lead_class, L.class_by, L.class_reason, L.class_metrics, L.classified_at = "", "", "", {}, None
+        aid, n = a.id, len(chosen)
+    emit(aid, "", f"Analysis created from a WhatsApp lead with {n} nearby layouts")
+    if not start_job(aid, lambda ev: _prepare_then_run(aid, ev)):
+        return False, "This analysis is already running"
+    return True, f"Started: {n} nearby layouts"
+
+
+def sync_lead(db, L: Lead, explain=None) -> bool:
+    """Bring a lead's EC state in line with its analysis, and classify it when the analysis is finished. True if anything changed."""
+    before = (L.ec_status, L.ec_note, L.lead_class, L.class_reason)
+    if not L.analysis_id:
+        want = "queued" if L.lat is not None and L.lon is not None else "no_pin"
+        if L.ec_status in ("none", "no_pin", "queued") and L.ec_status != want:
+            L.ec_status = want
+            L.ec_note = "" if want == "queued" else "Add the pin location to start the EC analysis"
+        return before != (L.ec_status, L.ec_note, L.lead_class, L.class_reason)
+    a = db.get(Analysis, L.analysis_id)
+    if a is None:  # the analysis was deleted
+        L.analysis_id, L.ec_status, L.ec_note = "", "queued" if L.lat is not None else "no_pin", "The analysis was deleted"
+        return True
+    live = pipeline.jobs.running(a.id)
+    st = a.status
+    if st in ("preparing", "running") or (st == "plan_ready" and live):
+        L.ec_status, L.ec_note = ("preparing" if st == "preparing" else "running"), ""
+    elif st in ("review", "done"):
+        L.ec_status, L.ec_note = "review", ""
+        if L.classified_at is None and L.class_by != "manual":
+            lead_class.classify_lead(db, L, explain)
+    elif st == "plan_ready":  # the run ended without EC data (all searches skipped or failed)
+        L.ec_status = "failed"
+        L.ec_note = "No EC data was retrieved. Open the analysis to see why, then run it again"
+    elif st in ("failed", "cancelled"):
+        L.ec_status, L.ec_note = "failed", (a.error or "The analysis was cancelled")[:300]
+    elif st == "draft":
+        L.ec_status = "queued"
+    return before != (L.ec_status, L.ec_note, L.lead_class, L.class_reason)
+
+
+def tick(explain=None, start_job=None) -> dict[str, int]:
+    """One pass of the worker: sync every lead, and in 'auto' mode start queued leads up to the parallel limit."""
+    changed = started = 0
+    with session_scope() as db:
+        s = effective(db)
+        leads = db.query(Lead).all()
+        for L in leads:
+            changed += 1 if sync_lead(db, L, explain) else 0
+        active = sum(1 for L in leads if L.ec_status in ACTIVE)
+        auto = s["leads.ec_mode"] == "auto"
+        room = max(0, int(s["leads.max_parallel_ec"]) - active)
+        queue = [L.id for L in sorted((x for x in leads if x.ec_status == "queued" and not x.analysis_id), key=lambda x: x.created_at)] if auto else []
+    for lid in queue[:room]:
+        ok, _ = start_ec(lid, start_job)
+        started += 1 if ok else 0
+    return {"changed": changed, "started": started}

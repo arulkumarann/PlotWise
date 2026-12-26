@@ -1,0 +1,251 @@
+"""Good / Mid / Bad rules, the nearby-price benchmark, and the lead -> EC analysis -> class chain. Nothing here uses the portal or Gemini."""
+from datetime import date, datetime
+
+import pytest
+
+from app.db import SessionLocal
+from app.models import Analysis, Layout, Lead, ReraProject
+from app.services import lead_class as C
+from app.services import lead_ec as E
+from app.settings_schema import effective, save_values
+
+TODAY = date(2026, 12, 26)
+
+
+@pytest.fixture()
+def db(client):
+    with SessionLocal() as s:
+        yield s
+
+
+def lay(name, ppsf, units, last_sale="2026-11-15", role="peer", enabled=True, aid="a1"):
+    return Layout(analysis_id=aid, project_name=name, role=role, enabled=enabled,
+                  metrics={"ppsf": ppsf, "units": units, "last_sale": last_sale, "total_sold": sum(units.values())})
+
+
+def nearby3():
+    """Three layouts selling at about 10,000 / 12,000 / 9,000 per sqft, 12 plots in the last four quarters."""
+    return [lay("A", {"2026-Q2": 9000, "2026-Q3": 11000}, {"2026-Q3": 5, "2026-Q4": 3}),
+            lay("B", {"2026-Q3": 12000}, {"2026-Q3": 2, "2026-Q4": 1}),
+            lay("C", {"2026-Q1": 8000, "2026-Q4": 10000}, {"2026-Q4": 1})]
+
+
+def S(**over):
+    return {**{k: v for k, v in __import__("app.settings_schema", fromlist=["DEFAULTS"]).DEFAULTS.items()}, "gemini.model": "m", **over}
+
+
+def test_benchmark_takes_the_middle_price_and_counts_recent_sales():
+    b = C.benchmark(nearby3(), S(), TODAY)
+    assert b["market_ppsf"] == 10000 and b["comparables"] == 3 and b["layouts"] == 3
+    assert b["units_recent"] == 12 and b["window_quarters"] == 4
+    prices = {r["layout"]: r["price"] for r in b["rows"]}
+    assert prices == {"A": 10000, "B": 12000, "C": 9000}  # latest two quarters with sales, averaged per layout
+
+
+def test_a_layout_that_stopped_selling_or_is_off_does_not_set_the_price():
+    ls = nearby3() + [lay("Old", {"2019-Q1": 99999}, {"2019-Q1": 9}, last_sale="2019-03-01"),
+                      lay("Off", {"2026-Q3": 1}, {"2026-Q3": 1}, enabled=False), lay("Mine", {"2026-Q3": 1}, {"2026-Q3": 1}, role="subject")]
+    b = C.benchmark(ls, S(), TODAY)
+    assert b["market_ppsf"] == 10000 and b["comparables"] == 3
+    old = next(r for r in b["rows"] if r["layout"] == "Old")
+    assert old["price"] == 99999 and old["counted"] is False
+
+
+BENCH = {"market_ppsf": 10000, "comparables": 3, "units_recent": 12, "window_quarters": 4}
+
+
+@pytest.mark.parametrize("ask,cls", [(2500, "good"), (3000, "good"), (3001, "mid"), (4500, "mid"), (4501, "bad"), (9000, "bad")])
+def test_outright_price_against_nearby_plot_price(ask, cls):
+    r = C.rule({"deal_type": "OR", "ask_per_sqft": ask}, BENCH, S())
+    assert r["cls"] == cls and r["ratio_pct"] == pytest.approx(ask / 100, abs=0.1)
+
+
+def test_every_number_is_a_setting():
+    strict = S(**{"leads.good_max_pct": 20, "leads.mid_max_pct": 30})
+    assert C.rule({"deal_type": "OR", "ask_per_sqft": 2500}, BENCH, strict)["cls"] == "mid"
+    assert C.rule({"deal_type": "OR", "ask_per_sqft": 3500}, BENCH, strict)["cls"] == "bad"
+
+
+@pytest.mark.parametrize("share,cls", [(50, "good"), (60, "mid"), (80, "bad")])
+def test_jv_share_becomes_an_implied_price(share, cls):  # share x 60% saleable = 30% / 36% / 48% of the plot price
+    r = C.rule({"deal_type": "JV", "landowner_share_pct": share}, BENCH, S())
+    assert r["cls"] == cls and r["ratio_pct"] == pytest.approx(share * 0.6, abs=0.1)
+    assert C.rule({"deal_type": "JV", "landowner_share_pct": 60}, BENCH, S(**{"leads.saleable_pct": 50}))["cls"] == "good"
+
+
+def test_what_is_missing_is_said_not_guessed():
+    assert "landowner" in C.rule({"deal_type": "JV"}, BENCH, S())["needs"]
+    assert "asking price" in C.rule({"deal_type": "OR"}, BENCH, S())["needs"]
+    few = {**BENCH, "comparables": 0, "market_ppsf": None}
+    r = C.rule({"deal_type": "OR", "ask_per_sqft": 100}, few, S())
+    assert r["cls"] == "" and "Not enough nearby sales" in r["needs"]
+    two = C.rule({"deal_type": "OR", "ask_per_sqft": 100}, {**BENCH, "comparables": 1}, S(**{"leads.min_comparables": 2}))
+    assert two["cls"] == ""
+
+
+def test_slow_sales_and_a_narrow_road_each_lower_the_class_one_step():
+    slow = {**BENCH, "units_recent": 2}
+    assert C.rule({"deal_type": "OR", "ask_per_sqft": 2500}, slow, S())["cls"] == "mid"  # good -> mid
+    assert C.rule({"deal_type": "OR", "ask_per_sqft": 4000}, slow, S())["cls"] == "bad"  # mid -> bad
+    assert C.rule({"deal_type": "OR", "ask_per_sqft": 9000}, slow, S())["cls"] == "bad"  # stays bad
+    assert C.rule({"deal_type": "OR", "ask_per_sqft": 2500}, slow, S(**{"leads.slow_check": False}))["cls"] == "good"
+    assert C.rule({"deal_type": "OR", "ask_per_sqft": 2500}, slow, S(**{"leads.slow_min_units": 2}))["cls"] == "good"  # 2 is not below 2
+    road = {"deal_type": "OR", "ask_per_sqft": 2500, "road_width": "20 feet road"}
+    assert C.rule(road, BENCH, S())["cls"] == "good"  # the road check ships switched off
+    assert C.rule(road, BENCH, S(**{"leads.road_check": True}))["cls"] == "mid"
+    assert C.rule({**road, "road_width": "40 ft"}, BENCH, S(**{"leads.road_check": True}))["cls"] == "good"
+    assert C.rule({**road, "road_width": ""}, BENCH, S(**{"leads.road_check": True}))["cls"] == "good"  # unknown width: no penalty
+    both = C.rule(road, slow, S(**{"leads.road_check": True}))
+    assert both["cls"] == "bad"  # good -> mid (slow) -> bad (narrow)
+
+
+# ------------------------------------------------------------------ stored class
+def mk_lead(db, **kw):
+    base = dict(contact="919000000021", mediator_name="Test", mobile="9000000021", deal_type="OR", ask_per_sqft=2500, land_details="Test Nagar")
+    L = Lead(**{**base, **kw})
+    db.add(L)
+    db.commit()
+    return L
+
+
+def mk_analysis(db, status="review"):
+    a = Analysis(id="a1", name="Lead: Test", status=status, subject_lat=12.9, subject_lon=80.2)
+    db.add(a)
+    for l in nearby3():
+        db.add(l)
+    db.commit()
+    return a
+
+
+def test_classify_lead_stores_class_reason_and_facts(db):
+    mk_analysis(db)
+    L = mk_lead(db, analysis_id="a1")
+    got = C.classify_lead(db, L, explain=lambda p, m: "Cheap against nearby plots.", today=TODAY)
+    db.commit()
+    assert got == "good" and L.lead_class == "good" and L.class_by == "auto" and L.class_reason == "Cheap against nearby plots."
+    assert L.class_metrics["bench"]["market_ppsf"] == 10000 and L.class_metrics["ratio_pct"] == 25.0 and L.classified_at
+
+
+def test_the_reason_falls_back_to_the_rule_text_when_gemini_fails(db):
+    mk_analysis(db)
+    L = mk_lead(db, analysis_id="a1")
+
+    def boom(p, m):
+        raise RuntimeError("down")
+
+    C.classify_lead(db, L, explain=boom, today=TODAY)
+    assert L.lead_class == "good" and "25% of the nearby plot price" in L.class_reason
+
+
+def test_gemini_cannot_change_the_class(db):
+    mk_analysis(db)
+    L = mk_lead(db, analysis_id="a1")
+    C.classify_lead(db, L, explain=lambda p, m: "This is a terrible BAD deal.", today=TODAY)
+    assert L.lead_class == "good"
+
+
+def test_a_hand_set_class_survives_until_forced(db):
+    mk_analysis(db)
+    L = mk_lead(db, analysis_id="a1", lead_class="bad", class_by="manual")
+    assert C.classify_lead(db, L, explain=None, today=TODAY) == "bad" and L.class_by == "manual"
+    assert C.classify_lead(db, L, explain=lambda p, m: "x", today=TODAY, force=True) == "good" and L.class_by == "auto"
+
+
+def test_a_lead_that_cannot_be_decided_stays_grey_and_says_why(db):
+    mk_analysis(db)
+    L = mk_lead(db, analysis_id="a1", ask_per_sqft=None)
+    assert C.classify_lead(db, L, explain=None, today=TODAY) == "" and "asking price" in L.class_reason
+
+
+# ------------------------------------------------------------------ lead -> analysis
+def add_rera(db, n=3, lat=12.9, lon=80.2):
+    for i in range(n):
+        db.add(ReraProject(reg_no=f"TN/Layout/{i}/2020", reg_date=date(2020, 1, 1), promoter=f"M/s. DEV {i}", project_name=f"TEST LAYOUT {i}",
+                           plots=30 + i, survey_numbers=["1/1"], village="Testpuram", taluk="T", district="D",
+                           lat=lat + 0.01 * (i + 1), lon=lon))
+    db.commit()
+
+
+class Jobs:
+    def __init__(self):
+        self.started = []
+
+    def __call__(self, aid, fn):
+        self.started.append(aid)
+        return True
+
+
+def test_a_lead_without_a_pin_cannot_start(db):
+    L = mk_lead(db)
+    assert E.start_ec(L.id, Jobs()) == (False, "Add the pin location first")
+    db.expire_all()
+    assert db.get(Lead, L.id).ec_status == "no_pin"
+
+
+def test_starting_needs_the_tnrera_list_and_layouts_in_range(db):
+    L = mk_lead(db, lat=12.9, lon=80.2)
+    ok, msg = E.start_ec(L.id, Jobs())
+    assert not ok and "TNRERA list is not downloaded" in msg
+    add_rera(db, lat=20.0)  # all far away
+    ok, msg = E.start_ec(L.id, Jobs())
+    assert not ok and "No registered layouts within 10 km" in msg
+
+
+def test_start_makes_an_analysis_around_the_pin_with_nearby_layouts(db):
+    add_rera(db)
+    L = mk_lead(db, lat=12.9, lon=80.2)
+    jobs = Jobs()
+    ok, msg = E.start_ec(L.id, jobs)
+    assert ok and "3 nearby layouts" in msg and len(jobs.started) == 1
+    db.expire_all()
+    L = db.get(Lead, L.id)
+    a = db.get(Analysis, L.analysis_id)
+    assert (a.subject_lat, a.subject_lon, a.status) == (12.9, 80.2, "preparing") and a.name == "Lead: Test"
+    lays = db.query(Layout).filter_by(analysis_id=a.id).order_by(Layout.sort).all()
+    assert [l.rera_no for l in lays] == ["TN/Layout/0/2020", "TN/Layout/1/2020", "TN/Layout/2/2020"]  # nearest first
+    assert all(l.source == "rera" and l.distance_km and l.provenance["rera_no"]["source"] == "rera" for l in lays)
+    assert L.ec_status == "preparing"
+    # pressing it again while it works does nothing; after a failure it runs the same analysis again
+    assert E.start_ec(L.id, jobs)[0] is False
+    L.ec_status = "failed"
+    db.commit()
+    ok, msg = E.start_ec(L.id, jobs)
+    assert ok and "again" in msg and db.query(Analysis).count() == 1
+
+
+def test_sync_follows_the_analysis_and_classifies_when_it_finishes(db):
+    mk_analysis(db, status="running")
+    L = mk_lead(db, analysis_id="a1", ec_status="preparing", lat=12.9, lon=80.2)
+    assert E.sync_lead(db, L, lambda p, m: "ok") and L.ec_status == "running"
+    db.get(Analysis, "a1").status = "review"
+    E.sync_lead(db, L, lambda p, m: "Cheap.")
+    assert L.ec_status == "review" and L.lead_class in ("good", "") and L.classified_at is not None
+    a = db.get(Analysis, "a1")
+    a.status, a.error = "failed", "portal down"
+    L.classified_at = None
+    E.sync_lead(db, L)
+    assert L.ec_status == "failed" and L.ec_note == "portal down"
+    a.status = "plan_ready"
+    E.sync_lead(db, L)
+    assert L.ec_status == "failed" and "No EC data" in L.ec_note
+
+
+def test_leads_without_an_analysis_are_queued_or_waiting_for_a_pin(db):
+    a = mk_lead(db)
+    b = mk_lead(db, lat=12.9, lon=80.2)
+    E.tick()
+    db.expire_all()
+    assert db.get(Lead, a.id).ec_status == "no_pin" and db.get(Lead, b.id).ec_status == "queued"
+
+
+def test_queue_mode_waits_for_you_and_auto_mode_starts_up_to_the_limit(db):
+    add_rera(db)
+    ids = [mk_lead(db, lat=12.9, lon=80.2).id for _ in range(3)]
+    jobs = Jobs()
+    assert E.tick(start_job=jobs)["started"] == 0 and not jobs.started  # default: queue
+    save_values(db, {"leads.ec_mode": "auto", "leads.max_parallel_ec": 2})
+    assert E.tick(start_job=jobs)["started"] == 2
+    db.expire_all()
+    states = sorted(db.get(Lead, i).ec_status for i in ids)
+    assert states == ["preparing", "preparing", "queued"]
+    assert E.tick(start_job=jobs)["started"] == 0  # two are active: the third waits

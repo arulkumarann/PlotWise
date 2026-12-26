@@ -17,7 +17,7 @@ from ..db import SessionLocal, get_db
 from ..models import Analysis, CaptchaRequest, ECEntry, ECTask, Event, Layout
 from ..progress import emit, stage_catalog
 from ..serialize import row, rows
-from ..services import ec_dates, pipeline
+from ..services import ec_dates, leads_excel, pipeline
 from ..services.analytics import fill_prices
 from ..services.captcha import broker
 from ..services.ec_parser import parse_ec_pdf
@@ -398,6 +398,13 @@ def export_xlsx(aid: str, db: Session = Depends(get_db)):
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{safe}.xlsx"'},
     )
+
+
+@router.get("/analyses/{aid}/preview")
+def preview_xlsx(aid: str, db: Session = Depends(get_db)):
+    """The same workbook as the download, as rows for the website (so Excel 2 can be read in the browser)."""
+    _get(db, aid)
+    return leads_excel.preview_workbook(pipeline.make_workbook(aid))
 
 
 # ------------------------------------------------------------------ live events

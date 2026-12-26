@@ -333,6 +333,7 @@ class Lead(Base):
     classified_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     # --- bookkeeping
+    archived: Mapped[bool] = mapped_column(Boolean, default=False)  # hidden from the lists (junk, or done with); never re-created
     offer_count: Mapped[int] = mapped_column(Integer, default=1)  # how many times this same offer was sent
     msg_count: Mapped[int] = mapped_column(Integer, default=0)
     evidence: Mapped[list[str]] = mapped_column(JSON, default=list)  # wa_messages ids the fields were read from

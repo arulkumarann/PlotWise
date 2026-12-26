@@ -11,8 +11,8 @@ from fastapi.staticfiles import StaticFiles
 from . import auth
 from .config import ROOT, env
 from .db import init_db
-from .routers import analyses, captchas, meta, whatsapp
-from .services import pipeline
+from .routers import analyses, captchas, leads, meta, whatsapp
+from .services import lead_worker, pipeline
 
 
 @asynccontextmanager
@@ -20,7 +20,9 @@ async def lifespan(_app: FastAPI):
     auth.check_startup()
     init_db()
     pipeline.recover_after_restart()
+    lead_worker.start()
     yield
+    lead_worker.stop()
 
 
 _open = not auth.enabled()  # the API docs list every route, so they are only served when sign-in is off
@@ -47,6 +49,7 @@ app.include_router(auth.router)
 app.include_router(whatsapp.public)
 app.include_router(whatsapp.private, dependencies=_guard)
 app.include_router(meta.router, dependencies=_guard)
+app.include_router(leads.router, dependencies=_guard)
 app.include_router(analyses.router, dependencies=_guard)
 app.include_router(captchas.router, dependencies=_guard)
 

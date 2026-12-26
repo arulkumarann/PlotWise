@@ -1,0 +1,293 @@
+"""Leads: the WhatsApp land offers as a sheet and a dashboard. Behind the shared login. Nothing here sends a WhatsApp message."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from statistics import median
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import Response
+from pydantic import BaseModel
+from sqlalchemy import func, or_
+from sqlalchemy.orm import Session
+
+from ..config import env
+from ..db import get_db
+from ..models import Analysis, Layout, Lead, ReraProject, WaContact, WaMessage, now
+from ..serialize import row, rows
+from ..services import lead_class, lead_ec, lead_extract, lead_fields as F, leads_excel, maplink, pipeline
+from ..settings_schema import effective
+
+router = APIRouter(prefix="/api/leads", tags=["leads"])
+
+CLASSES = ("good", "mid", "bad")
+SHEET_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+class LeadPatch(BaseModel):
+    model_config = {"extra": "ignore"}
+    mediator_name: str | None = None
+    mobile: str | None = None
+    party_type: str | None = None
+    mode: str | None = None
+    deal_type: str | None = None
+    land_extent: str | None = None
+    land_details: str | None = None
+    road_width: str | None = None
+    frontage: str | None = None
+    price_terms: str | None = None
+    pin_url: str | None = None
+    vc_remarks: str | None = None
+    meeting_schedule: str | None = None
+    notes: str | None = None
+    extent_sqft: float | None = None
+    ask_per_sqft: float | None = None
+    landowner_share_pct: float | None = None
+    advance_inr: float | None = None
+    lat: float | None = None
+    lon: float | None = None
+    archived: bool | None = None
+
+
+class ClassIn(BaseModel):
+    cls: str  # good | mid | bad | auto
+    reason: str = ""
+
+
+def _get(db: Session, lid: str) -> Lead:
+    L = db.get(Lead, lid)
+    if not L:
+        raise HTTPException(404, "Lead not found")
+    return L
+
+
+def _out(L: Lead, s: dict[str, Any], a: Analysis | None = None) -> dict[str, Any]:
+    d = row(L, exclude=("evidence", "class_metrics"))
+    d["class_label"] = lead_class.LABEL.get(L.lead_class, "")
+    d["repeat"] = (L.offer_count or 1) >= int(s["leads.repeat_min"])
+    d["pin_link"] = leads_excel.pin_link(L)
+    d["analysis_status"] = a.status if a else ""
+    d["analysis_progress"] = a.progress if a else 0.0
+    d["needs"] = (L.class_metrics or {}).get("needs", "")
+    d["ratio_pct"] = (L.class_metrics or {}).get("ratio_pct")
+    d["market_ppsf"] = ((L.class_metrics or {}).get("bench") or {}).get("market_ppsf")
+    return d
+
+
+def _analyses(db: Session, leads: list[Lead]) -> dict[str, Analysis]:
+    ids = {L.analysis_id for L in leads if L.analysis_id}
+    return {a.id: a for a in db.query(Analysis).filter(Analysis.id.in_(ids)).all()} if ids else {}
+
+
+def _query(db: Session, cls: str | None, status: str | None, deal: str | None, q: str | None, archived: bool):
+    qs = db.query(Lead).filter(Lead.archived.is_(archived))
+    if cls:
+        qs = qs.filter(Lead.lead_class == ("" if cls == "none" else cls))
+    if status:
+        qs = qs.filter(Lead.ec_status == status)
+    if deal:
+        qs = qs.filter(Lead.deal_type == ("" if deal == "unknown" else deal))
+    if q:
+        like = f"%{q.strip()}%"
+        qs = qs.filter(or_(Lead.mediator_name.ilike(like), Lead.mobile.ilike(like), Lead.land_details.ilike(like), Lead.price_terms.ilike(like),
+                           Lead.land_extent.ilike(like), Lead.notes.ilike(like)))
+    return qs.order_by(func.coalesce(Lead.last_msg_at, Lead.created_at).desc(), Lead.created_at.desc())
+
+
+# ------------------------------------------------------------------ list, summary, extract (before /{lid})
+@router.get("")
+def list_leads(cls: str | None = None, status: str | None = None, deal: str | None = None, q: str | None = None,
+               archived: bool = False, db: Session = Depends(get_db)):
+    s = effective(db)
+    leads = _query(db, cls, status, deal, q, archived).all()
+    an = _analyses(db, leads)
+    return [_out(L, s, an.get(L.analysis_id)) for L in leads]
+
+
+@router.get("/summary")
+def summary(db: Session = Depends(get_db)):
+    s = effective(db)
+    live = db.query(Lead).filter(Lead.archived.is_(False))
+    by_class = {k or "none": n for k, n in live.with_entities(Lead.lead_class, func.count(Lead.id)).group_by(Lead.lead_class).all()}
+    by_ec = {k or "none": n for k, n in live.with_entities(Lead.ec_status, func.count(Lead.id)).group_by(Lead.ec_status).all()}
+    by_deal = {k or "unknown": n for k, n in live.with_entities(Lead.deal_type, func.count(Lead.id)).group_by(Lead.deal_type).all()}
+    week = now() - timedelta(days=7)
+    pending = db.query(func.count(func.distinct(WaMessage.contact))).filter(WaMessage.extract_status == "pending").scalar() or 0
+    return {
+        "total": live.count(), "by_class": by_class, "by_ec": by_ec, "by_deal": by_deal,
+        "repeat": live.filter(Lead.offer_count >= int(s["leads.repeat_min"])).count(),
+        "new_week": live.filter(Lead.created_at >= week).count(),
+        "archived": db.query(Lead).filter(Lead.archived.is_(True)).count(),
+        "pending_senders": pending,
+        "extract": {**lead_extract.LAST, "gemini": env().has_gemini, "auto": bool(s["leads.auto_extract"])},
+        "ec_mode": s["leads.ec_mode"], "max_parallel_ec": s["leads.max_parallel_ec"],
+        "rera_layouts": db.query(func.count(ReraProject.reg_no)).scalar() or 0,
+        "messages": db.query(func.count(WaMessage.id)).scalar() or 0,
+    }
+
+
+@router.post("/extract")
+def extract_now(db: Session = Depends(get_db)):
+    """Read the senders who have new messages. Runs in the background; poll /summary for 'extract'."""
+    if not env().has_gemini:
+        raise HTTPException(400, "GEMINI_API_KEY is not set on the server")
+    if not pipeline.jobs.start("leads:extract", lambda _ev: lead_extract.run()):
+        raise HTTPException(409, "Already reading messages")
+    return {"ok": True}
+
+
+@router.get("/preview")
+def preview(cls: str | None = None, status: str | None = None, deal: str | None = None, q: str | None = None, db: Session = Depends(get_db)):
+    s = effective(db)
+    return leads_excel.sheet(_query(db, cls, status, deal, q, False).all(), int(s["leads.repeat_min"]))
+
+
+@router.get("/export.xlsx")
+def export(cls: str | None = None, status: str | None = None, deal: str | None = None, q: str | None = None, db: Session = Depends(get_db)):
+    s = effective(db)
+    data = leads_excel.build(_query(db, cls, status, deal, q, False).all(), int(s["leads.repeat_min"]))
+    name = f"PlotWise-leads-{datetime.now():%Y-%m-%d}.xlsx"
+    return Response(data, media_type=SHEET_MIME, headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+# ------------------------------------------------------------------ one lead
+def _series(layouts: list[Layout]) -> list[dict[str, Any]]:
+    units: dict[str, int] = {}
+    prices: dict[str, list[float]] = {}
+    for l in layouts:
+        m = l.metrics or {}
+        for k, n in (m.get("units") or {}).items():
+            units[k] = units.get(k, 0) + n
+        for k, p in (m.get("ppsf") or {}).items():
+            if p:
+                prices.setdefault(k, []).append(p)
+    keys = sorted(set(units) | set(prices))
+    return [{"q": k.replace("-Q", " Q"), "units": units.get(k, 0), "ppsf": round(median(prices[k])) if k in prices else None} for k in keys]
+
+
+@router.get("/{lid}")
+def detail(lid: str, db: Session = Depends(get_db)):
+    L = _get(db, lid)
+    s = effective(db)
+    a = db.get(Analysis, L.analysis_id) if L.analysis_id else None
+    ev = set(L.evidence or [])
+    msgs = db.query(WaMessage).filter_by(contact=L.contact).order_by(WaMessage.ts, WaMessage.created_at).all()
+    contact = db.get(WaContact, L.contact)
+    analysis = None
+    if a:
+        lays = db.query(Layout).filter_by(analysis_id=a.id, enabled=True).order_by(Layout.sort).all()
+        analysis = {
+            "id": a.id, "name": a.name, "status": a.status, "stage": a.stage, "progress": a.progress, "error": a.error,
+            "radius_km": a.radius_km, "running": pipeline.jobs.running(a.id),
+            "layouts": [{"id": l.id, "name": l.project_name, "developer": l.developer, "distance_km": l.distance_km, "units": l.launched_units,
+                         "sold": (l.metrics or {}).get("total_sold"), "avg_ppsf": (l.metrics or {}).get("avg_ppsf"), "current_bsp": l.current_bsp,
+                         "last_sale": (l.metrics or {}).get("last_sale"), "role": l.role} for l in lays],
+            "series": _series([l for l in lays if l.role != "subject"]),
+        }
+    return {
+        "lead": _out(L, s, a), "bench": (L.class_metrics or {}).get("bench"), "facts": (L.class_metrics or {}).get("facts") or [],
+        "analysis": analysis,
+        "contact": {"wa_id": L.contact, "profile_name": contact.profile_name if contact else "", "book_name": contact.book_name if contact else ""},
+        "messages": [{"id": m.id, "direction": m.direction, "ts": m.ts.isoformat(), "type": m.type, "text": m.text, "lat": m.lat, "lon": m.lon,
+                      "media_status": m.media_status, "media_mime": m.media_mime, "evidence": m.id in ev} for m in msgs],
+        "classes": [{"cls": k, "label": lead_class.LABEL[k], "fill": leads_excel.FILL[k]} for k in (*CLASSES, "")],
+    }
+
+
+@router.patch("/{lid}")
+def patch(lid: str, body: LeadPatch, db: Session = Depends(get_db)):
+    L = _get(db, lid)
+    s = effective(db)
+    data = body.model_dump(exclude_unset=True)
+    edited = set(L.edited or [])
+    warnings: list[str] = []
+    old_pin = (L.lat, L.lon)
+    for k, v in data.items():
+        if k == "archived":
+            L.archived = bool(v)
+            continue
+        if isinstance(v, str):
+            v = " ".join(v.split()) if k not in ("land_details", "price_terms", "vc_remarks", "notes") else v.strip()
+        setattr(L, k, v)
+        if k in lead_extract.AUTO_FIELDS:
+            edited.add(k)
+    # numbers that follow from text the person edited (unless they typed the number too)
+    if "land_extent" in data and "extent_sqft" not in data:
+        sq = F.parse_extent(L.land_extent)
+        if sq:
+            L.extent_sqft = sq
+            edited.add("extent_sqft")
+        elif L.land_extent:
+            warnings.append("Could not read the land extent as acres, cents, grounds or sqft: type the size in sqft")
+    if ("price_terms" in data or "extent_sqft" in data or "land_extent" in data or "deal_type" in data) and "ask_per_sqft" not in data and "landowner_share_pct" not in data:
+        ratio = F.parse_ratio(L.price_terms)
+        ask, adv = F.parse_price(L.price_terms, L.extent_sqft)
+        if "price_terms" in data and not L.deal_type and "deal_type" not in data:
+            L.deal_type = "JV" if ratio else ("OR" if ask else "")
+            edited.add("deal_type")
+        if L.deal_type == "JV":
+            share = F.landowner_share(ratio, str(s["leads.jv_ratio_order"]))
+            if share is not None:
+                L.landowner_share_pct = share
+                edited.add("landowner_share_pct")
+            L.ask_per_sqft = None
+        elif ask:
+            L.ask_per_sqft = ask
+            edited.add("ask_per_sqft")
+        if adv:
+            L.advance_inr = adv
+            edited.add("advance_inr")
+        if "price_terms" in data and not (ask or ratio) and L.price_terms:
+            warnings.append("Could not read a price or a ratio from that line: type the price per sqft")
+    if "lat" in data or "lon" in data:
+        if L.lat is not None and L.lon is not None:
+            L.pin_source = "manual"
+            edited.update(("lat", "lon", "pin_source"))
+        else:
+            warnings.append("Both latitude and longitude are needed")
+    elif "pin_url" in data and L.pin_url:
+        pin, link, note = maplink.pin_for(L.pin_url)
+        if pin:
+            L.lat, L.lon, L.pin_source = pin.lat, pin.lon, "link"
+            edited.update(("lat", "lon", "pin_source"))
+            if not pin.in_tn:
+                warnings.append("That pin is outside Tamil Nadu: EC searches only cover Tamil Nadu")
+        else:
+            warnings.append(note or "Could not read coordinates from that link")
+    L.edited = sorted(edited)
+    if (L.lat, L.lon) != old_pin and L.analysis_id and L.ec_status not in lead_ec.ACTIVE:
+        warnings.append("The pin changed: press Run EC to analyse the new place")
+    if not L.analysis_id and L.ec_status in ("none", "no_pin", "queued"):
+        L.ec_status = "queued" if L.lat is not None and L.lon is not None else "no_pin"
+    if L.analysis_id and L.class_by != "manual" and L.ec_status == "review":
+        lead_class.classify_lead(db, L, explain=lambda p, m: "")  # the rule text, no Gemini call on every edit
+    db.commit()
+    a = db.get(Analysis, L.analysis_id) if L.analysis_id else None
+    return {"lead": _out(L, s, a), "warnings": warnings}
+
+
+@router.post("/{lid}/ec")
+def run_ec(lid: str, db: Session = Depends(get_db)):
+    _get(db, lid)
+    db.close()
+    ok, msg = lead_ec.start_ec(lid)
+    if not ok:
+        raise HTTPException(409 if "already" in msg else 400, msg)
+    return {"ok": True, "message": msg}
+
+
+@router.post("/{lid}/class")
+def set_class(lid: str, body: ClassIn, db: Session = Depends(get_db)):
+    L = _get(db, lid)
+    if body.cls == "auto":
+        if not L.analysis_id:
+            raise HTTPException(400, "There is no EC analysis yet to classify from")
+        L.class_by = ""
+        lead_class.classify_lead(db, L, force=True)
+    elif body.cls in CLASSES:
+        L.lead_class, L.class_by, L.classified_at = body.cls, "manual", now()
+        L.class_reason = body.reason.strip() or "Set by hand"
+    else:
+        raise HTTPException(400, "cls must be good, mid, bad or auto")
+    db.commit()
+    return {"lead": _out(L, effective(db), db.get(Analysis, L.analysis_id) if L.analysis_id else None)}
