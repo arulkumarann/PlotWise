@@ -114,3 +114,7 @@ data/               local database, downloaded ECs (git-ignored)
 - **Gemini's own Google Search** is out of quota on some keys (it was on this one). It is not needed: Jina does the searching and Gemini only reads the pages.
   Without a search key, only TNRERA data and Gemini's low-confidence place labels are available.
 - ECs contain personal data: they stay on your machine/server and are git-ignored.
+
+## Leads, Excel sheets and deploying
+- WhatsApp land offers become **leads** with a Good / Mid / Bad class and an EC analysis: see [docs/leads.md](docs/leads.md).
+- Receiving WhatsApp messages: [docs/whatsapp-webhook.md](docs/whatsapp-webhook.md). Updating the server and the website, backups, the media bucket: [docs/deploying.md](docs/deploying.md).
