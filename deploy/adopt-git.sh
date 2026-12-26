@@ -38,4 +38,4 @@ left="$(git status --porcelain --untracked-files=no)"
 [ -f .env ] || { echo "STOP: .env disappeared. Restore it from $BACKUPS/env-$stamp"; exit 1; }
 echo
 echo "Done. This folder is now at $(git rev-parse --short HEAD) on $BRANCH, with .env and data/ untouched."
-echo "The service still runs the OLD code until you restart it. To update and restart safely, run:  bash deploy/update.sh"
+echo "The service still runs the OLD code until you restart it. Restart it safely, with the checks, by running:  bash deploy/update.sh --restart"

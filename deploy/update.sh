@@ -2,11 +2,16 @@
 # Run on the server, from inside the PlotWise folder:   bash deploy/update.sh        (or: bash deploy/update.sh some-branch)
 # Pulls the newest code from GitHub, restarts the service, and checks that it answers and still asks for a login.
 # If anything is wrong it puts the previous code back and restarts again. Your .env and data/ are never touched.
+#   bash deploy/update.sh --restart    restart and check even when there is no new code (e.g. right after adopt-git.sh)
 set -euo pipefail
+
+main() {
 
 APP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$APP"
-BRANCH="${1:-main}"
+BRANCH=main
+FORCE=0
+for a in "$@"; do case "$a" in --restart|--force) FORCE=1;; *) BRANCH="$a";; esac; done
 PORT="${PORT:-8765}"
 SERVICE="${SERVICE:-plotwise}"
 PY="${PY:-$APP/backend/.venv/bin/python}"
@@ -22,10 +27,18 @@ fi
 before="$(git rev-parse HEAD)"
 git fetch --quiet origin "$BRANCH"
 target="$(git rev-parse FETCH_HEAD)"
-if [ "$before" = "$target" ]; then echo "Already up to date at $(git rev-parse --short HEAD). Nothing to do."; exit 0; fi
-git merge-base --is-ancestor "$before" "$target" || { echo "STOP: the server is on a different line of history than $BRANCH. Nothing was changed."; exit 1; }
-echo "Updating $(git rev-parse --short "$before") -> $(git rev-parse --short "$target")"
-git log --oneline "$before..$target" | head -15
+if [ "$before" = "$target" ] && [ "$FORCE" = 0 ]; then
+  echo "The code is already at $(git rev-parse --short HEAD), the newest on $BRANCH."
+  echo "If the service has not been restarted since the code was brought in (for example right after adopt-git.sh), run:  bash deploy/update.sh --restart"
+  exit 0
+fi
+if [ "$before" != "$target" ]; then
+  git merge-base --is-ancestor "$before" "$target" || { echo "STOP: the server is on a different line of history than $BRANCH. Nothing was changed."; exit 1; }
+  echo "Updating $(git rev-parse --short "$before") -> $(git rev-parse --short "$target")"
+  git log --oneline "$before..$target" | head -15
+else
+  echo "No new code; restarting $SERVICE on $(git rev-parse --short HEAD) and checking it"
+fi
 
 echo "== backup the database first"
 bash "$APP/deploy/backup-db.sh" "${BACKUPS:-$HOME/plotwise-backups}" "before-$(git rev-parse --short "$target")" || echo "(no database backup made: only SQLite is backed up here)"
@@ -41,7 +54,7 @@ rollback() {
 }
 
 echo "== bring in the new code"
-git merge --ff-only -q "$target" || rollback "could not fast-forward"
+if [ "$before" != "$target" ]; then git merge --ff-only -q "$target" || rollback "could not fast-forward"; fi
 "$PIP" install --quiet -r backend/requirements.txt || rollback "installing the Python packages failed"
 (cd backend && "$PY" -c "import app.main") || rollback "the new code does not start (import failed)"
 
@@ -62,3 +75,6 @@ if command -v tailscale >/dev/null 2>&1; then
   fi
 fi
 echo "Done. The website (Vercel) updates itself from GitHub."
+}
+
+main "$@"  # the whole script is read before anything runs, so pulling a new update.sh in the middle is safe
