@@ -189,3 +189,19 @@ def test_excel_two_can_be_read_on_the_site(client):
     assert first["rows"][1][0]["v"] == "" and any(c["v"] == "Developer Name" for c in first["rows"][1]) and first["merges"]
     assert any(c["v"] == "Demo Layout" for row in first["rows"] for c in row)
     assert client.get("/api/analyses/nope/preview").status_code == 404
+
+
+def test_a_stored_photo_shows_in_the_lead_with_a_link_and_a_failed_one_says_why(client):
+    with SessionLocal() as db:
+        db.add(WaMessage(key="p1", contact="919000000031", direction="in", ts=T0, type="image", text="site photo", media_status="ok", media_key="wa/x.jpg", media_mime="image/jpeg"))
+        db.add(WaMessage(key="p2", contact="919000000031", direction="in", ts=T0 + timedelta(minutes=1), type="document", media_status="failed", media_error="File is 90 MB, over the 25 MB limit"))
+        db.add(WaMessage(key="p3", contact="919000000031", direction="in", ts=T0 + timedelta(minutes=2), type="media_placeholder", media_status="placeholder"))
+        db.commit()
+        ids = {m.key: m.id for m in db.query(WaMessage).all()}
+    lid = mk()
+    msgs = {m["id"]: m for m in get(client, lid)["messages"]}
+    assert msgs[ids["p1"]]["media_url"] == f"/api/whatsapp/media/{ids['p1']}" and msgs[ids["p1"]]["media_status"] == "ok"
+    assert msgs[ids["p2"]]["media_url"] == "" and "25 MB limit" in msgs[ids["p2"]]["media_error"]
+    assert msgs[ids["p3"]]["media_status"] == "placeholder" and msgs[ids["p3"]]["media_url"] == ""
+    m = client.get("/api/leads/summary").json()["media"]
+    assert m["ok"] == 1 and m["failed"] == 1 and m["placeholder"] == 1 and m["configured"] is False

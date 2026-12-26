@@ -41,6 +41,14 @@ class Env(BaseSettings):
     wa_webhook_key: str = ""  # secret path segment: the webhook URL is /api/whatsapp/webhook/<this>
     wa_app_secret: str = ""  # OPTIONAL: only if the provider signs bodies (X-Hub-Signature-256) with an app secret we hold
     wa_business_number: str = ""  # OPTIONAL: Subham's number (digits), to tell his own messages from the sender's
+    dualhook_api_key: str = ""  # read-only use: only the two GET calls that fetch received media. It can also send, so no code may ever call a send route
+    # Where downloaded WhatsApp media is kept (Cloudflare R2, S3-compatible). Empty = media is not downloaded.
+    r2_account_id: str = ""
+    r2_access_key_id: str = ""
+    r2_secret_access_key: str = ""
+    r2_bucket: str = ""
+    r2_endpoint: str = ""  # optional; default https://<account id>.r2.cloudflarestorage.com
+    media_max_mb: int = 25
     lead_worker: bool = True  # background loop that reads new messages into leads and moves lead analyses along (off in tests)
 
     # Sign-in for a hosted copy: one shared username/password. Leave empty locally and the app stays open.
@@ -62,6 +70,10 @@ class Env(BaseSettings):
     @property
     def cors_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def has_media_store(self) -> bool:
+        return bool(self.r2_access_key_id and self.r2_secret_access_key and self.r2_bucket and (self.r2_account_id or self.r2_endpoint))
 
     @property
     def has_gemini(self) -> bool:

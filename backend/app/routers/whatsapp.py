@@ -18,7 +18,7 @@ from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -26,6 +26,7 @@ from ..config import env
 from ..db import SessionLocal, get_db
 from ..models import WaContact, WaMessage, WebhookEvent
 from ..services import wa_parse
+from ..services.media_store import get_store
 
 public = APIRouter(prefix="/api/whatsapp", tags=["whatsapp"])
 private = APIRouter(prefix="/api/whatsapp", tags=["whatsapp"])
@@ -132,3 +133,17 @@ def status(db: Session = Depends(get_db)) -> dict[str, Any]:
 def reprocess(db: Session = Depends(get_db)):
     """Replay every stored body through the parser (after a parser fix). Already stored messages are skipped."""
     return wa_parse.reprocess_all(db)
+
+
+@private.get("/media/{message_id}")
+def media(message_id: str, db: Session = Depends(get_db)):
+    """Open a downloaded photo / voice note / PDF: a 5-minute signed link to the private bucket. Needs the login (token allowed on GET)."""
+    m = db.get(WaMessage, message_id)
+    if m is None or m.media_status != "ok" or not m.media_key:
+        raise HTTPException(404, "No file is stored for this message")
+    store = get_store()
+    if store is None:
+        raise HTTPException(503, "Media storage is not set up on the server")
+    name = (m.text or "").strip() if m.type == "document" else ""
+    url = store.url(m.media_key, 300, filename=name.replace('"', ""), content_type=m.media_mime)
+    return RedirectResponse(url, status_code=302, headers={"Cache-Control": "no-store"})

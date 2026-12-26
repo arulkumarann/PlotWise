@@ -272,7 +272,12 @@ class WaMessage(Base):
     text: Mapped[str] = mapped_column(Text, default="")
     media_id: Mapped[str] = mapped_column(String(200), default="")
     media_mime: Mapped[str] = mapped_column(String(80), default="")
-    media_status: Mapped[str] = mapped_column(String(10), default="none")  # none | pending | expired | placeholder
+    media_status: Mapped[str] = mapped_column(String(10), default="none")  # none | pending | ok | expired | placeholder | failed
+    media_key: Mapped[str] = mapped_column(String(300), default="")  # where the downloaded file is stored (the bucket key)
+    media_bytes: Mapped[int] = mapped_column(Integer, default=0)
+    media_sha256: Mapped[str] = mapped_column(String(80), default="")
+    media_tries: Mapped[int] = mapped_column(Integer, default=0)
+    media_error: Mapped[str] = mapped_column(String(300), default="")
     lat: Mapped[float | None] = mapped_column(Float, nullable=True)
     lon: Mapped[float | None] = mapped_column(Float, nullable=True)
     extract_status: Mapped[str] = mapped_column(String(8), default="pending")  # for the lead extractor (next step)

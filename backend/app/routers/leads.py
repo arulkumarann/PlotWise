@@ -15,7 +15,7 @@ from ..config import env
 from ..db import get_db
 from ..models import Analysis, Layout, Lead, ReraProject, WaContact, WaMessage, now
 from ..serialize import row, rows
-from ..services import lead_class, lead_ec, lead_extract, lead_fields as F, leads_excel, maplink, pipeline
+from ..services import lead_class, lead_ec, lead_extract, lead_fields as F, leads_excel, maplink, pipeline, wa_media
 from ..settings_schema import effective
 
 router = APIRouter(prefix="/api/leads", tags=["leads"])
@@ -123,6 +123,7 @@ def summary(db: Session = Depends(get_db)):
         "ec_mode": s["leads.ec_mode"], "max_parallel_ec": s["leads.max_parallel_ec"],
         "rera_layouts": db.query(func.count(ReraProject.reg_no)).scalar() or 0,
         "messages": db.query(func.count(WaMessage.id)).scalar() or 0,
+        "media": wa_media.counts(),
     }
 
 
@@ -189,7 +190,8 @@ def detail(lid: str, db: Session = Depends(get_db)):
         "analysis": analysis,
         "contact": {"wa_id": L.contact, "profile_name": contact.profile_name if contact else "", "book_name": contact.book_name if contact else ""},
         "messages": [{"id": m.id, "direction": m.direction, "ts": m.ts.isoformat(), "type": m.type, "text": m.text, "lat": m.lat, "lon": m.lon,
-                      "media_status": m.media_status, "media_mime": m.media_mime, "evidence": m.id in ev} for m in msgs],
+                      "media_status": m.media_status, "media_mime": m.media_mime, "media_error": m.media_error if m.media_status == "failed" else "",
+                      "media_url": f"/api/whatsapp/media/{m.id}" if m.media_status == "ok" else "", "evidence": m.id in ev} for m in msgs],
         "classes": [{"cls": k, "label": lead_class.LABEL[k], "fill": leads_excel.FILL[k]} for k in (*CLASSES, "")],
     }
 

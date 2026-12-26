@@ -11,7 +11,7 @@ import threading
 from ..config import env
 from ..db import session_scope
 from ..settings_schema import effective
-from . import lead_ec, lead_extract
+from . import lead_ec, lead_extract, wa_media
 
 log = logging.getLogger("plotwise.leads")
 INTERVAL = 30.0
@@ -28,6 +28,10 @@ def once() -> None:
             lead_extract.run()
     except Exception:  # noqa: BLE001
         log.warning("reading new messages failed", exc_info=True)
+    try:
+        wa_media.download_pending()  # first: a received media id only lives for 7 days
+    except Exception:  # noqa: BLE001
+        log.warning("downloading media failed", exc_info=True)
     try:
         lead_ec.tick()
     except Exception:  # noqa: BLE001
