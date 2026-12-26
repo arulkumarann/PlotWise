@@ -75,7 +75,8 @@ Rules:
 - Use only what the chat says. Never guess and never calculate: copy numbers as written and give the unit separately. Use null for anything not stated.
 - One offer per distinct land. A later message that corrects a price or adds details belongs to the same offer. Messages from SUBHAM are questions or negotiation, so do not read his numbers as an offer.
 - Copy any Google Maps link exactly. A line like "[map pin 12.9, 80.1]" is a pin the sender dropped: give its message number in pin_message.
-- "ground" = 2400 sqft, "cent" and "acre" are land units, "crore"/"lakh" are money scales: give the unit and scale as words, do not convert.
+- "ground", "cent", "acre", "sq yard" (sqyd) are land units and "crore"/"lakh" are money scales: give the unit and scale as words, do not convert.
+- A message like "60 builder, 40 land owner" states the landowner's share outright: then landowner_share_pct is 40. Many chats are broadcast listings: still extract each distinct land listed.
 - landowner_share_pct only if the chat says outright which side of a ratio belongs to the landowner. Otherwise null.
 
 Return ONLY this JSON:
@@ -83,7 +84,7 @@ Return ONLY this JSON:
  "offers": [{
    "evidence": [message numbers the facts come from],
    "land_details": string|null,        // place, village, landmark, road name, any remark about the land (English, keep names as written)
-   "extent_value": number|null, "extent_unit": "acre"|"cent"|"ground"|"sqft"|"sqm"|"hectare"|null, "extent_text": string|null,
+   "extent_value": number|null, "extent_unit": "acre"|"cent"|"ground"|"sqft"|"sqyd"|"sqm"|"hectare"|null, "extent_text": string|null,
    "deal_type": "OR"|"JV"|null,        // OR = outright sale, JV = joint venture / development share
    "price_text": string|null,          // the price, or ratio and advance, as the sender wrote it
    "price_amount": number|null, "price_scale": "crore"|"lakh"|"thousand"|"rupee"|null,

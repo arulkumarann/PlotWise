@@ -13,10 +13,20 @@ from ..db import session_scope
 from ..models import Analysis, Layout, Lead, ReraProject
 from ..progress import emit
 from ..settings_schema import effective
-from . import lead_class, pipeline, tnrera
+import time
+
+from . import lead_class, maplink, pipeline, tnrera
 
 # ec_status values: none (no pin yet) is shown as no_pin
 ACTIVE = ("preparing", "running")
+OUTSIDE = "The pin is outside Tamil Nadu: EC searches only cover Tamil Nadu"
+_PIN_TRY: dict[str, float] = {}  # lead id -> when its map link was last tried
+PIN_RETRY_S = 20 * 60
+
+
+def in_tn(lat: float | None, lon: float | None) -> bool:
+    b = maplink.TN_BOUNDS
+    return lat is not None and lon is not None and b[0] <= lat <= b[1] and b[2] <= lon <= b[3]
 START_FROM = ("none", "no_pin", "queued", "failed", "review")  # statuses a (re)start is allowed from
 
 
@@ -48,6 +58,9 @@ def start_ec(lead_id: str, start_job: Callable[[str, Callable], bool] | None = N
         if L.lat is None or L.lon is None:
             L.ec_status, L.ec_note = "no_pin", "Add the pin location first"
             return False, L.ec_note
+        if not in_tn(L.lat, L.lon):
+            L.ec_status, L.ec_note = "no_pin", OUTSIDE
+            return False, OUTSIDE
         old = db.get(Analysis, L.analysis_id) if L.analysis_id else None
         if old is not None and old.subject_lat is not None and old.subject_lon is not None \
                 and tnrera.haversine_km(old.subject_lat, old.subject_lon, L.lat, L.lon) > 0.15:
@@ -107,10 +120,11 @@ def sync_lead(db, L: Lead, explain=None) -> bool:
     """Bring a lead's EC state in line with its analysis, and classify it when the analysis is finished. True if anything changed."""
     before = (L.ec_status, L.ec_note, L.lead_class, L.class_reason)
     if not L.analysis_id:
-        want = "queued" if L.lat is not None and L.lon is not None else "no_pin"
-        if L.ec_status in ("none", "no_pin", "queued") and L.ec_status != want:
-            L.ec_status = want
-            L.ec_note = "" if want == "queued" else "Add the pin location to start the EC analysis"
+        pinned = L.lat is not None and L.lon is not None
+        want = "queued" if pinned and in_tn(L.lat, L.lon) else "no_pin"
+        note = "" if want == "queued" else (OUTSIDE if pinned else "Add the pin location to start the EC analysis")
+        if L.ec_status in ("none", "no_pin", "queued") and (L.ec_status != want or L.ec_note != note):
+            L.ec_status, L.ec_note = want, note
         return before != (L.ec_status, L.ec_note, L.lead_class, L.class_reason)
     a = db.get(Analysis, L.analysis_id)
     if a is None:  # the analysis was deleted
@@ -132,6 +146,24 @@ def sync_lead(db, L: Lead, explain=None) -> bool:
     elif st == "draft":
         L.ec_status = "queued"
     return before != (L.ec_status, L.ec_note, L.lead_class, L.class_reason)
+
+
+def resolve_pins(resolver=maplink.pin_for, now_s=None) -> int:
+    """Leads that have a map link but no coordinates yet (the link could not be opened when the chat was read): try again,
+    at most once every 20 minutes per lead. Returns how many got a pin."""
+    now_s = time.time() if now_s is None else now_s
+    got = 0
+    with session_scope() as db:
+        for L in db.query(Lead).filter(Lead.archived.is_(False), Lead.pin_url != "", Lead.lat.is_(None)).all():
+            last = _PIN_TRY.get(L.id)
+            if "lat" in (L.edited or []) or (last is not None and now_s - last < PIN_RETRY_S):
+                continue
+            _PIN_TRY[L.id] = now_s
+            pin, _link, _why = resolver(L.pin_url)
+            if pin is not None:
+                L.lat, L.lon, L.pin_source = pin.lat, pin.lon, "link"
+                got += 1
+    return got
 
 
 def tick(explain=None, start_job=None) -> dict[str, int]:

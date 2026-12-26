@@ -249,3 +249,34 @@ def test_queue_mode_waits_for_you_and_auto_mode_starts_up_to_the_limit(db):
     states = sorted(db.get(Lead, i).ec_status for i in ids)
     assert states == ["preparing", "preparing", "queued"]
     assert E.tick(start_job=jobs)["started"] == 0  # two are active: the third waits
+
+
+def test_a_pin_outside_tamil_nadu_is_not_sent_to_the_ec_search(db):
+    L = mk_lead(db, lat=17.59, lon=78.52)  # Hyderabad
+    ok, msg = E.start_ec(L.id, Jobs())
+    assert not ok and msg == E.OUTSIDE
+    E.tick()
+    db.expire_all()
+    assert db.get(Lead, L.id).ec_status == "no_pin" and db.get(Lead, L.id).ec_note == E.OUTSIDE
+    assert E.in_tn(12.9, 80.2) and not E.in_tn(None, 80.2) and not E.in_tn(28.6, 77.2)
+
+
+def test_a_map_link_that_failed_to_open_is_tried_again_later_but_not_every_pass(db):
+    from app.services.maplink import Pin
+
+    L = mk_lead(db, pin_url="https://maps.app.goo.gl/abc")
+    E._PIN_TRY.clear()
+    calls = []
+
+    def resolver(url):
+        calls.append(url)
+        return (Pin(12.9, 80.2, "link", True), url, "") if len(calls) >= 2 else (None, url, "Could not open the link (ConnectError)")
+
+    assert E.resolve_pins(resolver, now_s=1000.0) == 0 and E.resolve_pins(resolver, now_s=1100.0) == 0 and len(calls) == 1  # too soon
+    assert E.resolve_pins(resolver, now_s=1000.0 + E.PIN_RETRY_S + 1) == 1
+    db.expire_all()
+    got = db.get(Lead, L.id)
+    assert (got.lat, got.lon, got.pin_source) == (12.9, 80.2, "link")
+    assert E.resolve_pins(resolver, now_s=9e9) == 0 and len(calls) == 2  # nothing left to resolve
+    typed = mk_lead(db, pin_url="https://maps.app.goo.gl/zzz", edited=["lat", "lon"])
+    assert E.resolve_pins(resolver, now_s=9e9 + 10) == 0 and typed.id not in E._PIN_TRY  # a person's own edit is respected

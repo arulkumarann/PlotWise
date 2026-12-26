@@ -33,6 +33,10 @@ def once() -> None:
     except Exception:  # noqa: BLE001
         log.warning("downloading media failed", exc_info=True)
     try:
+        lead_ec.resolve_pins()
+    except Exception:  # noqa: BLE001
+        log.warning("resolving pin links failed", exc_info=True)
+    try:
         lead_ec.tick()
     except Exception:  # noqa: BLE001
         log.warning("moving lead analyses along failed", exc_info=True)

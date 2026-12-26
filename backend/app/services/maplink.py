@@ -7,6 +7,7 @@ link cannot make the server fetch some other address.
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import unquote, urlparse
@@ -87,8 +88,9 @@ def _host_ok(url: str) -> bool:
     return h in ("maps.app.goo.gl", "goo.gl") or bool(re.fullmatch(r"(?:[a-z0-9-]+\.)*google\.[a-z]{2,3}(?:\.[a-z]{2})?", h))
 
 
-def resolve(url: str, client: httpx.Client | None = None) -> tuple[Pin | None, str]:
-    """Follow a Maps link to its coordinates. Returns (pin, note); the note says why when there is no pin."""
+def resolve(url: str, client: httpx.Client | None = None, tries: int = 3, wait: float = 1.0) -> tuple[Pin | None, str]:
+    """Follow a Maps link to its coordinates. Returns (pin, note); the note says why when there is no pin.
+    A dropped connection is retried a few times (about a fifth of real short links failed once and worked on the next try)."""
     url = (url or "").strip()
     direct = coords_in(url)
     if direct:
@@ -104,10 +106,16 @@ def resolve(url: str, client: httpx.Client | None = None) -> tuple[Pin | None, s
         for _ in range(_MAX_HOPS):
             if not _host_ok(cur):
                 return None, "The link leads away from Google Maps"
-            try:
-                r = c.get(cur)
-            except httpx.HTTPError as e:
-                return None, f"Could not open the link ({type(e).__name__})"
+            r = None
+            for attempt in range(max(1, tries)):
+                try:
+                    r = c.get(cur)
+                    break
+                except httpx.HTTPError as e:
+                    if attempt + 1 >= max(1, tries):
+                        return None, f"Could not open the link ({type(e).__name__})"
+                    time.sleep(wait * (attempt + 1))
+            assert r is not None
             loc = r.headers.get("location")
             if r.status_code in (301, 302, 303, 307, 308) and loc:
                 nxt = str(httpx.URL(cur).join(loc))

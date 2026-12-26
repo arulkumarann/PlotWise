@@ -9,7 +9,7 @@ from typing import Any
 
 # one unit in square feet
 UNIT_SQFT: dict[str, float] = {
-    "acre": 43560.0, "cent": 435.6, "ground": 2400.0, "sqft": 1.0, "sqm": 10.7639, "hectare": 107639.1,
+    "acre": 43560.0, "cent": 435.6, "ground": 2400.0, "sqft": 1.0, "sqyd": 9.0, "sqm": 10.7639, "hectare": 107639.1,
 }
 SCALE_INR: dict[str, float] = {"crore": 1e7, "lakh": 1e5, "thousand": 1e3, "rupee": 1.0}
 
@@ -19,6 +19,7 @@ _UNIT_WORDS: list[tuple[str, str]] = [  # (regex on a lower-cased word, canonica
     (r"grounds?|gr|kuzhi|mani", "ground"),
     (r"sq\.?\s?ft|sqft|sft|square\s?feet|square\s?foot", "sqft"),
     (r"sq\.?\s?m|sqm|square\s?met(?:er|re)s?", "sqm"),
+    (r"(?:sq\.?\s?)?(?:yards?|yds?)|sqyds?|gajam|gaj", "sqyd"),  # "4000 sq yard" (see _prep: the words are read one at a time)
     (r"hectares?|ha", "hectare"),
 ]
 _SCALE_WORDS: list[tuple[str, str]] = [
@@ -52,10 +53,17 @@ def extent_to_sqft(value: Any, unit: Any) -> float | None:
     return round(v * f, 1) if f and v > 0 else None
 
 
+def _prep(text: str) -> str:
+    """'sq yard', 'sq ft', 'sq.m' -> one word each, because the extent reader looks at one word after the number."""
+    t = re.sub(r"\bsq\.?\s*(?:yards?|yds?|yd)\b", "sqyd", text or "", flags=re.I)
+    t = re.sub(r"\bsq\.?\s*(?:ft|feet|foot)\b", "sqft", t, flags=re.I)
+    return re.sub(r"\bsq\.?\s*(?:m|mtrs?|meters?|metres?)\b", "sqm", t, flags=re.I)
+
+
 def parse_extent(text: str) -> float | None:
-    """'1.25 Acres', '8 grounds', '11 ACER DRY LAND', '2 acres 50 cents' -> square feet (parts are added)."""
+    """'1.25 Acres', '8 grounds', '11 ACER DRY LAND', '2 acres 50 cents', '4000 sq yard' -> square feet (parts are added)."""
     total, found = 0.0, False
-    for m in re.finditer(_NUM + r"\s*([a-zA-Z][a-zA-Z.\s]{0,12}?)(?=\d|[^a-zA-Z.\s]|\s|$)", text or ""):
+    for m in re.finditer(_NUM + r"\s*([a-zA-Z][a-zA-Z.\s]{0,12}?)(?=\d|[^a-zA-Z.\s]|\s|$)", _prep(text)):
         num = m.group(1)
         for word in re.findall(r"[a-zA-Z.]+", m.group(2)):
             sq = extent_to_sqft(_f(num), _canon(word, _UNIT_WORDS) or "")

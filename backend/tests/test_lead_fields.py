@@ -101,3 +101,27 @@ def test_a_page_that_carries_the_pin_in_its_body():
                      follow_redirects=False)
     p, _ = M.resolve("https://maps.app.goo.gl/abc", c)
     assert (p.lat, p.lon) == (12.7, 80.2)
+
+
+def test_square_yards_are_read():
+    assert F.parse_extent("Sir 4000 sq yard Commercial land for JV") == 36000
+    assert F.parse_extent("200 yards plot") == 1800 and F.parse_extent("500 sqyd") == 4500
+    assert F.extent_to_sqft(4000, "sqyd") == 36000.0 and F.extent_to_sqft(4000, "sq yard") == 36000.0
+    assert F.parse_extent("2400 sq.ft") == 2400 and F.parse_extent("2400 sq ft plot") == 2400 and F.parse_extent("1000 sq m") == pytest.approx(10763.9, abs=1)
+
+
+def test_a_dropped_connection_is_retried_then_reported():
+    calls = []
+
+    def flaky(req: httpx.Request):
+        calls.append(1)
+        if len(calls) < 3:
+            raise httpx.ConnectError("boom")
+        return httpx.Response(302, headers={"location": LONG}) if req.url.host == "maps.app.goo.gl" else httpx.Response(200, text="x")
+
+    c = httpx.Client(transport=httpx.MockTransport(flaky), follow_redirects=False)
+    pin, why = M.resolve("https://maps.app.goo.gl/abc", c, tries=3, wait=0)
+    assert pin is not None and pin.lat == 12.62511 and len(calls) == 3
+    calls.clear()
+    dead = httpx.Client(transport=httpx.MockTransport(lambda r: (_ for _ in ()).throw(httpx.ConnectTimeout("slow"))), follow_redirects=False)
+    assert M.resolve("https://maps.app.goo.gl/abc", dead, tries=2, wait=0) == (None, "Could not open the link (ConnectTimeout)")
