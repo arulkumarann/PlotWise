@@ -37,15 +37,38 @@ if [ -n "$need" ]; then
 fi
 
 echo "== 5/5  service and public address"
-sed -e "s|__USER__|$USER|g" -e "s|__APP__|$APP|g" deploy/plotwise.service | sudo tee /etc/systemd/system/plotwise.service >/dev/null
+PORT=8765   # not 8000: another program on this server may already use it
+if ss -ltn "sport = :$PORT" | grep -q LISTEN && ! systemctl is-active --quiet plotwise; then
+  echo "STOP: port $PORT is already used by another program:"
+  sudo ss -ltnp "sport = :$PORT"
+  exit 1
+fi
+sed -e "s|__USER__|$USER|g" -e "s|__APP__|$APP|g" -e "s|__PORT__|$PORT|g" deploy/plotwise.service | sudo tee /etc/systemd/system/plotwise.service >/dev/null
 sudo systemctl daemon-reload
-sudo systemctl enable --now plotwise
+sudo systemctl enable plotwise >/dev/null 2>&1
 sudo systemctl restart plotwise
-sleep 4
-curl -fsS http://127.0.0.1:8000/api/health && echo "  <- server is up"
+sleep 6
+if ! systemctl is-active --quiet plotwise; then
+  echo "STOP: the service did not start. Last log lines:"
+  sudo journalctl -u plotwise -n 30 --no-pager
+  exit 1
+fi
+curl -fsS "http://127.0.0.1:$PORT/api/health" && echo "  <- server is up"
+code="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/analyses")"
+if [ "$code" != "401" ]; then
+  echo "SAFETY STOP: the server answered $code without a login (it must be 401). Not opening it to the internet."
+  sudo tailscale funnel --https=443 off >/dev/null 2>&1 || true
+  sudo ss -ltnp "sport = :$PORT"
+  exit 1
+fi
+echo "login is enforced (401 without it)"
 
-sudo tailscale funnel --bg 8000 || { echo "Funnel could not start. Enable HTTPS and Funnel for this machine in the Tailscale admin console, then run again."; exit 1; }
+sudo tailscale funnel --https=443 off >/dev/null 2>&1 || true   # drop any older mapping first
+sudo tailscale funnel --bg "$PORT" || { echo "Funnel could not start. Enable HTTPS and Funnel for this machine in the Tailscale admin console, then run again."; exit 1; }
 HOST="$(tailscale status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')"
+sleep 3
+pub="$(curl -s -o /dev/null -w '%{http_code}' "https://$HOST/api/analyses" || true)"
 echo
 echo "Public address (put this in Vercel as VITE_API_URL):  https://$HOST"
-curl -fsS "https://$HOST/api/health" && echo "  <- reachable from the internet" || echo "Not reachable yet from here; wait a minute and open the address above in a browser."
+echo "Public check: /api/analyses without a login -> $pub (401 is correct)"
+[ "$pub" = "401" ] || echo "WARNING: not 401. Do not share the link; send this output to Arul's assistant."

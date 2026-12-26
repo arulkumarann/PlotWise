@@ -24,6 +24,12 @@ def enabled() -> bool:
     return bool(e.auth_user and e.auth_password)
 
 
+def check_startup() -> None:
+    """A hosted copy sets PLOTWISE_REQUIRE_AUTH=1: if the login is missing it must not start open to the internet."""
+    if env().require_auth and not enabled():
+        raise RuntimeError("PLOTWISE_REQUIRE_AUTH is on but PLOTWISE_USER / PLOTWISE_PASSWORD are empty: refusing to start without a login")
+
+
 def _key() -> bytes:
     e = env()
     # no separate secret needed: it is derived from the password, so changing the password signs everybody out

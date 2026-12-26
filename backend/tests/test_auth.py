@@ -73,3 +73,16 @@ def test_guessing_is_slowed_down(signed_in_app):
     assert codes[: auth.PER_IP] == [401] * auth.PER_IP
     assert codes[-1] == 429
     assert login(c).status_code == 429  # even the right password waits out the lock
+
+
+def test_a_hosted_copy_refuses_to_start_without_a_login(client, monkeypatch):
+    e = env()
+    monkeypatch.setattr(e, "require_auth", True)
+    with pytest.raises(RuntimeError, match="refusing to start"):
+        auth.check_startup()
+    monkeypatch.setattr(e, "auth_user", "subham")
+    monkeypatch.setattr(e, "auth_password", "x")
+    auth.check_startup()  # fine once a login is set
+    monkeypatch.setattr(e, "require_auth", False)
+    monkeypatch.setattr(e, "auth_password", "")
+    auth.check_startup()  # local development stays open

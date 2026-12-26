@@ -17,6 +17,7 @@ from .services import pipeline
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    auth.check_startup()
     init_db()
     pipeline.recover_after_restart()
     yield

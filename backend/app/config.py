@@ -40,6 +40,7 @@ class Env(BaseSettings):
     auth_user: str = Field(default="", validation_alias="PLOTWISE_USER")
     auth_password: str = Field(default="", validation_alias="PLOTWISE_PASSWORD")
     auth_secret: str = Field(default="", validation_alias="PLOTWISE_SECRET")  # optional; derived from the password if empty
+    require_auth: bool = Field(default=False, validation_alias="PLOTWISE_REQUIRE_AUTH")  # hosted copy: refuse to start without a login
     auth_token_days: int = Field(default=14, validation_alias="PLOTWISE_TOKEN_DAYS")
 
     @classmethod

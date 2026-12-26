@@ -6,7 +6,9 @@ Wants=network-online.target
 [Service]
 User=__USER__
 WorkingDirectory=__APP__/backend
-ExecStart=__APP__/backend/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --timeout-graceful-shutdown 3
+# a hosted copy never starts without a login
+Environment=PLOTWISE_REQUIRE_AUTH=1
+ExecStart=__APP__/backend/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port __PORT__ --timeout-graceful-shutdown 3
 Restart=always
 RestartSec=3
 
