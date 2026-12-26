@@ -20,12 +20,13 @@ def http(answer_signed=200, answer_plain=403, body=C.BODY):
 def test_a_good_setup_passes_every_step():
     res = C.run(Private(), http(), ALL, "https://store.test/")
     assert all(ok for _, ok, _ in res), res
-    assert [l for l, _, _ in res][-3:] == ["a test file can be written to the bucket", "it can be read back through a signed link", "the bucket is private (no signature = refused)"]
+    assert [l for l, _, _ in res][-3:] == ["a test file can be written to the bucket", "it can be read back through a signed link", "the storage address refuses a request with no signature"]
+    assert all(ok for _, ok, _ in C.run(Private(), http(answer_plain=400), ALL, "https://store.test/"))  # Cloudflare answers an unsigned request with 400
 
 
 def test_a_public_bucket_is_reported():
     res = dict((l, ok) for l, ok, _ in C.run(Private(), http(answer_plain=200), ALL, "https://store.test/"))
-    assert res["the bucket is private (no signature = refused)"] is False
+    assert res["the storage address refuses a request with no signature"] is False
 
 
 def test_a_wrong_download_or_a_missing_setting_is_reported():

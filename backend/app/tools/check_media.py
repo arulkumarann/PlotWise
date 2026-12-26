@@ -3,8 +3,10 @@
 1. the R2 settings and the Dualhook key are present (only yes/no is shown)
 2. a tiny test file can be written to the bucket
 3. it can be read back through a signed link (what the app gives the browser)
-4. the same file CANNOT be read without the signature (the bucket is private)
+4. the bucket's storage address refuses the same request without a signature
 5. the test file is removed again (if the key may delete; otherwise it stays, harmless)
+Step 4 cannot prove the bucket is private: Cloudflare's separate "public access" switch (the r2.dev address or a custom domain)
+is not visible from here. Check it in the Cloudflare dashboard (bucket > Settings): it must be disabled.
 Nothing is sent to Dualhook here and no WhatsApp message is involved.
 """
 from __future__ import annotations
@@ -47,9 +49,9 @@ def run(store: Store | None, http: httpx.Client, key_present: dict[str, bool], p
     if plain_url:
         try:
             r = http.get(plain_url + key)
-            add("the bucket is private (no signature = refused)", r.status_code in (401, 403, 404), f"answer {r.status_code}")
+            add("the storage address refuses a request with no signature", 400 <= r.status_code < 500, f"answer {r.status_code}")
         except Exception as e:  # noqa: BLE001
-            add("the bucket is private (no signature = refused)", False, f"{type(e).__name__}")
+            add("the storage address refuses a request with no signature", False, f"{type(e).__name__}")
     client: Any = getattr(store, "client", None)
     if client is not None:
         try:
@@ -75,6 +77,8 @@ def main() -> int:
         print(("  ok    " if ok else "  FAIL  ") + label + (f"  ({note})" if note else ""))
         bad += 0 if ok else 1
     print("\nAll good." if not bad else f"\n{bad} problem(s). Fix them in ~/PlotWise/.env, restart with: sudo systemctl restart plotwise")
+    print("One thing this cannot check: in the Cloudflare dashboard, bucket > Settings, the public r2.dev address must be DISABLED and no custom domain connected.\n"
+          "Otherwise anyone who knows a file's name could open it without the app.")
     return 1 if bad else 0
 
 
