@@ -1,0 +1,21 @@
+import type { EcStatus, LeadClass } from './api'
+
+/** Row colours: the same four as the Excel (green, yellow, red, grey). `tint` is a see-through version that reads in light and dark mode. */
+export const CLASS: Record<LeadClass, { label: string; fill: string; tint: string; ring: string }> = {
+  good: { label: 'Good', fill: '#A8E6A1', tint: 'rgba(34,197,94,0.14)', ring: '#22c55e' },
+  mid: { label: 'Mid', fill: '#FFE699', tint: 'rgba(234,179,8,0.17)', ring: '#eab308' },
+  bad: { label: 'Bad', fill: '#F4A6A6', tint: 'rgba(239,68,68,0.14)', ring: '#ef4444' },
+  '': { label: 'Not classified', fill: '#E3E3E3', tint: 'rgba(148,163,184,0.13)', ring: '#94a3b8' },
+}
+
+export const EC_STATUS: Record<EcStatus, { label: string; tone: 'muted' | 'brand' | 'ok' | 'warn' | 'bad' }> = {
+  none: { label: 'No analysis', tone: 'muted' },
+  no_pin: { label: 'Needs a pin', tone: 'warn' },
+  queued: { label: 'Ready to run', tone: 'brand' },
+  preparing: { label: 'Preparing', tone: 'brand' },
+  running: { label: 'Running', tone: 'brand' },
+  review: { label: 'Analysed', tone: 'ok' },
+  failed: { label: 'Needs attention', tone: 'bad' },
+}
+
+export const mapsUrl = (lat: number, lon: number) => `https://www.google.com/maps?q=${lat},${lon}`

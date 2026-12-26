@@ -54,3 +54,17 @@ export const qLabel = (k: string) => {
   const [y, q] = k.split('-Q')
   return `Q${q}-${y}`
 }
+
+/** A stored timestamp (UTC, no zone marker) as a local date and time. */
+export function dtime(s: string | null | undefined): string {
+  if (!s) return '–'
+  const d = new Date(s + (/[zZ]|[+-]\d\d:?\d\d$/.test(s) ? '' : 'Z'))
+  return isNaN(+d) ? s : d.toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+}
+
+/** The local calendar day (yyyy-mm-dd) of a stored UTC timestamp, so chat day headings match the times shown. */
+export function dayOf(s: string): string {
+  const d = new Date(s + (/[zZ]|[+-]\d\d:?\d\d$/.test(s) ? '' : 'Z'))
+  if (isNaN(+d)) return s.slice(0, 10)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}

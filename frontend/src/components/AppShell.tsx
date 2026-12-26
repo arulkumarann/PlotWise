@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'framer-motion'
-import { Database, KeyRound, LayoutList, LogOut, Plus, Settings as Cog, WifiOff } from 'lucide-react'
+import { Database, KeyRound, LayoutList, LogOut, Plus, Settings as Cog, Users, WifiOff } from 'lucide-react'
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
 import clsx from 'clsx'
 import { announceSignedOut, clearToken, getToken } from '../lib/auth'
@@ -8,7 +8,8 @@ import { CaptchaDock } from './Captcha'
 import { InstallButton, Logo, ThemeToggle } from './ui'
 
 const NAV = [
-  { to: '/app', label: 'Analyses', icon: LayoutList, end: true },
+  { to: '/app', label: 'Leads', icon: Users, end: true },
+  { to: '/app/analyses', label: 'Analyses', icon: LayoutList },
   { to: '/app/new', label: 'New', icon: Plus },
   { to: '/app/captchas', label: 'CAPTCHAs', icon: KeyRound, badge: true },
   { to: '/app/data', label: 'Data', icon: Database },
@@ -68,7 +69,7 @@ export function AppShell() {
       </main>
 
       <nav className="fixed inset-x-0 bottom-0 z-50 border-t border-line/70 bg-base/85 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl md:hidden">
-        <div className="grid grid-cols-5">
+        <div className="grid grid-cols-6">
           {NAV.map((n) => (
             <NavLink key={n.to} to={n.to} end={n.end} className={({ isActive }) => clsx('relative flex flex-col items-center gap-1 py-2.5 text-[10px] font-medium', isActive ? 'text-brand' : 'text-muted')}>
               <span className="relative"><n.icon size={20} />{n.badge && caps.length > 0 && <span className="absolute -right-2.5 -top-2 grid h-4 min-w-4 place-items-center rounded-full bg-brand px-1 text-[9px] text-white">{caps.length}</span>}</span>

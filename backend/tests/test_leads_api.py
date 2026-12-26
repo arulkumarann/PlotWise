@@ -126,7 +126,12 @@ def test_class_by_hand_then_back_to_automatic(client):
         db.commit()
     auto = client.post(f"/api/leads/{lid}/class", json={"cls": "auto"}).json()["lead"]
     assert auto["class_by"] == "auto" and auto["lead_class"] == "good" and auto["market_ppsf"] == 20000  # 5833 is 29% of 20000
-    assert client.patch(f"/api/leads/{lid}", json={"ask_per_sqft": 9000}).json()["lead"]["lead_class"] == "mid"  # an edit re-checks the class
+    with SessionLocal() as db:
+        db.get(Lead, lid).class_reason = "Gemini's sentence."
+        db.commit()
+    kept = client.patch(f"/api/leads/{lid}", json={"vc_remarks": "call him"}).json()["lead"]
+    assert kept["class_reason"] == "Gemini's sentence." and kept["lead_class"] == "good"  # an edit that does not matter leaves the class alone
+    assert client.patch(f"/api/leads/{lid}", json={"ask_per_sqft": 9000}).json()["lead"]["lead_class"] == "mid"  # a price edit re-checks it
 
 
 def test_archive_hides_a_lead_and_keeps_it_from_coming_back(client):

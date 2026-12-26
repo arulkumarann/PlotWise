@@ -1,0 +1,288 @@
+import { Fragment, useEffect, useState } from 'react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Bar, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import { AlertTriangle, ArrowLeft, Archive, Download, ExternalLink, FileSpreadsheet, FileText, Lock, MapPin, Mic, Play, Repeat, RotateCcw, Sheet } from 'lucide-react'
+import clsx from 'clsx'
+import { api, type Lead, type LeadClass, type LeadMessage } from '../lib/api'
+import { dayOf, dtime, inr, num } from '../lib/format'
+import { CLASS, mapsUrl } from '../lib/leads'
+import { useCaptchas } from '../lib/hooks'
+import { CaptchaCard } from '../components/Captcha'
+import { ClassPill, EcPill, WorkbookView } from '../components/leads/bits'
+import { ProgressBar, Spinner, useToast } from '../components/ui'
+
+// ------------------------------------------------------------------ editable fields: saved when you leave the box
+function Field({ label, value, onSave, locked, multiline, mono, help, placeholder, className }: {
+  label: string; value: string | number | null | undefined; onSave: (v: string) => void; locked?: boolean; multiline?: boolean; mono?: boolean
+  help?: string; placeholder?: string; className?: string
+}) {
+  const shown = value == null ? '' : String(value)
+  const [v, setV] = useState(shown)
+  useEffect(() => setV(shown), [shown])
+  const commit = () => { if (v.trim() !== shown.trim()) onSave(v) }
+  const props = { value: v, placeholder, onChange: (e: { target: { value: string } }) => setV(e.target.value), onBlur: commit, className: clsx('input', mono && 'font-mono') }
+  return (
+    <label className={clsx('grid gap-1.5', className)}>
+      <span className="label flex items-center gap-1.5">{label}{locked && <span title="You edited this: new messages will not overwrite it"><Lock size={10} className="text-brand" /></span>}</span>
+      {multiline ? <textarea rows={3} {...props} /> : <input {...props} onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }} />}
+      {help && <span className="text-[11px] text-muted">{help}</span>}
+    </label>
+  )
+}
+
+function Gauge({ ratio, good, mid }: { ratio: number; good: number; mid: number }) {
+  const max = Math.max(mid * 1.6, ratio * 1.12, 60)
+  const at = (p: number) => `${Math.min(100, (p / max) * 100)}%`
+  return (
+    <div>
+      <div className="relative h-4 overflow-hidden rounded-full">
+        <div className="absolute inset-y-0 left-0" style={{ width: at(good), background: CLASS.good.fill }} />
+        <div className="absolute inset-y-0" style={{ left: at(good), width: `calc(${at(mid)} - ${at(good)})`, background: CLASS.mid.fill }} />
+        <div className="absolute inset-y-0 right-0" style={{ left: at(mid), background: CLASS.bad.fill }} />
+        <div className="absolute inset-y-[-3px] w-1 -translate-x-1/2 rounded bg-ink" style={{ left: at(ratio) }} />
+      </div>
+      <div className="relative mt-1.5 h-4 font-mono text-[10px] text-muted">
+        <span className="absolute -translate-x-1/2" style={{ left: at(good) }}>{good}%</span>
+        <span className="absolute -translate-x-1/2" style={{ left: at(mid) }}>{mid}%</span>
+      </div>
+    </div>
+  )
+}
+
+function Media({ m }: { m: LeadMessage }) {
+  const url = m.media_url ? api.mediaUrl(m.media_url) : ''
+  if (m.media_status === 'ok' && url) {
+    if (m.type === 'image') return <a href={url} target="_blank" rel="noreferrer"><img src={url} alt={m.text || 'photo'} loading="lazy" className="max-h-60 rounded-xl border border-line" /></a>
+    if (m.type === 'audio') return <audio controls preload="none" src={url} className="h-10 w-full max-w-xs" />
+    return <a href={url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-2 text-sm font-semibold text-brand underline"><FileText size={15} /> Open {m.text || 'the file'}</a>
+  }
+  const why = m.media_status === 'pending' ? 'Waiting to be saved' : m.media_status === 'expired' ? 'Expired before it could be saved' : m.media_status === 'failed' ? (m.media_error || 'Could not be saved')
+    : m.media_status === 'placeholder' ? 'The file never arrived from WhatsApp' : ''
+  return <p className="flex items-center gap-1.5 text-xs italic text-muted">{m.type === 'audio' ? <Mic size={13} /> : <FileText size={13} />}{m.type === 'media_placeholder' ? 'Photo, voice note or file' : m.type}{why && ` · ${why}`}</p>
+}
+
+function Bubble({ m }: { m: LeadMessage }) {
+  const out = m.direction === 'out'
+  const hasMedia = ['image', 'audio', 'document', 'video', 'media_placeholder', 'sticker'].includes(m.type)
+  return (
+    <div className={clsx('flex', out ? 'justify-end' : 'justify-start')}>
+      <div className={clsx('max-w-[86%] rounded-2xl px-3.5 py-2 text-sm', out ? 'rounded-br-md bg-brand/10' : 'rounded-bl-md border border-line bg-card', m.evidence && 'ring-2 ring-brand/40')}>
+        {hasMedia && <div className="mb-1"><Media m={m} /></div>}
+        {m.type === 'location' && m.lat != null && m.lon != null && (
+          <a href={mapsUrl(m.lat, m.lon)} target="_blank" rel="noreferrer" className="mb-1 inline-flex items-center gap-1.5 font-semibold text-brand underline"><MapPin size={14} /> Map pin {m.lat.toFixed(5)}, {m.lon.toFixed(5)} <ExternalLink size={11} /></a>
+        )}
+        {m.text && <p className="whitespace-pre-wrap break-words">{m.text}</p>}
+        <p className="mt-1 text-right font-mono text-[10px] text-muted">{out ? 'Subham · ' : ''}{dtime(m.ts)}{m.evidence && ' · used for this lead'}</p>
+      </div>
+    </div>
+  )
+}
+
+export default function LeadDetail() {
+  const { id = '' } = useParams()
+  const nav = useNavigate()
+  const qc = useQueryClient()
+  const toast = useToast()
+  const { data: caps = [] } = useCaptchas()
+  const [showXl, setShowXl] = useState(false)
+  const settings = useQuery({ queryKey: ['settings'], queryFn: api.settings })
+  const d = useQuery({
+    queryKey: ['lead', id], queryFn: () => api.lead(id),
+    refetchInterval: (q) => (q.state.data && ['preparing', 'running'].includes(q.state.data.lead.ec_status) ? 2500 : 8000),
+  })
+  const xl = useQuery({ queryKey: ['lead-xl', d.data?.analysis?.id], queryFn: () => api.analysisPreview(d.data!.analysis!.id), enabled: showXl && !!d.data?.analysis && d.data.analysis.status !== 'draft' })
+
+  const refresh = () => { qc.invalidateQueries({ queryKey: ['lead', id] }); qc.invalidateQueries({ queryKey: ['leads'] }); qc.invalidateQueries({ queryKey: ['leads-summary'] }) }
+  const save = useMutation({
+    mutationFn: (b: Partial<Lead>) => api.patchLead(id, b),
+    onSuccess: (r) => { r.warnings.length ? toast(r.warnings.join('. '), 'warn') : toast('Saved', 'ok'); refresh() },
+    onError: (e: Error) => toast(e.message, 'bad'),
+  })
+  const run = useMutation({ mutationFn: () => api.runLeadEc(id), onSuccess: (r) => { toast(r.message, 'ok'); refresh() }, onError: (e: Error) => toast(e.message, 'bad') })
+  const setClass = useMutation({ mutationFn: (c: string) => api.setLeadClass(id, c), onSuccess: () => { toast('Class updated', 'ok'); refresh() }, onError: (e: Error) => toast(e.message, 'bad') })
+
+  if (d.isLoading) return <div className="grid h-60 place-items-center text-brand"><Spinner className="!h-6 !w-6" /></div>
+  if (d.error || !d.data) return <div className="card p-10 text-center"><p className="display text-4xl">Lead not found</p><Link to="/app" className="btn btn-primary mt-6">Back to leads</Link></div>
+
+  const { lead: L, analysis: A, facts, messages, contact } = d.data
+  const sv = (k: keyof Lead) => (v: string) => {
+    const numeric = ['ask_per_sqft', 'extent_sqft', 'landowner_share_pct', 'advance_inr', 'lat', 'lon'].includes(k as string)
+    save.mutate({ [k]: numeric ? (v.trim() === '' ? null : Number(v)) : v } as Partial<Lead>)
+  }
+  const lk = (k: string) => L.edited.includes(k)
+  const val = settings.data?.values ?? {}
+  const good = Number(val['leads.good_max_pct'] ?? 30)
+  const mid = Number(val['leads.mid_max_pct'] ?? 45)
+  const mine = caps.filter((c) => A && c.analysis_id === A.id)
+  const busy = L.ec_status === 'preparing' || L.ec_status === 'running'
+  const canRun = !busy && L.lat != null && L.lon != null
+  const c = CLASS[L.lead_class]
+  const nearest = A?.layouts.filter((l) => l.role !== 'subject') ?? []
+
+  return (
+    <div className="grid gap-6">
+      <div>
+        <Link to="/app" className="mb-4 inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.2em] text-muted hover:text-brand"><ArrowLeft size={13} /> All leads</Link>
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="min-w-0">
+            <div className="mb-3 flex flex-wrap items-center gap-2"><ClassPill cls={L.lead_class} /><EcPill status={L.ec_status} />
+              {L.repeat && <span className="chip !border-warn/40 !bg-warn/10 text-warn"><Repeat size={12} /> Sent {L.offer_count} times</span>}
+              {L.archived && <span className="chip">Archived</span>}</div>
+            <h1 className="display text-5xl leading-[0.95] sm:text-6xl">{L.mediator_name || L.mobile || 'Lead'}</h1>
+            <p className="mt-2 text-muted">{L.mobile}{contact.book_name && contact.book_name !== L.mediator_name ? ` · saved as ${contact.book_name}` : ''}{contact.profile_name ? ` · WhatsApp name ${contact.profile_name}` : ''} · {L.mode || 'mode unknown'}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button className="btn btn-primary" disabled={!canRun || run.isPending} title={canRun ? '' : busy ? 'Already running' : 'Add the pin location first'} onClick={() => run.mutate()}>
+              {run.isPending ? <Spinner /> : L.ec_status === 'review' || L.ec_status === 'failed' ? <RotateCcw size={14} /> : <Play size={14} />}
+              {L.ec_status === 'review' ? 'Run EC again' : L.ec_status === 'failed' ? 'Try again' : 'Run EC analysis'}
+            </button>
+            <button className="btn btn-ghost" onClick={() => save.mutate({ archived: !L.archived }, { onSuccess: () => { if (!L.archived) nav('/app') } })}><Archive size={13} /> {L.archived ? 'Restore' : 'Archive'}</button>
+          </div>
+        </div>
+      </div>
+
+      <div className="grid gap-6 lg:grid-cols-[1.05fr_1fr]">
+        {/* ----------------------------------------------------------- class + EC analysis (right on desktop, first on mobile) */}
+        <div className="grid content-start gap-6 lg:order-2">
+          <section className="card overflow-hidden" style={{ boxShadow: `inset 0 4px 0 ${c.ring}` }}>
+            <div className="p-6">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="label">Class</p>
+                <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Set the class">
+                  {(['good', 'mid', 'bad'] as LeadClass[]).map((k) => (
+                    <button key={k} onClick={() => setClass.mutate(k)} disabled={setClass.isPending} className={clsx('rounded-full border px-3 py-1 font-mono text-[10px] uppercase tracking-[0.12em] transition', L.lead_class === k && L.class_by === 'manual' ? 'border-ink' : 'border-line hover:border-brand/50')} style={{ background: CLASS[k].tint }}>{CLASS[k].label}</button>
+                  ))}
+                  <button onClick={() => setClass.mutate('auto')} disabled={setClass.isPending || !A} title={A ? 'Work it out again from the EC analysis' : 'Needs an EC analysis first'} className="rounded-full border border-line px-3 py-1 font-mono text-[10px] uppercase tracking-[0.12em] text-muted transition hover:border-brand/50 hover:text-ink disabled:opacity-40">Auto</button>
+                </div>
+              </div>
+              <div className="mt-4 flex items-center gap-3"><span className="display text-5xl leading-none">{c.label}</span>{L.class_by === 'manual' && <span className="chip">set by hand</span>}</div>
+              <p className="mt-3 text-sm">{L.class_reason || (A ? 'Will be worked out when the EC analysis finishes.' : L.lat == null ? 'Add the pin location. The EC analysis starts from it, and the class comes from the analysis.' : 'Run the EC analysis to classify this lead.')}</p>
+              {L.ratio_pct != null && (
+                <div className="mt-5"><p className="mb-2 text-xs text-muted">{L.deal_type === 'JV' ? 'Implied land cost' : 'Asking land price'} is <strong className="text-ink">{L.ratio_pct.toFixed(0)}%</strong> of the {inr(L.market_ppsf)} per sqft that nearby plots sell at</p><Gauge ratio={L.ratio_pct} good={good} mid={mid} /></div>
+              )}
+              {L.needs && !L.lead_class && <p className="mt-4 flex items-start gap-2 rounded-xl border border-warn/40 bg-warn/10 p-3 text-xs"><AlertTriangle size={14} className="mt-0.5 shrink-0 text-warn" />{L.needs}</p>}
+              {facts.length > 0 && <ul className="mt-4 grid gap-1.5 text-xs text-muted">{facts.map((f) => <li key={f} className="flex gap-2"><span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-muted" />{f}</li>)}</ul>}
+            </div>
+          </section>
+
+          <section className="card p-6">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="label">EC analysis</p>
+              {A && <Link to={`/app/a/${A.id}`} className="inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.14em] text-brand hover:underline">Open full analysis <ExternalLink size={12} /></Link>}
+            </div>
+            {!A && <p className="mt-3 text-sm text-muted">{L.lat == null ? 'No pin yet. Paste a Google Maps link or the coordinates below.' : L.ec_status === 'failed' ? <span className="text-bad">{L.ec_note}</span> : 'Not started. It will look at layouts registered near the pin and read their Encumbrance Certificates.'}</p>}
+            {A && (
+              <>
+                <p className="mt-2 text-sm">{A.name} · {A.radius_km} km around the pin · {nearest.length} nearby layouts</p>
+                {busy && <ProgressBar value={A.progress} running height={8} className="mt-3" />}
+                {L.ec_status === 'failed' && <p className="mt-3 text-sm text-bad">{L.ec_note || A.error}</p>}
+                {mine.length > 0 && (
+                  <div className="mt-4 rounded-2xl border border-warn/30 bg-warn/[0.07] p-4"><p className="mb-3 text-sm font-semibold text-warn">{mine.length} CAPTCHA{mine.length > 1 ? 's' : ''} waiting for you</p><div className="max-w-[290px]"><CaptchaCard item={mine[0]} /></div></div>
+                )}
+                {nearest.length > 0 && (
+                  <div className="mt-5 overflow-x-auto">
+                    <table className="w-full min-w-[520px] border-collapse">
+                      <thead><tr>{['Nearby layout', 'Km', 'Plots', 'Sold', 'Avg ₹/sqft', 'Last sale'].map((h) => <th key={h} className="th">{h}</th>)}</tr></thead>
+                      <tbody>
+                        {nearest.map((l) => (
+                          <tr key={l.id}><td className="td"><p className="font-semibold">{l.name}</p><p className="text-[11px] text-muted">{l.developer}</p></td>
+                            <td className="td font-mono">{l.distance_km ?? '–'}</td><td className="td font-mono">{num(l.units)}</td><td className="td font-mono">{num(l.sold)}</td>
+                            <td className="td font-mono">{inr(l.avg_ppsf)}</td><td className="td font-mono text-xs">{l.last_sale ?? '–'}</td></tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                {A.series.length > 0 && (
+                  <div className="mt-5">
+                    <p className="label mb-2">Nearby sales per quarter</p>
+                    <ResponsiveContainer width="100%" height={210}>
+                      <ComposedChart data={A.series} margin={{ top: 6, right: 6, left: -12, bottom: 0 }}>
+                        <CartesianGrid strokeDasharray="3 5" stroke="rgb(var(--line))" vertical={false} />
+                        <XAxis dataKey="q" tick={{ fontSize: 10, fill: 'rgb(var(--muted))' }} tickLine={false} axisLine={false} interval="preserveStartEnd" />
+                        <YAxis yAxisId="u" tick={{ fontSize: 10, fill: 'rgb(var(--muted))' }} tickLine={false} axisLine={false} allowDecimals={false} />
+                        <YAxis yAxisId="p" orientation="right" tick={{ fontSize: 10, fill: 'rgb(var(--muted))' }} tickLine={false} axisLine={false} tickFormatter={(v) => `₹${v}`} />
+                        <Tooltip contentStyle={{ borderRadius: 14, border: '1px solid rgb(var(--line))', background: 'rgb(var(--card))', fontSize: 12 }} />
+                        <Bar yAxisId="u" dataKey="units" name="Plots sold" fill="rgb(47 91 255)" radius={[6, 6, 0, 0]} maxBarSize={28} />
+                        <Line yAxisId="p" type="monotone" dataKey="ppsf" name="Middle price / sqft" stroke="rgb(217 119 6)" strokeWidth={2} dot={{ r: 2.5 }} connectNulls />
+                      </ComposedChart>
+                    </ResponsiveContainer>
+                  </div>
+                )}
+                <div className="mt-5 flex flex-wrap gap-2">
+                  {['review', 'done'].includes(A.status) && <a className="btn btn-primary btn-sm" href={api.exportUrl(A.id)} download><Download size={13} /> Excel 2</a>}
+                  {['review', 'done'].includes(A.status) && <button className="btn btn-ghost btn-sm" onClick={() => setShowXl(!showXl)}><Sheet size={13} /> {showXl ? 'Hide' : 'View'} Excel 2</button>}
+                </div>
+              </>
+            )}
+          </section>
+        </div>
+
+        {/* ----------------------------------------------------------- the lead sheet row (editable) + chat */}
+        <div className="grid content-start gap-6 lg:order-1">
+          <section className="card p-6">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2"><p className="label flex items-center gap-2"><FileSpreadsheet size={13} /> This row of the lead sheet</p><span className="text-[11px] text-muted">Saved when you leave a box. A lock means new messages will not change it.</span></div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="Mediator name" value={L.mediator_name} locked={lk('mediator_name')} onSave={sv('mediator_name')} />
+              <Field label="Mobile number" value={L.mobile} onSave={sv('mobile')} mono />
+              <label className="grid gap-1.5"><span className="label">Mediator / owner</span>
+                <select className="input" value={L.party_type} onChange={(e) => sv('party_type')(e.target.value)}><option>Mediator</option><option>Owner</option></select></label>
+              <label className="grid gap-1.5"><span className="label">Mode / source</span>
+                <select className="input" value={L.mode} onChange={(e) => sv('mode')(e.target.value)}><option value="">Not set</option><option>Outbound</option><option>Inbound</option></select></label>
+              <label className="grid gap-1.5"><span className="label flex items-center gap-1.5">OR / JV{lk('deal_type') && <Lock size={10} className="text-brand" />}</span>
+                <select className="input" value={L.deal_type} onChange={(e) => sv('deal_type')(e.target.value)}><option value="">Not stated</option><option value="OR">OR: outright</option><option value="JV">JV: joint venture</option></select></label>
+              <Field label="Land extent" value={L.land_extent} locked={lk('land_extent')} onSave={sv('land_extent')} placeholder="1.25 Acres" help={L.extent_sqft ? `= ${num(L.extent_sqft)} sqft` : undefined} />
+              <Field className="sm:col-span-2" label="Land details (place, landmark, road)" value={L.land_details} locked={lk('land_details')} onSave={sv('land_details')} multiline />
+              <Field label="Road width" value={L.road_width} locked={lk('road_width')} onSave={sv('road_width')} />
+              <Field label="Frontage" value={L.frontage} locked={lk('frontage')} onSave={sv('frontage')} />
+              <Field className="sm:col-span-2" label="Price (outright) or JV ratio and advance" value={L.price_terms} locked={lk('price_terms')} onSave={sv('price_terms')} multiline
+                help={L.deal_type === 'JV' ? undefined : L.ask_per_sqft ? `Read as ${inr(L.ask_per_sqft)} per sqft of land` : 'Type it as the sender wrote it, e.g. “9 cr per acre”. The price per sqft below is worked out from it.'} />
+              {L.deal_type === 'JV'
+                ? <Field label="Landowner's share (%)" value={L.landowner_share_pct} locked={lk('landowner_share_pct')} onSave={sv('landowner_share_pct')} mono help="Needed to classify a JV: which side of the ratio is the landowner's?" />
+                : <Field label="Asking price per sqft (₹)" value={L.ask_per_sqft} locked={lk('ask_per_sqft')} onSave={sv('ask_per_sqft')} mono />}
+              <Field label="Advance (₹)" value={L.advance_inr} locked={lk('advance_inr')} onSave={sv('advance_inr')} mono />
+            </div>
+
+            <div className="mt-5 grid gap-4 rounded-2xl border border-line/70 p-4 sm:grid-cols-2">
+              <Field className="sm:col-span-2" label="Pin location (Google Maps link)" value={L.pin_url} locked={lk('pin_url')} onSave={sv('pin_url')} placeholder="https://maps.app.goo.gl/..." help="Paste the link: the coordinates are read from it." />
+              <Field label="Latitude" value={L.lat} onSave={sv('lat')} mono locked={lk('lat')} />
+              <Field label="Longitude" value={L.lon} onSave={sv('lon')} mono locked={lk('lon')} />
+              <p className="flex items-center gap-2 text-xs text-muted sm:col-span-2"><MapPin size={13} className="text-brand" />{L.lat != null && L.lon != null ? <>Pin from {({ whatsapp_pin: 'a WhatsApp map pin', link: 'the map link', text: 'coordinates in the chat', manual: 'you' } as Record<string, string>)[L.pin_source] ?? 'the chat'}. <a className="font-semibold text-brand underline" href={mapsUrl(L.lat, L.lon)} target="_blank" rel="noreferrer">Open in Google Maps</a></> : 'No pin yet: the EC analysis cannot start without one.'}</p>
+            </div>
+
+            <div className="mt-5 grid gap-4 sm:grid-cols-2">
+              <Field className="sm:col-span-2" label="VC remarks (typed by you)" value={L.vc_remarks} onSave={sv('vc_remarks')} multiline />
+              <Field className="sm:col-span-2" label="Meeting schedule (typed by you)" value={L.meeting_schedule} onSave={sv('meeting_schedule')} placeholder="Meeting fixed on 14-04-2026 at Medavakkam" />
+              <Field className="sm:col-span-2" label="Notes" value={L.notes} onSave={sv('notes')} multiline />
+            </div>
+          </section>
+
+          <section className="card p-6">
+            <div className="mb-4 flex items-center justify-between gap-3"><p className="label">Chat · {messages.length} messages</p><p className="text-[11px] text-muted">Outlined messages were used to fill this lead</p></div>
+            <div className="grid max-h-[620px] gap-2.5 overflow-y-auto pr-1">
+              {messages.map((m, i) => {
+                const day = dayOf(m.ts)
+                const sep = i === 0 || dayOf(messages[i - 1].ts) !== day
+                return (
+                  <Fragment key={m.id}>
+                    {sep && <p className="my-1 text-center font-mono text-[10px] uppercase tracking-[0.18em] text-muted">{new Date(day + 'T00:00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })}</p>}
+                    <Bubble m={m} />
+                  </Fragment>
+                )
+              })}
+              {messages.length === 0 && <p className="text-sm text-muted">No messages stored for this number.</p>}
+            </div>
+          </section>
+        </div>
+      </div>
+
+      {showXl && A && (
+        <section className="card p-6">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><p className="label">Excel 2 · {A.name}</p><a className="btn btn-primary btn-sm" href={api.exportUrl(A.id)} download><Download size={13} /> Download Excel 2</a></div>
+          {xl.isLoading ? <div className="grid h-24 place-items-center text-brand"><Spinner className="!h-5 !w-5" /></div> : xl.data ? <WorkbookView data={xl.data} /> : <p className="text-sm text-muted">Nothing to show yet.</p>}
+        </section>
+      )}
+    </div>
+  )
+}

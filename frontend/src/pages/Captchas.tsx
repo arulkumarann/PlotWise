@@ -29,7 +29,7 @@ export default function Captchas() {
 
       {data.length === 0 ? (
         <Empty icon={<CheckCheck size={26} />} title="Nothing waiting">
-          CAPTCHAs from every running search appear here, one after another. Start a run from an <Link to="/app" className="font-semibold text-brand underline">analysis</Link>.
+          CAPTCHAs from every running search appear here, one after another. Start a run from an <Link to="/app/analyses" className="font-semibold text-brand underline">analysis</Link>.
         </Empty>
       ) : (
         <div className="grid gap-6 md:grid-cols-[1.2fr_1fr]">

@@ -107,6 +107,63 @@ export interface LayoutInput {
   district?: string; rera_no?: string; lat?: number | null; lon?: number | null; survey_numbers?: string[]
 }
 
+// ------------------------------------------------------------------ leads
+export type LeadClass = 'good' | 'mid' | 'bad' | ''
+export type EcStatus = 'none' | 'no_pin' | 'queued' | 'preparing' | 'running' | 'review' | 'failed'
+export interface Lead {
+  id: string; contact: string; created_at: string; updated_at: string; first_msg_at: string | null; last_msg_at: string | null
+  mediator_name: string; mobile: string; party_type: string; mode: string; deal_type: string; land_extent: string; land_details: string
+  road_width: string; frontage: string; price_terms: string; pin_url: string; vc_remarks: string; meeting_schedule: string; notes: string
+  extent_sqft: number | null; ask_per_sqft: number | null; landowner_share_pct: number | null; advance_inr: number | null
+  lat: number | null; lon: number | null; pin_source: string
+  analysis_id: string; ec_status: EcStatus; ec_note: string
+  lead_class: LeadClass; class_by: string; class_reason: string; classified_at: string | null
+  archived: boolean; offer_count: number; msg_count: number; edited: string[]; confidence: number | null
+  class_label: string; repeat: boolean; pin_link: string; analysis_status: string; analysis_progress: number
+  needs: string; ratio_pct: number | null; market_ppsf: number | null
+}
+export interface LeadsSummary {
+  total: number; by_class: Record<string, number>; by_ec: Record<string, number>; by_deal: Record<string, number>
+  repeat: number; new_week: number; archived: number; pending_senders: number
+  extract: { running: boolean; at: string | null; error: string; stats: Record<string, number>; gemini: boolean; auto: boolean }
+  ec_mode: 'queue' | 'auto'; max_parallel_ec: number; rera_layouts: number; messages: number
+  media: { configured: boolean; pending: number; ok: number; expired: number; failed: number; placeholder: number }
+}
+export interface LeadMessage {
+  id: string; direction: 'in' | 'out'; ts: string; type: string; text: string; lat: number | null; lon: number | null
+  media_status: string; media_mime: string; media_error: string; media_url: string; evidence: boolean
+}
+export interface BenchRow { layout: string; distance_km: number | null; price: number | null; last_sale: string | null; counted: boolean; units: number }
+export interface LeadDetail {
+  lead: Lead
+  bench: { market_ppsf: number | null; comparables: number; layouts: number; with_sales: number; units_recent: number; window_quarters: number; rows: BenchRow[] } | null
+  facts: string[]
+  analysis: null | {
+    id: string; name: string; status: string; stage: string; progress: number; error: string; radius_km: number; running: boolean
+    layouts: { id: string; name: string; developer: string; distance_km: number | null; units: number | null; sold: number | null; avg_ppsf: number | null; current_bsp: string; last_sale: string | null; role: string }[]
+    series: { q: string; units: number; ppsf: number | null }[]
+  }
+  contact: { wa_id: string; profile_name: string; book_name: string }
+  messages: LeadMessage[]
+  classes: { cls: LeadClass; label: string; fill: string }[]
+}
+export interface SheetData {
+  columns: { label: string; key: string; width: number }[]
+  rows: { id: string; cls: LeadClass; fill: string; cells: (string | number)[]; analysis_id: string }[]
+  legend: { cls: LeadClass; label: string; fill: string }[]
+}
+export interface WorkbookCell { v: string | number; bg: string | null; b: boolean }
+export interface WorkbookPreview {
+  sheets: { name: string; rows: WorkbookCell[][]; merges: { r: number; c: number; rs: number; cs: number }[]; truncated: boolean; total_rows: number; total_cols: number }[]
+}
+export interface LeadFilters { cls?: string; status?: string; deal?: string; q?: string; archived?: boolean }
+const qs = (f: LeadFilters) => {
+  const p = new URLSearchParams()
+  Object.entries(f).forEach(([k, v]) => { if (v !== undefined && v !== '' && v !== false) p.set(k, String(v)) })
+  const s = p.toString()
+  return s ? `?${s}` : ''
+}
+
 // ------------------------------------------------------------------ calls
 export const api = {
   authStatus: () => req<{ required: boolean; authenticated: boolean }>('/api/auth/status'),
@@ -142,6 +199,18 @@ export const api = {
   },
   ecFileUrl: (taskId: string) => withToken(`${API}/api/ec-files/${taskId}`),
   exportUrl: (id: string) => withToken(`${API}/api/analyses/${id}/export.xlsx`),
+
+  leads: (f: LeadFilters = {}) => req<Lead[]>(`/api/leads${qs(f)}`),
+  leadsSummary: () => req<LeadsSummary>('/api/leads/summary'),
+  leadsSheet: (f: LeadFilters = {}) => req<SheetData>(`/api/leads/preview${qs(f)}`),
+  leadsExportUrl: (f: LeadFilters = {}) => withToken(`${API}/api/leads/export.xlsx${qs(f)}`),
+  extractLeads: () => req<{ ok: boolean }>('/api/leads/extract', { method: 'POST' }),
+  lead: (id: string) => req<LeadDetail>(`/api/leads/${id}`),
+  patchLead: (id: string, b: Partial<Lead>) => req<{ lead: Lead; warnings: string[] }>(`/api/leads/${id}`, { method: 'PATCH', body: body(b) }),
+  runLeadEc: (id: string) => req<{ ok: boolean; message: string }>(`/api/leads/${id}/ec`, { method: 'POST' }),
+  setLeadClass: (id: string, cls: string, reason = '') => req<{ lead: Lead }>(`/api/leads/${id}/class`, { method: 'POST', body: body({ cls, reason }) }),
+  analysisPreview: (id: string) => req<WorkbookPreview>(`/api/analyses/${id}/preview`),
+  mediaUrl: (path: string) => withToken(`${API}${path}`),
 
   captchas: () => req<CaptchaItem[]>('/api/captchas'),
   captchaImage: (id: string, nonce: string | number = '') => withToken(`${API}/api/captchas/${id}/image${nonce !== '' ? `?k=${nonce}` : ''}`),

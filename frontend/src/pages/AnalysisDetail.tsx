@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { AnimatePresence, motion } from 'framer-motion'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, BarChart3, Download, FileText, ListChecks, Map, Play, RefreshCw, Square, Table2, Trash2, Wand2 } from 'lucide-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ArrowLeft, BarChart3, Download, FileSpreadsheet, FileText, ListChecks, Map, Play, RefreshCw, Square, Table2, Trash2, Wand2 } from 'lucide-react'
 import clsx from 'clsx'
 import { api } from '../lib/api'
 import { STATUS } from '../lib/format'
@@ -15,6 +15,7 @@ import { PlanTab } from '../components/analysis/PlanTab'
 import { FinalList } from '../components/analysis/FinalList'
 import { EntriesTab } from '../components/analysis/EntriesTab'
 import { ChartsTab } from '../components/analysis/ChartsTab'
+import { WorkbookView } from '../components/leads/bits'
 
 const TABS = [
   { id: 'progress', label: 'Progress', icon: ListChecks },
@@ -22,8 +23,24 @@ const TABS = [
   { id: 'list', label: 'Final list', icon: Table2 },
   { id: 'entries', label: 'EC rows', icon: FileText },
   { id: 'charts', label: 'Charts', icon: BarChart3 },
+  { id: 'excel', label: 'Excel', icon: FileSpreadsheet },
 ] as const
 type Tab = (typeof TABS)[number]['id']
+
+/** Excel 2 read in the browser (the same file the Excel button downloads). */
+function ExcelTab({ id, hasData }: { id: string; hasData: boolean }) {
+  const { data, isLoading, error } = useQuery({ queryKey: ['preview', id], queryFn: () => api.analysisPreview(id), enabled: hasData })
+  if (!hasData) return <p className="text-sm text-muted">The Excel is built once the EC searches have produced data.</p>
+  if (isLoading) return <div className="grid h-40 place-items-center text-brand"><Spinner className="!h-6 !w-6" /></div>
+  if (error || !data) return <p className="text-sm text-bad">{(error as Error)?.message ?? 'Could not load the Excel preview'}</p>
+  return (
+    <div>
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><p className="text-sm text-muted">Exactly what the download contains. Sheets: the quarterly analysis, every EC row, and where each fact came from.</p>
+        <a className="btn btn-primary btn-sm" href={api.exportUrl(id)} download><Download size={13} /> Download Excel</a></div>
+      <WorkbookView data={data} />
+    </div>
+  )
+}
 
 export default function AnalysisDetail() {
   const { id = '' } = useParams()
@@ -51,13 +68,13 @@ export default function AnalysisDetail() {
   const run = useMutation(act(() => api.run(id), 'Run started. CAPTCHAs will appear as searches reach them'))
   const cancel = useMutation(act(() => api.cancel(id), 'Cancelling…'))
   const recompute = useMutation(act(() => api.recompute(id), 'Recomputed with your current settings'))
-  const del = useMutation({ mutationFn: () => api.deleteAnalysis(id), onSuccess: () => { qc.invalidateQueries({ queryKey: ['analyses'] }); nav('/app') } })
+  const del = useMutation({ mutationFn: () => api.deleteAnalysis(id), onSuccess: () => { qc.invalidateQueries({ queryKey: ['analyses'] }); nav('/app/analyses') } })
 
   const mine = useMemo(() => caps.filter((c) => c.analysis_id === id), [caps, id])
   const lastMsg = events.length ? events[events.length - 1] : null
 
   if (isLoading) return <div className="grid h-60 place-items-center text-brand"><Spinner className="!h-6 !w-6" /></div>
-  if (error || !detail) return <div className="card p-10 text-center"><p className="display text-4xl">Not found</p><p className="mt-2 text-muted">{(error as Error)?.message}</p><Link to="/app" className="btn btn-primary mt-6">Back to analyses</Link></div>
+  if (error || !detail) return <div className="card p-10 text-center"><p className="display text-4xl">Not found</p><p className="mt-2 text-muted">{(error as Error)?.message}</p><Link to="/app/analyses" className="btn btn-primary mt-6">Back to analyses</Link></div>
 
   const a = { ...detail.analysis, ...(live ? { status: live.status, stage: live.stage, progress: live.progress, stage_progress: live.stage_progress, error: live.error } : {}) }
   const busy = a.status === 'preparing' || a.status === 'running'
@@ -69,7 +86,7 @@ export default function AnalysisDetail() {
   return (
     <div className="grid gap-7">
       <div>
-        <Link to="/app" className="mb-4 inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.2em] text-muted hover:text-brand"><ArrowLeft size={13} /> All analyses</Link>
+        <Link to="/app/analyses" className="mb-4 inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.2em] text-muted hover:text-brand"><ArrowLeft size={13} /> All analyses</Link>
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0">
             <div className="mb-3 flex items-center gap-3"><StatusBadge status={a.status} /><span className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-muted"><span className={clsx('h-1.5 w-1.5 rounded-full', connected ? 'bg-ok' : 'bg-muted/50')} />{connected ? 'live' : 'offline'}</span></div>
@@ -157,6 +174,7 @@ export default function AnalysisDetail() {
             {current === 'list' && <FinalList detail={detail} />}
             {current === 'entries' && <EntriesTab detail={detail} />}
             {current === 'charts' && <ChartsTab detail={detail} />}
+            {current === 'excel' && <ExcelTab id={id} hasData={hasData} />}
           </motion.div>
         </AnimatePresence>
       </div>

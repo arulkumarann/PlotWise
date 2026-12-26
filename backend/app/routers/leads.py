@@ -21,6 +21,7 @@ from ..settings_schema import effective
 router = APIRouter(prefix="/api/leads", tags=["leads"])
 
 CLASSES = ("good", "mid", "bad")
+CLASS_INPUTS = {"deal_type", "ask_per_sqft", "landowner_share_pct", "road_width", "price_terms", "land_extent", "extent_sqft"}  # what the class is worked out from
 SHEET_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
@@ -261,7 +262,8 @@ def patch(lid: str, body: LeadPatch, db: Session = Depends(get_db)):
         warnings.append("The pin changed: press Run EC to analyse the new place")
     if not L.analysis_id and L.ec_status in ("none", "no_pin", "queued"):
         L.ec_status = "queued" if L.lat is not None and L.lon is not None else "no_pin"
-    if L.analysis_id and L.class_by != "manual" and L.ec_status == "review":
+    affects_class = bool(set(data) & CLASS_INPUTS)  # remarks, meeting notes and the like leave the class (and Gemini's sentence) alone
+    if affects_class and L.analysis_id and L.class_by != "manual" and L.ec_status == "review":
         lead_class.classify_lead(db, L, explain=lambda p, m: "")  # the rule text, no Gemini call on every edit
     db.commit()
     a = db.get(Analysis, L.analysis_id) if L.analysis_id else None
