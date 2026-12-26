@@ -1,3 +1,5 @@
+import { announceSignedOut, clearToken, getToken, withToken } from './auth'
+
 export const API = ((import.meta.env.VITE_API_URL as string | undefined) ?? '').replace(/\/$/, '')
 
 export class ApiError extends Error {
@@ -10,12 +12,18 @@ export class ApiError extends Error {
 
 async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' }
+  const token = getToken()
+  if (token) headers.Authorization = `Bearer ${token}`
   if (init.body && !(init.body instanceof FormData)) headers['Content-Type'] = 'application/json'
   let res: Response
   try {
     res = await fetch(API + path, { ...init, headers: { ...headers, ...(init.headers as Record<string, string>) } })
   } catch {
     throw new ApiError('Cannot reach the server. Is the backend running?', 0)
+  }
+  if (res.status === 401 && path !== '/api/auth/login') {
+    clearToken()
+    announceSignedOut()
   }
   if (!res.ok) {
     let msg = res.statusText
@@ -101,6 +109,9 @@ export interface LayoutInput {
 
 // ------------------------------------------------------------------ calls
 export const api = {
+  authStatus: () => req<{ required: boolean; authenticated: boolean }>('/api/auth/status'),
+  login: (username: string, password: string) =>
+    req<{ token: string; required: boolean }>('/api/auth/login', { method: 'POST', body: body({ username, password }) }),
   meta: () => req<Meta>('/api/meta'),
   settings: () => req<{ schema: SettingSpec[]; values: Record<string, unknown> }>('/api/settings'),
   saveSettings: (v: Record<string, unknown>) => req<{ schema: SettingSpec[]; values: Record<string, unknown> }>('/api/settings', { method: 'PUT', body: body(v) }),
@@ -129,11 +140,11 @@ export const api = {
     f.append('file', file)
     return req<{ entries: number; village: string; sro: string }>(`/api/layouts/${layoutId}/ec-upload`, { method: 'POST', body: f })
   },
-  ecFileUrl: (taskId: string) => `${API}/api/ec-files/${taskId}`,
-  exportUrl: (id: string) => `${API}/api/analyses/${id}/export.xlsx`,
+  ecFileUrl: (taskId: string) => withToken(`${API}/api/ec-files/${taskId}`),
+  exportUrl: (id: string) => withToken(`${API}/api/analyses/${id}/export.xlsx`),
 
   captchas: () => req<CaptchaItem[]>('/api/captchas'),
-  captchaImage: (id: string) => `${API}/api/captchas/${id}/image`,
+  captchaImage: (id: string, nonce: string | number = '') => withToken(`${API}/api/captchas/${id}/image${nonce !== '' ? `?k=${nonce}` : ''}`),
   solve: (id: string, text: string) => req<{ ok: boolean }>(`/api/captchas/${id}/solve`, { method: 'POST', body: body({ text }) }),
   refreshCaptcha: (id: string) => req<{ ok: boolean }>(`/api/captchas/${id}/refresh`, { method: 'POST' }),
   skipCaptcha: (id: string) => req<{ ok: boolean }>(`/api/captchas/${id}/skip`, { method: 'POST' }),

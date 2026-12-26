@@ -547,7 +547,7 @@ def build_tasks(analysis_id: str, s: dict[str, Any]) -> list[str]:
                         db.flush()
                     keep.add(t.id)
         for t in db.query(ECTask).filter_by(analysis_id=analysis_id).all():
-            if t.id not in keep:
+            if t.id not in keep and not t.signature.startswith("upload-"):  # an uploaded EC is not part of the plan: never drop it
                 db.delete(t)
     return sorted(keep)
 

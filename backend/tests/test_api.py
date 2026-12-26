@@ -442,3 +442,22 @@ def test_ec_file_endpoint_refuses_unknown_tasks_and_paths_outside_the_ec_folder(
 
 def test_gemini_web_search_is_off_by_default(client):
     assert client.get("/api/settings").json()["values"]["sources.gemini_search"] is False
+
+
+def test_pressing_run_keeps_an_uploaded_ec_and_its_view_link(client, monkeypatch):
+    """build_tasks drops searches that are no longer in the plan: it must not drop an uploaded EC."""
+    from app.routers import analyses as analyses_router
+    from app.settings_schema import DEFAULTS
+
+    monkeypatch.setattr(analyses_router, "parse_ec_pdf", lambda _data: parse_ec_rows(sample_rows()))
+    d = make_analysis(client)
+    aid, lid = d["analysis"]["id"], d["layouts"][0]["id"]
+    assert client.post(f"/api/layouts/{lid}/ec-upload", files={"file": ("my-ec.pdf", b"%PDF-1.4 fake", "application/pdf")}).status_code == 200
+    before = [t for t in client.get(f"/api/analyses/{aid}").json()["tasks"] if t["has_pdf"]]
+    assert len(before) == 1
+
+    pipeline.build_tasks(aid, DEFAULTS)  # what Run does first
+
+    after = [t for t in client.get(f"/api/analyses/{aid}").json()["tasks"] if t["has_pdf"]]
+    assert [t["id"] for t in after] == [before[0]["id"]]
+    assert client.get(f"/api/ec-files/{after[0]['id']}").status_code == 200

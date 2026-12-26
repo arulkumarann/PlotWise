@@ -16,11 +16,6 @@ from ..settings_schema import SCHEMA, effective, reset_values, save_values
 router = APIRouter(prefix="/api", tags=["meta"])
 
 
-@router.get("/health")
-def health():
-    return {"ok": True}
-
-
 @router.get("/meta")
 def meta():
     e = env()

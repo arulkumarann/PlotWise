@@ -5,6 +5,7 @@ import os
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -32,7 +33,14 @@ class Env(BaseSettings):
     database_url: str = f"sqlite:///{(ROOT / 'data' / 'plotwise.db').as_posix()}"
     data_dir: Path = ROOT / "data"
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8000"
+    cors_origin_regex: str = ""  # e.g. https://.*\\.vercel\\.app$ : every Vercel address, so a new deployment URL needs no change here
     headless: bool = True
+
+    # Sign-in for a hosted copy: one shared username/password. Leave empty locally and the app stays open.
+    auth_user: str = Field(default="", validation_alias="PLOTWISE_USER")
+    auth_password: str = Field(default="", validation_alias="PLOTWISE_PASSWORD")
+    auth_secret: str = Field(default="", validation_alias="PLOTWISE_SECRET")  # optional; derived from the password if empty
+    auth_token_days: int = Field(default=14, validation_alias="PLOTWISE_TOKEN_DAYS")
 
     @classmethod
     def settings_customise_sources(

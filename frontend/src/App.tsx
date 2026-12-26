@@ -1,6 +1,7 @@
 import { lazy, Suspense } from 'react'
 import { Link, Route, Routes } from 'react-router-dom'
 import { AppShell } from './components/AppShell'
+import { AuthGate } from './components/AuthGate'
 import { Spinner } from './components/ui'
 import Landing from './pages/Landing'
 
@@ -20,7 +21,7 @@ export default function App() {
     <Suspense fallback={<Loading />}>
       <Routes>
         <Route path="/" element={<Landing />} />
-        <Route path="/app" element={<AppShell />}>
+        <Route path="/app" element={<AuthGate><AppShell /></AuthGate>}>
           <Route index element={<Analyses />} />
           <Route path="new" element={<NewAnalysis />} />
           <Route path="a/:id" element={<AnalysisDetail />} />

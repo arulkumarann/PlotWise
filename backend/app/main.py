@@ -3,11 +3,12 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from . import auth
 from .config import ROOT, env
 from .db import init_db
 from .routers import analyses, captchas, meta
@@ -21,17 +22,29 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="PlotWise API", version="1.0.0", lifespan=lifespan)
+_open = not auth.enabled()  # the API docs list every route, so they are only served when sign-in is off
+app = FastAPI(title="PlotWise API", version="1.0.0", lifespan=lifespan,
+              docs_url="/docs" if _open else None, redoc_url=None, openapi_url="/openapi.json" if _open else None)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=env().cors_list,
+    allow_origin_regex=env().cors_origin_regex or None,
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
-app.include_router(meta.router)
-app.include_router(analyses.router)
-app.include_router(captchas.router)
+
+
+@app.get("/api/health", tags=["meta"])
+def health():
+    return {"ok": True}
+
+
+_guard = [Depends(auth.require_auth)]
+app.include_router(auth.router)
+app.include_router(meta.router, dependencies=_guard)
+app.include_router(analyses.router, dependencies=_guard)
+app.include_router(captchas.router, dependencies=_guard)
 
 # Optional: serve the built frontend from the same process (handy locally; deploy it separately in production)
 _dist = Path(ROOT / "frontend" / "dist")

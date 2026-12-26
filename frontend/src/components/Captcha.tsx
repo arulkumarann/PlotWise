@@ -49,7 +49,7 @@ export function CaptchaCard({ item, large = false }: { item: CaptchaItem; large?
         {item.attempt > 1 && <p className="mt-1 text-xs text-warn">Attempt {item.attempt}: the last answer was rejected</p>}
       </div>
       <div className="grid place-items-center rounded-2xl border border-line bg-white p-3">
-        <img key={imgKey} src={api.captchaImage(item.id) + `?k=${imgKey}`} alt="CAPTCHA" className="rounded-lg" style={{ width: large ? 360 : 240, imageRendering: 'auto' }} />
+        <img key={imgKey} src={api.captchaImage(item.id, imgKey)} alt="CAPTCHA" className="rounded-lg" style={{ width: large ? 360 : 240, imageRendering: 'auto' }} />
       </div>
       <input
         ref={input}

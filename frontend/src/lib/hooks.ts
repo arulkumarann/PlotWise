@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { API, api, type LiveState, type LogEvent } from './api'
+import { withToken } from './auth'
 
 const ACTIVE = new Set(['preparing', 'running'])
 
@@ -51,7 +52,7 @@ export function useAnalysisStream(id: string | undefined) {
       setEvents((prev) => [...prev.slice(-399), e])
     }
     const open = () => {
-      es = new EventSource(`${API}/api/analyses/${id}/events?since=${lastId.current}`)
+      es = new EventSource(withToken(`${API}/api/analyses/${id}/events?since=${lastId.current}`))
       es.onopen = () => setConnected(true)
       es.addEventListener('log', (m) => push(JSON.parse((m as MessageEvent).data)))
       es.addEventListener('state', (m) => {

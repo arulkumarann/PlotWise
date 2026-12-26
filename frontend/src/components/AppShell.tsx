@@ -1,7 +1,8 @@
 import { AnimatePresence, motion } from 'framer-motion'
-import { Database, KeyRound, LayoutList, Plus, Settings as Cog, WifiOff } from 'lucide-react'
+import { Database, KeyRound, LayoutList, LogOut, Plus, Settings as Cog, WifiOff } from 'lucide-react'
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
 import clsx from 'clsx'
+import { announceSignedOut, clearToken, getToken } from '../lib/auth'
 import { useCaptchaAlerts, useCaptchas, useOnline } from '../lib/hooks'
 import { CaptchaDock } from './Captcha'
 import { InstallButton, Logo, ThemeToggle } from './ui'
@@ -43,6 +44,9 @@ export function AppShell() {
           <div className="ml-auto flex items-center gap-2 md:ml-0">
             <InstallButton className="hidden sm:inline-flex" />
             <ThemeToggle />
+            {getToken() && (
+              <button className="btn btn-ghost btn-sm" title="Sign out" aria-label="Sign out" onClick={() => { clearToken(); announceSignedOut() }}><LogOut size={14} /></button>
+            )}
             <Link to="/app/new" className="btn btn-primary btn-sm hidden sm:inline-flex"><Plus size={14} /> New analysis</Link>
           </div>
         </div>
