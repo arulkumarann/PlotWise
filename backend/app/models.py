@@ -276,3 +276,66 @@ class WaMessage(Base):
     lat: Mapped[float | None] = mapped_column(Float, nullable=True)
     lon: Mapped[float | None] = mapped_column(Float, nullable=True)
     extract_status: Mapped[str] = mapped_column(String(8), default="pending")  # for the lead extractor (next step)
+
+
+# ---------------------------------------------------------------- Leads (Phase 1: WhatsApp messages -> one row per land offer)
+class Lead(Base):
+    """One land offer found in a WhatsApp conversation: the client's lead-sheet columns, plus its EC analysis and class.
+
+    A sender can make several offers (several rows). `edited` lists the fields a person changed by hand: a later
+    re-extraction never overwrites those.
+    """
+
+    __tablename__ = "leads"
+    __table_args__ = (Index("ix_leads_class", "lead_class"),)
+
+    id: Mapped[str] = mapped_column(String(16), primary_key=True, default=uid)
+    contact: Mapped[str] = mapped_column(String(80), index=True)  # the sender's WhatsApp number (digits)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
+    first_msg_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_msg_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    # --- the lead-sheet columns
+    mediator_name: Mapped[str] = mapped_column(String(200), default="")
+    mobile: Mapped[str] = mapped_column(String(40), default="")
+    party_type: Mapped[str] = mapped_column(String(12), default="Mediator")  # Mediator | Owner
+    mode: Mapped[str] = mapped_column(String(12), default="")  # Outbound (Subham wrote first) | Inbound
+    deal_type: Mapped[str] = mapped_column(String(4), default="")  # OR (outright) | JV (joint venture) | "" unknown
+    land_extent: Mapped[str] = mapped_column(String(80), default="")  # as stated: "1.25 Acres", "8 grounds"
+    land_details: Mapped[str] = mapped_column(Text, default="")  # place, landmark, road name, remarks
+    road_width: Mapped[str] = mapped_column(String(60), default="")
+    frontage: Mapped[str] = mapped_column(String(60), default="")
+    price_terms: Mapped[str] = mapped_column(Text, default="")  # outright price, or JV ratio and advance, as stated
+    pin_url: Mapped[str] = mapped_column(String(500), default="")
+    vc_remarks: Mapped[str] = mapped_column(Text, default="")  # typed in the app, never from chat
+    meeting_schedule: Mapped[str] = mapped_column(String(200), default="")  # typed in the app, never from chat
+    notes: Mapped[str] = mapped_column(Text, default="")
+
+    # --- numbers the code works out from the extracted fields (these feed the classification)
+    extent_sqft: Mapped[float | None] = mapped_column(Float, nullable=True)
+    ask_per_sqft: Mapped[float | None] = mapped_column(Float, nullable=True)  # OR: asking land price per sqft
+    landowner_share_pct: Mapped[float | None] = mapped_column(Float, nullable=True)  # JV: the landowner's share of the plots
+    advance_inr: Mapped[float | None] = mapped_column(Float, nullable=True)
+    lat: Mapped[float | None] = mapped_column(Float, nullable=True)
+    lon: Mapped[float | None] = mapped_column(Float, nullable=True)
+    pin_source: Mapped[str] = mapped_column(String(16), default="")  # whatsapp_pin | link | text | manual
+
+    # --- EC analysis and class
+    analysis_id: Mapped[str] = mapped_column(String(16), default="", index=True)
+    # none | no_pin | queued | preparing | running | review | failed
+    ec_status: Mapped[str] = mapped_column(String(12), default="none")
+    ec_note: Mapped[str] = mapped_column(Text, default="")
+    lead_class: Mapped[str] = mapped_column(String(8), default="")  # good | mid | bad | "" (not classified)
+    class_by: Mapped[str] = mapped_column(String(8), default="")  # auto | manual
+    class_reason: Mapped[str] = mapped_column(Text, default="")
+    class_metrics: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    classified_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    # --- bookkeeping
+    offer_count: Mapped[int] = mapped_column(Integer, default=1)  # how many times this same offer was sent
+    msg_count: Mapped[int] = mapped_column(Integer, default=0)
+    evidence: Mapped[list[str]] = mapped_column(JSON, default=list)  # wa_messages ids the fields were read from
+    edited: Mapped[list[str]] = mapped_column(JSON, default=list)  # fields changed by hand
+    confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    extract_model: Mapped[str] = mapped_column(String(60), default="")

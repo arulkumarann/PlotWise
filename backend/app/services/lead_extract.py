@@ -1,0 +1,328 @@
+"""WhatsApp messages -> leads. Gemini reads one sender's chat and lists the land offers in it; this module does everything
+else in plain code: units, prices, the JV share, the map pin, matching an offer to a lead already stored, and never touching a
+field a person edited by hand.
+
+Nothing here sends a message. Only the stored copies of messages are read.
+"""
+from __future__ import annotations
+
+import threading
+import time
+from datetime import datetime, timedelta
+from difflib import SequenceMatcher
+from typing import Any, Callable
+
+from sqlalchemy.orm import Session
+
+from ..config import env
+from ..db import session_scope
+from ..models import Lead, WaContact, WaMessage, now
+from ..settings_schema import effective
+from . import gemini, lead_fields as F, maplink
+
+_lock = threading.Lock()
+_FAIL: dict[str, float] = {}  # sender -> when the last attempt failed
+RETRY_AFTER_S = 15 * 60
+LAST: dict[str, Any] = {"running": False, "at": None, "error": "", "stats": {}}
+
+# fields the extractor fills; anything in lead.edited is left alone
+AUTO_FIELDS = ("mediator_name", "party_type", "deal_type", "land_extent", "land_details", "road_width", "frontage",
+               "price_terms", "pin_url", "extent_sqft", "ask_per_sqft", "landowner_share_pct", "advance_inr", "lat", "lon", "pin_source")
+EDITABLE = ("mediator_name", "mobile", "party_type", "mode", "deal_type", "land_extent", "land_details", "road_width", "frontage",
+            "price_terms", "pin_url", "vc_remarks", "meeting_schedule", "notes", "extent_sqft", "ask_per_sqft",
+            "landowner_share_pct", "advance_inr", "lat", "lon")
+
+
+# ------------------------------------------------------------------ transcript
+def _line(n: int, m: WaMessage) -> str:
+    who = "SUBHAM" if m.direction == "out" else "SENDER"
+    when = m.ts.strftime("%d %b %Y %H:%M")
+    t = m.type
+    if t == "location":
+        body = f"[map pin {m.lat:.6f}, {m.lon:.6f}] {m.text}".strip() if m.lat is not None and m.lon is not None else f"[map pin] {m.text}"
+    elif t == "image":
+        body = f"[photo] {m.text}".strip()
+    elif t == "audio":
+        body = "[voice note, not read]"
+    elif t == "video":
+        body = f"[video] {m.text}".strip()
+    elif t == "document":
+        body = f"[document: {m.text}]" if m.text else "[document]"
+    elif t in ("media_placeholder", "unsupported"):
+        body = "[media that did not arrive]"
+    elif t == "sticker":
+        body = "[sticker]"
+    else:
+        body = m.text
+    return f"#{n} [{when}] {who}: {body}"
+
+
+def transcript(db: Session, contact: str, limit: int) -> tuple[str, dict[int, WaMessage]]:
+    msgs = db.query(WaMessage).filter_by(contact=contact).order_by(WaMessage.ts.desc(), WaMessage.created_at.desc()).limit(limit).all()
+    msgs.reverse()
+    by_no = {i: m for i, m in enumerate(msgs, 1)}
+    text = "\n".join(_line(i, m) for i, m in by_no.items() if m.type != "sticker")
+    return text[-14000:], by_no  # keep the latest part if a chat is huge
+
+
+PROMPT = """You read a WhatsApp chat between SUBHAM, who buys land for a real-estate developer in Tamil Nadu, India, and one SENDER (a mediator/broker or a land owner).
+Messages may be in English, Tamil or mixed (Tanglish). Numbers like #12 identify messages.
+
+Find every DISTINCT piece of land the SENDER offers to SUBHAM. Ignore greetings, small talk and anything that is not a land offer.
+If nothing is offered, return {"sender": {"name": null, "is_owner": null}, "offers": []}.
+
+Rules:
+- Use only what the chat says. Never guess and never calculate: copy numbers as written and give the unit separately. Use null for anything not stated.
+- One offer per distinct land. A later message that corrects a price or adds details belongs to the same offer. Messages from SUBHAM are questions or negotiation, so do not read his numbers as an offer.
+- Copy any Google Maps link exactly. A line like "[map pin 12.9, 80.1]" is a pin the sender dropped: give its message number in pin_message.
+- "ground" = 2400 sqft, "cent" and "acre" are land units, "crore"/"lakh" are money scales: give the unit and scale as words, do not convert.
+- landowner_share_pct only if the chat says outright which side of a ratio belongs to the landowner. Otherwise null.
+
+Return ONLY this JSON:
+{"sender": {"name": string|null, "is_owner": true|false|null},
+ "offers": [{
+   "evidence": [message numbers the facts come from],
+   "land_details": string|null,        // place, village, landmark, road name, any remark about the land (English, keep names as written)
+   "extent_value": number|null, "extent_unit": "acre"|"cent"|"ground"|"sqft"|"sqm"|"hectare"|null, "extent_text": string|null,
+   "deal_type": "OR"|"JV"|null,        // OR = outright sale, JV = joint venture / development share
+   "price_text": string|null,          // the price, or ratio and advance, as the sender wrote it
+   "price_amount": number|null, "price_scale": "crore"|"lakh"|"thousand"|"rupee"|null,
+   "price_basis": "per_acre"|"per_ground"|"per_cent"|"per_sqft"|"total"|null,
+   "advance_amount": number|null, "advance_scale": "crore"|"lakh"|"thousand"|"rupee"|null,
+   "landowner_share_pct": number|null,
+   "road_width_text": string|null, "frontage_text": string|null,
+   "map_link": string|null, "pin_message": number|null,
+   "confidence": number}]}
+
+CHAT:
+"""
+
+
+def _ask(prompt: str, model: str) -> Any:
+    text, _ = gemini._generate(prompt, model, search=False, json_mode=True, temperature=0.0)
+    return gemini.extract_json(text)
+
+
+# ------------------------------------------------------------------ one offer -> lead fields
+def _clean(v: Any) -> str:
+    return " ".join(str(v).split()) if v not in (None, "") else ""
+
+
+def _num(v: Any) -> float | None:
+    try:
+        return float(v) if v not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def normalize(raw: dict[str, Any], by_no: dict[int, WaMessage], settings: dict[str, Any],
+              resolver: Callable[[str], tuple[Any, str, str]] = maplink.pin_for) -> dict[str, Any]:
+    ev_nos = [n for n in (raw.get("evidence") or []) if isinstance(n, int) and n in by_no]
+    ev = [by_no[n] for n in ev_nos]
+    out: dict[str, Any] = {"evidence_msgs": ev}
+
+    # extent
+    sq = F.extent_to_sqft(raw.get("extent_value"), raw.get("extent_unit"))
+    ext_text = _clean(raw.get("extent_text"))
+    if not ext_text and raw.get("extent_value") and raw.get("extent_unit"):
+        ext_text = f"{raw['extent_value']} {raw['extent_unit']}"
+    if sq is None and ext_text:
+        sq = F.parse_extent(ext_text)
+    out["land_extent"], out["extent_sqft"] = ext_text, sq
+
+    # price / JV
+    price_text = _clean(raw.get("price_text"))
+    deal = str(raw.get("deal_type") or "").upper()
+    deal = deal if deal in ("OR", "JV") else ""
+    ratio = F.parse_ratio(price_text)
+    ask = F.ask_per_sqft(F.amount_to_inr(raw.get("price_amount"), raw.get("price_scale")), raw.get("price_basis"), sq)
+    advance = F.amount_to_inr(raw.get("advance_amount"), raw.get("advance_scale"))
+    if ask is None and price_text and deal != "JV":
+        ask2, adv2 = F.parse_price(price_text, sq)
+        ask, advance = ask2, advance or adv2
+    elif advance is None and price_text:
+        advance = F.parse_price(price_text, sq)[1]
+    if not deal:
+        deal = "JV" if ratio else ("OR" if ask else "")
+    out["deal_type"], out["price_terms"], out["advance_inr"] = deal, price_text, advance
+    out["ask_per_sqft"] = ask if deal != "JV" else None
+    out["landowner_share_pct"] = F.landowner_share(ratio, str(settings.get("leads.jv_ratio_order", "ask")), raw.get("landowner_share_pct")) if deal == "JV" else None
+
+    out["land_details"] = _clean(raw.get("land_details"))
+    out["road_width"] = _clean(raw.get("road_width_text"))
+    out["frontage"] = _clean(raw.get("frontage_text"))
+    out["confidence"] = _num(raw.get("confidence"))
+
+    # pin: a WhatsApp map pin beats a link beats coordinates typed in the text
+    out.update(lat=None, lon=None, pin_url="", pin_source="")
+    pm = raw.get("pin_message")
+    pin_msg = by_no.get(pm) if isinstance(pm, int) else None
+    if pin_msg is None or pin_msg.lat is None:
+        pin_msg = next((m for m in reversed(ev) if m.type == "location" and m.lat is not None), None)
+    link = _clean(raw.get("map_link"))
+    if pin_msg is not None and pin_msg.lat is not None and pin_msg.lon is not None:
+        out.update(lat=round(pin_msg.lat, 6), lon=round(pin_msg.lon, 6), pin_source="whatsapp_pin", pin_url=link)
+    else:
+        text = " ".join([link] + [m.text for m in ev if m.text] + [out["land_details"]])
+        pin, used, _why = resolver(text)
+        if pin is not None:
+            out.update(lat=pin.lat, lon=pin.lon, pin_source="link" if pin.source == "link" else "text", pin_url=used or link)
+        else:
+            out["pin_url"] = link or used
+    return out
+
+
+# ------------------------------------------------------------------ matching and merging
+def _norm(s: str) -> str:
+    return " ".join("".join(c.lower() if c.isalnum() else " " for c in (s or "")).split())
+
+
+def _km(a: Lead, b: dict[str, Any]) -> float | None:
+    if a.lat is None or a.lon is None or b.get("lat") is None or b.get("lon") is None:
+        return None
+    from .tnrera import haversine_km
+    return haversine_km(a.lat, a.lon, b["lat"], b["lon"])
+
+
+def find_match(leads: list[Lead], n: dict[str, Any], ev_ids: list[str] | None = None) -> Lead | None:
+    """The stored lead this offer is about, if any. Messages already used by a lead are the strongest sign (it survives a
+    person editing the lead's text); then the same pin; then the same wording or the same size and similar wording."""
+    for L in leads:
+        if ev_ids and set(ev_ids) & set(L.evidence or []):
+            return L
+    for L in leads:
+        d = _km(L, n)
+        if d is not None:
+            if d <= 0.15:
+                return L
+            continue  # both have a pin and they are far apart: a different land
+        a, b = _norm(L.land_details), _norm(n.get("land_details", ""))
+        sim = SequenceMatcher(None, a, b).ratio() if a and b else 0.0
+        if sim >= 0.75:
+            return L
+        e1, e2 = L.extent_sqft, n.get("extent_sqft")
+        if e1 and e2 and abs(e1 - e2) / max(e1, e2) <= 0.02 and sim >= 0.45 and (not L.deal_type or not n.get("deal_type") or L.deal_type == n["deal_type"]):
+            return L
+    return None
+
+
+def _apply(L: Lead, n: dict[str, Any]) -> None:
+    locked = set(L.edited or [])
+    for k in AUTO_FIELDS:
+        v = n.get(k)
+        if k in locked or v in (None, ""):
+            continue
+        setattr(L, k, v)
+
+
+def upsert(db: Session, contact: str, n: dict[str, Any], settings: dict[str, Any], contact_row: WaContact | None,
+           first_dir: str, total_msgs: int) -> tuple[Lead, bool]:
+    """Store one offer. Returns (lead, created)."""
+    ev: list[WaMessage] = n.pop("evidence_msgs", [])
+    leads = db.query(Lead).filter_by(contact=contact).order_by(Lead.created_at).all()
+    ev_ids = [m.id for m in ev]
+    L = find_match(leads, n, ev_ids)
+    created = L is None
+    first = min((m.ts for m in ev), default=None)
+    last = max((m.ts for m in ev), default=None)
+    if created:
+        L = Lead(contact=contact, mobile=F.mobile_of(contact), mode="Outbound" if first_dir == "out" else "Inbound",
+                 first_msg_at=first, last_msg_at=last)
+        db.add(L)
+    else:
+        new_ids = [i for i in ev_ids if i not in (L.evidence or [])]
+        if new_ids and first is not None and L.last_msg_at is not None:
+            gap = timedelta(hours=float(settings.get("leads.repeat_gap_hours", 24)))
+            if min(m.ts for m in ev if m.id in new_ids) - L.last_msg_at >= gap:
+                L.offer_count = (L.offer_count or 1) + 1  # the same land sent again, later
+        if last is not None and (L.last_msg_at is None or last > L.last_msg_at):
+            L.last_msg_at = last
+        if first is not None and (L.first_msg_at is None or first < L.first_msg_at):
+            L.first_msg_at = first
+    names = ((contact_row.book_name or contact_row.profile_name) if contact_row else "") or ""
+    if not names:
+        names = n.get("mediator_name", "")
+    if "mediator_name" not in (L.edited or []) and not L.mediator_name:
+        L.mediator_name = names or n.get("mediator_name", "")
+    n.pop("mediator_name", None)
+    _apply(L, n)
+    L.evidence = sorted(set((L.evidence or []) + ev_ids))
+    L.msg_count = total_msgs
+    if n.get("confidence") is not None:
+        L.confidence = n["confidence"]
+    L.extract_model = str(settings.get("gemini.model", ""))
+    return L, created
+
+
+# ------------------------------------------------------------------ the run
+def _meaningful(n: dict[str, Any]) -> bool:
+    """Skip an 'offer' with no land in it (Gemini sometimes lists a greeting)."""
+    return bool(n.get("land_details") or n.get("land_extent") or n.get("pin_url") or n.get("lat") is not None or n.get("price_terms"))
+
+
+def pending_contacts(db: Session) -> list[str]:
+    rows = db.query(WaMessage.contact).filter(WaMessage.extract_status == "pending").distinct().all()
+    return [c for (c,) in rows]
+
+
+def run(limit_contacts: int | None = None, resolver: Callable[[str], tuple[Any, str, str]] = maplink.pin_for,
+        ask: Callable[[str, str], Any] | None = None) -> dict[str, Any]:
+    """Read every sender who has new messages. Safe to call from the worker and from a button; one run at a time."""
+    if not _lock.acquire(blocking=False):
+        return {"busy": True}
+    ask = ask or _ask
+    stats = {"contacts": 0, "new": 0, "updated": 0, "empty": 0, "errors": 0}
+    LAST.update(running=True, error="")
+    try:
+        if ask is _ask and not env().has_gemini:
+            LAST["error"] = "GEMINI_API_KEY is not set"
+            return {**stats, "error": LAST["error"]}
+        with session_scope() as db:
+            todo = pending_contacts(db)
+            s = effective(db)
+        if limit_contacts:
+            todo = todo[:limit_contacts]
+        for contact in todo:
+            if time.time() - _FAIL.get(contact, 0) < RETRY_AFTER_S:
+                continue  # it failed a moment ago (e.g. Gemini was busy): try again later, not on every tick
+            try:
+                with session_scope() as db:
+                    s = effective(db)
+                    text, by_no = transcript(db, contact, int(s["leads.context_messages"]))
+                    row = db.get(WaContact, contact)
+                    total = db.query(WaMessage).filter_by(contact=contact).count()
+                    first = db.query(WaMessage).filter_by(contact=contact).order_by(WaMessage.ts).first()
+                    pending = db.query(WaMessage).filter_by(contact=contact, extract_status="pending").all()
+                    has_text = any(m.type != "sticker" and (m.text or m.lat is not None) for m in by_no.values())
+                    offers: list[dict[str, Any]] = []
+                    if has_text:
+                        data = ask(PROMPT + text, str(s["gemini.model"]))
+                        offers = [o for o in (data.get("offers") if isinstance(data, dict) else []) or [] if isinstance(o, dict)]
+                        sender = (data.get("sender") or {}) if isinstance(data, dict) else {}
+                    else:
+                        sender = {}
+                    made = 0
+                    for raw in offers:
+                        n = normalize(raw, by_no, s, resolver)
+                        if not _meaningful(n):
+                            continue
+                        n["mediator_name"] = _clean(sender.get("name"))
+                        if sender.get("is_owner") is True:
+                            n["party_type"] = "Owner"
+                        L, created = upsert(db, contact, n, s, row, first.direction if first else "in", total)
+                        db.flush()
+                        stats["new" if created else "updated"] += 1
+                        made += 1
+                    if not made:
+                        stats["empty"] += 1
+                    for m in pending:
+                        m.extract_status = "done"
+                    stats["contacts"] += 1
+            except Exception as e:  # noqa: BLE001 - one sender failing must not stop the others
+                stats["errors"] += 1
+                LAST["error"] = str(e)[:200]
+                _FAIL[contact] = time.time()
+        return stats
+    finally:
+        LAST.update(running=False, at=now().isoformat(), stats=stats)
+        _lock.release()

@@ -41,6 +41,7 @@ class Env(BaseSettings):
     wa_webhook_key: str = ""  # secret path segment: the webhook URL is /api/whatsapp/webhook/<this>
     wa_app_secret: str = ""  # OPTIONAL: only if the provider signs bodies (X-Hub-Signature-256) with an app secret we hold
     wa_business_number: str = ""  # OPTIONAL: Subham's number (digits), to tell his own messages from the sender's
+    lead_worker: bool = True  # background loop that reads new messages into leads and moves lead analyses along (off in tests)
 
     # Sign-in for a hosted copy: one shared username/password. Leave empty locally and the app stays open.
     auth_user: str = Field(default="", validation_alias="PLOTWISE_USER")
