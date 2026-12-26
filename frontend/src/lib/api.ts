@@ -125,10 +125,12 @@ export interface Lead {
 export interface LeadsSummary {
   total: number; by_class: Record<string, number>; by_ec: Record<string, number>; by_deal: Record<string, number>
   repeat: number; new_week: number; archived: number; pending_senders: number
-  extract: { running: boolean; at: string | null; error: string; stats: Record<string, number>; gemini: boolean; auto: boolean }
+  extract: { running: boolean; at: string | null; error: string; stats: Record<string, number>; gemini: boolean; auto: boolean; total: number; done: number; current: string; started_at: string | null }
+  worker: { alive: boolean; enabled: boolean; started_at: string | null; last_pass_at: string | null; passes: number; last_error: string }
   ec_mode: 'queue' | 'auto'; max_parallel_ec: number; rera_layouts: number; messages: number
   media: { configured: boolean; pending: number; ok: number; expired: number; failed: number; placeholder: number }
 }
+export interface LogLine { id: number; ts: string; kind: 'read' | 'media' | 'pin' | 'ec' | 'system'; level: 'info' | 'ok' | 'warn' | 'error'; message: string; ref: string }
 export interface LeadMessage {
   id: string; direction: 'in' | 'out'; ts: string; type: string; text: string; lat: number | null; lon: number | null
   media_status: string; media_mime: string; media_error: string; media_url: string; evidence: boolean
@@ -204,7 +206,8 @@ export const api = {
   leadsSummary: () => req<LeadsSummary>('/api/leads/summary'),
   leadsSheet: (f: LeadFilters = {}) => req<SheetData>(`/api/leads/preview${qs(f)}`),
   leadsExportUrl: (f: LeadFilters = {}) => withToken(`${API}/api/leads/export.xlsx${qs(f)}`),
-  extractLeads: () => req<{ ok: boolean }>('/api/leads/extract', { method: 'POST' }),
+  extractLeads: () => req<{ ok: boolean; pending: number }>('/api/leads/extract', { method: 'POST' }),
+  leadLog: (f: { kind?: string; level?: string; limit?: number } = {}) => req<LogLine[]>(`/api/leads/log${qs(f as LeadFilters)}`),
   lead: (id: string) => req<LeadDetail>(`/api/leads/${id}`),
   patchLead: (id: string, b: Partial<Lead>) => req<{ lead: Lead; warnings: string[] }>(`/api/leads/${id}`, { method: 'PATCH', body: body(b) }),
   runLeadEc: (id: string) => req<{ ok: boolean; message: string }>(`/api/leads/${id}/ec`, { method: 'POST' }),

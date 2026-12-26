@@ -8,6 +8,7 @@ import { api, type LeadClass, type LeadFilters } from '../lib/api'
 import { ago, inr, num } from '../lib/format'
 import { CLASS } from '../lib/leads'
 import { useDebounced } from '../lib/hooks'
+import { ActivityFeed, LiveStatus } from '../components/leads/Activity'
 import { ClassPill, EcPill, SheetGrid } from '../components/leads/bits'
 import { Empty, ProgressBar, Spinner, useToast } from '../components/ui'
 
@@ -45,7 +46,7 @@ export default function Leads() {
   const refresh = () => { qc.invalidateQueries({ queryKey: ['leads'] }); qc.invalidateQueries({ queryKey: ['leads-summary'] }); qc.invalidateQueries({ queryKey: ['leads-sheet'] }) }
   const extract = useMutation({
     mutationFn: api.extractLeads,
-    onSuccess: () => { toast('Reading new messages. New leads appear here as they are found', 'ok'); refresh() },
+    onSuccess: (r) => { r.pending === 0 ? toast('Nothing new to read: every stored message has already been read', 'ok') : toast(`Reading ${r.pending} sender${r.pending === 1 ? '' : 's'}. The progress shows below and leads appear as they are found`, 'ok'); refresh(); qc.invalidateQueries({ queryKey: ['lead-log'] }) },
     onError: (e: Error) => toast(e.message, 'bad'),
   })
   const mode = useMutation({
@@ -95,6 +96,8 @@ export default function Leads() {
         <div className="flex items-start gap-3 rounded-2xl border border-warn/40 bg-warn/10 p-4 text-sm"><AlertTriangle size={18} className="mt-0.5 shrink-0 text-warn" />
           <p><strong>{s.media.pending} {s.media.pending === 1 ? 'photo, voice note or PDF is' : 'photos, voice notes or PDFs are'} waiting to be saved</strong>, but media storage is not set up. They expire 7 days after they arrive. Add the R2 and Dualhook keys to the server's <code>.env</code>.</p></div>
       )}
+
+      {s && <div className="grid items-start gap-4 lg:grid-cols-2"><LiveStatus s={s} /><ActivityFeed /></div>}
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
         <Tile label="All leads" value={s?.total ?? '–'} active={!cls} onClick={() => setCls('')} />

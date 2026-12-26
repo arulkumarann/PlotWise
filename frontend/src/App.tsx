@@ -7,6 +7,7 @@ import Landing from './pages/Landing'
 
 const Leads = lazy(() => import('./pages/Leads'))
 const LeadDetail = lazy(() => import('./pages/LeadDetail'))
+const Logs = lazy(() => import('./pages/Logs'))
 const Analyses = lazy(() => import('./pages/Analyses'))
 const NewAnalysis = lazy(() => import('./pages/NewAnalysis'))
 const AnalysisDetail = lazy(() => import('./pages/AnalysisDetail'))
@@ -26,6 +27,7 @@ export default function App() {
         <Route path="/app" element={<AuthGate><AppShell /></AuthGate>}>
           <Route index element={<Leads />} />
           <Route path="leads/:id" element={<LeadDetail />} />
+          <Route path="logs" element={<Logs />} />
           <Route path="analyses" element={<Analyses />} />
           <Route path="new" element={<NewAnalysis />} />
           <Route path="a/:id" element={<AnalysisDetail />} />

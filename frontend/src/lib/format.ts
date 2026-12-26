@@ -68,3 +68,17 @@ export function dayOf(s: string): string {
   if (isNaN(+d)) return s.slice(0, 10)
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
+
+/** A stored UTC timestamp as local clock time with seconds, for the activity log. */
+export function clock(s: string | null | undefined): string {
+  if (!s) return '–'
+  const d = new Date(s + (/[zZ]|[+-]\d\d:?\d\d$/.test(s) ? '' : 'Z'))
+  return isNaN(+d) ? s : d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+}
+
+/** "12 s ago" / "3 min ago" for a stored UTC timestamp, ticking with the page's own refresh. */
+export function since(s: string | null | undefined): string {
+  if (!s) return 'never'
+  const sec = Math.max(0, (Date.now() - new Date(s + (/[zZ]|[+-]\d\d:?\d\d$/.test(s) ? '' : 'Z')).getTime()) / 1000)
+  return sec < 60 ? `${Math.floor(sec)} s ago` : sec < 3600 ? `${Math.floor(sec / 60)} min ago` : `${Math.floor(sec / 3600)} h ago`
+}
