@@ -81,3 +81,67 @@ def test_lookup_records_whether_search_was_wanted(monkeypatch):
     monkeypatch.setattr(gemini, "_generate", lambda *a, **k: ('{"city": "Chennai"}', []))
     assert gemini.lookup_layout("A", {}, "m", use_search=False)["_search_wanted"] is False
     assert gemini.lookup_layout("A", {}, "m", use_search=False)["_grounded"] is False
+
+
+# ------------------------------------------------------------------ the shared client (a real server failure: "the client has been closed")
+def _fake_sdk(monkeypatch, made, fail_first=False):
+    import types
+
+    from google import genai
+
+    class Api:
+        closed = False
+
+    class Models:
+        def __init__(self, api):
+            self.api = api
+
+        def generate_content(self, **kw):
+            if self.api.closed or (fail_first and len(made) == 1 and not made[0].get("served")):
+                made[-1]["served"] = True
+                raise RuntimeError("Cannot send a request, as the client has been closed.")
+            made[-1]["served"] = True
+            return types.SimpleNamespace(text='{"ok": true}', candidates=[])
+
+    class Client:  # like google-genai: the Models object keeps only the shared api, and dropping the Client closes that api
+        def __init__(self, api_key):
+            made.append({"key": api_key})
+            self._api = Api()
+            self.models = Models(self._api)
+
+        def __del__(self):
+            self._api.closed = True
+
+    monkeypatch.setattr(genai, "Client", Client)
+    return Client
+
+
+def test_a_client_that_is_dropped_straight_away_is_what_broke_every_call(monkeypatch):
+    made: list = []
+    Client = _fake_sdk(monkeypatch, made)
+    with pytest.raises(RuntimeError, match="client has been closed"):
+        Client("k").models.generate_content()  # the old way: the Client is gone before the call is sent
+
+
+def test_one_shared_client_serves_every_call(monkeypatch):
+    from app.config import env
+
+    made: list = []
+    _fake_sdk(monkeypatch, made)
+    monkeypatch.setattr(env(), "gemini_api_key", "AIzaSyFAKE0000000000000000000000000")
+    gemini._clients.clear()
+    for _ in range(4):
+        text, _src = gemini._generate("p", "m", search=False, json_mode=True)
+        assert text == '{"ok": true}'
+    assert len(made) == 1  # built once, kept alive, reused
+
+
+def test_a_dead_client_is_replaced_and_the_call_tried_again(monkeypatch):
+    from app.config import env
+
+    made: list = []
+    _fake_sdk(monkeypatch, made, fail_first=True)
+    monkeypatch.setattr(env(), "gemini_api_key", "AIzaSyFAKE0000000000000000000000000")
+    gemini._clients.clear()
+    text, _src = gemini._generate("p", "m", search=False, json_mode=True)
+    assert text == '{"ok": true}' and len(made) == 2  # the closed one was dropped, a new one served the retry

@@ -139,7 +139,7 @@ def extract_now(db: Session = Depends(get_db)):
     pending = lead_extract.pending_contacts(db)
     if not pending:
         return {"ok": True, "pending": 0}
-    if not pipeline.jobs.start("leads:extract", lambda _ev: lead_extract.run()):
+    if not pipeline.jobs.start("leads:extract", lambda _ev: lead_extract.run(force=True)):
         raise HTTPException(409, "Already reading messages: the progress bar shows how far it is")
     return {"ok": True, "pending": len(pending)}
 

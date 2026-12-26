@@ -28,6 +28,9 @@ LAST: dict[str, Any] = {"running": False, "at": None, "error": "", "stats": {}, 
 _prog = threading.Lock()
 _PAUSE_UNTIL = 0.0  # set when Gemini answers 'slow down' (429): every reader waits, instead of burning its retries
 RATE_PAUSE_S = 65
+SAME_ERROR_STOP = 5  # this many identical errors in a row and nothing read: stop the run instead of failing every sender the same way
+HALT_S = 300
+_HALT_UNTIL = 0.0
 
 # fields the extractor fills; anything in lead.edited is left alone
 AUTO_FIELDS = ("mediator_name", "party_type", "deal_type", "land_extent", "land_details", "road_width", "frontage",
@@ -326,12 +329,15 @@ def _read_one(contact: str, resolver, ask) -> dict[str, Any]:
 
 
 def run(limit_contacts: int | None = None, resolver: Callable[[str], tuple[Any, str, str]] = maplink.pin_for,
-        ask: Callable[[str, str], Any] | None = None) -> dict[str, Any]:
+        ask: Callable[[str, str], Any] | None = None, force: bool = False) -> dict[str, Any]:
     """Read every sender who has new messages (three at a time). Safe to call from the worker and from a button; one run at a time."""
     if not _lock.acquire(blocking=False):
         return {"busy": True}
     ask = ask or _ask
     stats = {"contacts": 0, "new": 0, "updated": 0, "empty": 0, "errors": 0}
+    if not force and time.time() < _HALT_UNTIL:
+        _lock.release()
+        return {**stats, "halted": True}  # a run just stopped on repeated errors; the Read new messages button overrides this
     LAST.update(running=True, error="", total=0, done=0, current="", started_at=now().isoformat())
     try:
         if ask is _ask and not env().has_gemini:
@@ -353,11 +359,16 @@ def run(limit_contacts: int | None = None, resolver: Callable[[str], tuple[Any, 
         LAST.update(total=len(todo))
         lead_log.log("read", f"Reading {len(todo)} sender(s) with new messages, {parallel} at a time" + (f" ({len(waiting)} more wait to be retried)" if waiting else ""))
 
+        streak: list = ["", 0]  # the last error text and how many times in a row it happened
+        stopped = threading.Event()
+
         def work(contact: str) -> None:
+            global _PAUSE_UNTIL, _HALT_UNTIL
+            if stopped.is_set():
+                return  # the run was stopped on a repeated error: this sender simply stays unread for the next run
             try:
                 r = _read_one(contact, resolver, ask)
             except Exception as e:  # noqa: BLE001 - one sender failing must not stop the others
-                global _PAUSE_UNTIL
                 _FAIL[contact] = time.time()
                 msg = lead_log.safe(e)
                 if "429" in msg or "RESOURCE_EXHAUSTED" in msg:
@@ -370,9 +381,18 @@ def run(limit_contacts: int | None = None, resolver: Callable[[str], tuple[Any, 
                     stats["errors"] += 1
                     LAST["error"] = msg
                     LAST["done"] += 1
+                    streak[0], streak[1] = msg, (streak[1] + 1 if streak[0] == msg else 1)
+                    stop_now = streak[1] >= SAME_ERROR_STOP and stats["contacts"] == 0 and not stopped.is_set()
+                    if stop_now:
+                        stopped.set()
+                        _HALT_UNTIL = time.time() + HALT_S
                 lead_log.log("read", f"…{contact[-4:]}: could not be read: {msg}. Will retry in {RETRY_AFTER_S // 60} min", "error")
+                if stop_now:
+                    lead_log.log("read", f"Stopped after {SAME_ERROR_STOP} identical errors in a row and nothing read: {msg}. Fix that, then press Read new messages "
+                                         f"(it also retries by itself in {HALT_S // 60} minutes)", "error")
                 return
             with _prog:
+                streak[0], streak[1] = "", 0
                 stats["contacts"] += 1
                 stats["new"] += r["new"]
                 stats["updated"] += r["updated"]

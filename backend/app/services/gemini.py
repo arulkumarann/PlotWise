@@ -48,13 +48,23 @@ def extract_json(text: str) -> Any:
     raise GeminiError("reply was not valid JSON")
 
 
+_clients: dict[str, Any] = {}
+_clients_lock = threading.Lock()
+
+
 def _client():
+    """One Gemini client, kept alive and shared. (A client made fresh for each call and dropped at once gets CLOSED by the newer
+    google-genai library when it is garbage collected, which made every call fail with 'the client has been closed'.)"""
     from google import genai
 
     key = env().gemini_api_key
     if not key:
         raise GeminiError("GEMINI_API_KEY is not set")
-    return genai.Client(api_key=key)
+    with _clients_lock:
+        c = _clients.get(key)
+        if c is None:
+            c = _clients[key] = genai.Client(api_key=key)
+        return c
 
 
 def _generate(prompt: str, model: str, *, search: bool, json_mode: bool, temperature: float = 0.1) -> tuple[str, list[dict[str, str]]]:
@@ -70,8 +80,9 @@ def _generate(prompt: str, model: str, *, search: bool, json_mode: bool, tempera
     last: Exception | None = None
     for attempt in range(4):
         try:
+            client = _client()  # held in a variable for the whole call
             with _sem:
-                resp = _client().models.generate_content(model=model, contents=prompt, config=cfg)
+                resp = client.models.generate_content(model=model, contents=prompt, config=cfg)
             text = resp.text or ""
             sources: list[dict[str, str]] = []
             try:
@@ -85,6 +96,11 @@ def _generate(prompt: str, model: str, *, search: bool, json_mode: bool, tempera
         except Exception as e:  # noqa: BLE001 - SDK raises many types
             last = e
             msg = str(e).lower()
+            if "client has been closed" in msg:  # never reuse a dead client: build a new one for the next try
+                with _clients_lock:
+                    _clients.clear()
+                if attempt < 3:
+                    continue
             if search and _is_quota(str(e)):
                 global _GROUNDING_BLOCKED_UNTIL
                 _GROUNDING_BLOCKED_UNTIL = time.time() + _GROUNDING_PAUSE_S

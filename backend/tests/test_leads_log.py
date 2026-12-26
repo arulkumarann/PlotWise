@@ -24,6 +24,7 @@ NONE = {"sender": {}, "offers": []}
 def db(client):
     X._FAIL.clear()
     X._PAUSE_UNTIL = 0.0
+    X._HALT_UNTIL = 0.0
     X.LAST.update(running=False, error="", total=0, done=0, current="")
     with SessionLocal() as s:
         yield s
@@ -287,3 +288,46 @@ def test_a_later_message_that_changes_the_price_makes_the_class_be_worked_out_ag
     lead_ec.tick(explain=lambda p_, m: "")
     db.expire_all()
     assert db.query(Lead).one().lead_class == "mid"
+
+
+def test_the_same_error_again_and_again_stops_the_run_and_tells_you(db):
+    from app.settings_schema import save_values
+
+    save_values(db, {"leads.read_parallel": 1})
+    for i in range(9):
+        msg(db, f"91900000050{i}", text=f"land {i}")
+    calls = []
+
+    def ask(prompt, model):
+        calls.append(1)
+        raise RuntimeError("Gemini call failed: Cannot send a request, as the client has been closed.")
+
+    stats = X.run(ask=ask, resolver=no_pin)
+    assert len(calls) == X.SAME_ERROR_STOP == stats["errors"]  # five identical failures, nothing read: it stops, it does not fail all nine
+    got = lines(db, "read")
+    stop = [m for _, lv, m in got if lv == "error" and m.startswith("Stopped after 5 identical errors in a row")]
+    assert len(stop) == 1 and "client has been closed" in stop[0] and "press Read new messages" in stop[0]
+    assert db.query(WaMessage).filter_by(extract_status="pending").count() == 9  # nothing was marked read
+    assert X.run(ask=ask, resolver=no_pin).get("halted") is True and len(calls) == 5  # the next automatic passes wait
+    calls.clear()
+    X._FAIL.clear()
+    X.run(ask=lambda p_, m: NONE, resolver=no_pin, force=True)  # the button overrides the wait
+    assert db.query(WaMessage).filter_by(extract_status="pending").count() == 0
+
+
+def test_one_success_in_the_middle_means_it_keeps_going(db):
+    from app.settings_schema import save_values
+
+    save_values(db, {"leads.read_parallel": 1})
+    for i in range(8):
+        msg(db, f"91900000060{i}", text=f"land {i}")
+    n = []
+
+    def ask(prompt, model):
+        n.append(1)
+        if len(n) in (3, 4, 5, 6):
+            raise RuntimeError("boom")  # four in a row, then it recovers: not five
+        return NONE
+
+    stats = X.run(ask=ask, resolver=no_pin)
+    assert len(n) == 8 and stats["errors"] == 4 and stats["contacts"] == 4 and "halted" not in stats
