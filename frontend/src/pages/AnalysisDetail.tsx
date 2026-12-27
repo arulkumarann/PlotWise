@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { AnimatePresence, motion } from 'framer-motion'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, BarChart3, Download, FileSpreadsheet, FileText, ListChecks, Map, Play, RefreshCw, Square, Table2, Trash2, Wand2 } from 'lucide-react'
+import { ArrowLeft, BarChart3, Download, FileSpreadsheet, FileText, Globe, ListChecks, Map, Play, RefreshCw, Square, Table2, Trash2, Wand2 } from 'lucide-react'
 import clsx from 'clsx'
 import { api, type WebPrices } from '../lib/api'
 import { inr, STATUS } from '../lib/format'
@@ -68,6 +68,7 @@ export default function AnalysisDetail() {
   const prepare = useMutation(act(() => api.prepare(id), 'Preparing layouts…'))
   const run = useMutation(act(() => api.run(id), 'Run started. CAPTCHAs will appear as searches reach them'))
   const startOver = useMutation(act(() => api.run(id, true), 'Searching everything again'))
+  const websites = useMutation(act(() => api.refreshWebsites(id), 'Reading the websites again. It takes about a minute, no CAPTCHA needed'))
   const cancel = useMutation(act(() => api.cancel(id), 'Cancelling…'))
   const recompute = useMutation(act(() => api.recompute(id), 'Recomputed with your current settings'))
   const del = useMutation({ mutationFn: () => api.deleteAnalysis(id), onSuccess: () => { qc.invalidateQueries({ queryKey: ['analyses'] }); nav('/app/analyses') } })
@@ -108,6 +109,7 @@ export default function AnalysisDetail() {
                 {finished && <button className="btn btn-ghost" onClick={() => confirm('Start over? Every EC is searched again, so every CAPTCHA has to be typed again.') && startOver.mutate()} disabled={startOver.isPending}><RefreshCw size={13} /> Start over</button>}
                 {a.status !== 'draft' && a.status !== 'plan_ready' && !(a.status === 'failed' || a.status === 'cancelled') && <button className="btn btn-ghost" onClick={() => prepare.mutate()}><Wand2 size={13} /> Re-prepare</button>}
                 {a.status === 'plan_ready' && <button className="btn btn-ghost" onClick={() => prepare.mutate()}><Wand2 size={13} /> Re-prepare</button>}
+                {finished && <button className="btn btn-ghost" onClick={() => websites.mutate()} disabled={websites.isPending || detail.running} title="Prices, sizes and details from property websites. No CAPTCHA">{detail.running ? <Spinner /> : <Globe size={13} />} {detail.running ? 'Reading websites' : 'Refresh website prices'}</button>}
                 {hasData && <button className="btn btn-ghost" onClick={() => recompute.mutate()} disabled={recompute.isPending} title="Apply current settings to the parsed ECs"><RefreshCw size={13} className={recompute.isPending ? 'animate-spin' : ''} /> Recompute</button>}
                 {hasData && <a className="btn btn-primary" href={api.exportUrl(id)} download><Download size={14} /> Excel</a>}
                 <button className="btn btn-ghost !px-3" aria-label="Delete analysis" onClick={() => confirm(`Delete “${a.name}” permanently?`) && del.mutate()}><Trash2 size={14} /></button>

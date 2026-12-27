@@ -21,7 +21,7 @@ from sqlalchemy import func
 
 from ..config import env
 from ..db import session_scope
-from ..models import Analysis, CaptchaRequest, ECEntry, ECTask, Event, GeoVillage, Layout, ReraProject, now
+from ..models import Analysis, CaptchaRequest, ECEntry, ECTask, Event, GeoVillage, Layout, Lead, ReraProject, now
 from ..progress import emit, set_progress
 from ..settings_schema import effective
 from . import ec_dates as D
@@ -270,6 +270,10 @@ def _clean_web_value(key: str, col: str, v: Any) -> Any:
             return None
         n = n * SQM_TO_SQFT if key.endswith("_sqm") else n
         return round(float(n)) if 500 <= n <= 5e7 else None
+    if col == "unit_size_range":  # '600 sq.ft - 3,600 Sq. Ft' -> '600 - 3600', the way the Excel writes it
+        n = [int(float(x.replace(",", ""))) for x in re.findall(r"\d[\d,]*(?:\.\d+)?", str(v))]
+        n = [x for x in n if 200 <= x <= 50000]
+        return (str(n[0]) if min(n) == max(n) else f"{min(n)} - {max(n)}") if n else None
     if col == "survey_numbers":
         items = v if isinstance(v, list) else re.split(r"[,;]", str(v))
         out = [re.sub(r"\s+", "", str(x)) for x in items if re.search(r"\d", str(x))]
@@ -277,7 +281,7 @@ def _clean_web_value(key: str, col: str, v: Any) -> Any:
     return str(v).strip()[:80] or None
 
 
-def web_research(analysis_id: str, lay: Layout, subject: str, s: dict[str, Any], announce: Callable[[str], None]) -> int:
+def web_research(analysis_id: str, lay: Layout, subject: str, s: dict[str, Any], announce: Callable[[str], None], fresh: float = 0.0) -> int:
     """Search real-estate sites for this layout and fill plots / launch date / survey numbers / prices with source links."""
     if not s["sources.web_search"]:
         return 0
@@ -290,23 +294,33 @@ def web_research(analysis_id: str, lay: Layout, subject: str, s: dict[str, Any],
     try:
         hits = websearch.research(name, lay.village, lay.district, lay.developer, provider=provider,
                                   domains=websearch.split_domains(str(s["web.domains"])), n=int(s["web.max_results"]),
-                                  read_pages=int(s["web.read_pages"]), rera_no=lay.rera_no)
+                                  read_pages=int(s["web.read_pages"]), rera_no=lay.rera_no, taluk=lay.taluk, fresh=bool(fresh))
     except websearch.SearchError as e:
         emit(analysis_id, "layouts", f"{name}: web search failed ({str(e)[:110]})", level="warn")
         return 0
-    if not hits:
-        emit(analysis_id, "layouts", f"{name}: no real-estate pages found for it", level="info")
-        return 0
     if not (env().has_gemini and s["sources.gemini"]):
         emit(analysis_id, "layouts", f"{name}: found {len(hits)} pages but Gemini is off, cannot read them", level="warn")
+        return 0
+    prices: dict[str, Any] = {}
+    try:
+        prices = area_prices.development_prices(name, lay.village, lay.taluk, lay.developer, provider, str(s["gemini.model"]), int(s["web.read_pages"]), fresh)
+    except Exception as e:  # noqa: BLE001 - the other facts are still worth having
+        emit(analysis_id, "layouts", f"{name}: website prices could not be read ({str(e)[:110]})", level="warn")
+    if not hits and not any(prices.get(k) for k in ("asking", "launch")):
+        emit(analysis_id, "layouts", f"{name}: no real-estate pages found for it", level="info")
         return 0
     try:
         facts = gemini.extract_layout_facts(name, {"village": lay.village, "district": lay.district, "developer": lay.developer, "near": subject},
                                             hits, s["gemini.model"])
     except Exception as e:  # noqa: BLE001
         emit(analysis_id, "layouts", f"{name}: could not read the pages ({str(e)[:110]})", level="warn")
-        return 0
+        facts = {}
     set_: list[str] = []
+    # Prices: every advert of this development, worked out in code. They replace what the ECs suggest (deeds show the guideline value).
+    for kind, col, key in (("asking", "current_bsp", "current_price_per_sqft"), ("launch", "launch_bsp", "launch_price_per_sqft")):
+        found = prices.get(kind)
+        if found:
+            facts[key] = {"value": found["text"] if kind == "asking" else found["mid"], "url": found["url"]}
     prov_before = dict(lay.provenance or {})
     preferred = websearch.split_domains(str(s["web.domains"]))
     for key, col in _WEB_FIELDS:
@@ -320,14 +334,15 @@ def web_research(analysis_id: str, lay: Layout, subject: str, s: dict[str, Any],
             lay.notes = (lay.notes + "\n" if lay.notes else "") + f"Listing sites say {val} plots ({f['url']}); TNRERA says {lay.launched_units}"
             continue
         conf = 0.8 if "verified.realestate" in f["url"] else 0.75 if any(d in f["url"] for d in preferred) else 0.6
-        set_ += _apply(lay, {col: val}, "web", f["url"], conf, overwrite=("launch_date", "current_bsp", "launch_bsp"), overwrite_from=("rera", "derived", "gemini"))
+        set_ += _apply(lay, {col: val}, "web", f["url"], conf, overwrite=("launch_date", "current_bsp", "launch_bsp", "unit_size_range"),
+                       overwrite_from=("rera", "derived", "gemini") + (("web",) if fresh else ()))
     if facts.get("_conflicts"):
         lay.notes = (lay.notes + "\n" if lay.notes else "") + f"Sources disagree: {facts['_conflicts']}"
     if set_:
         urls = list(dict.fromkeys(h.url for h in hits))[:4]
         lay.notes = (lay.notes + "\n" if lay.notes else "") + "Web sources: " + "; ".join(urls)
     where = ", ".join(f"{c} ← {urlparse((lay.provenance.get(c) or {}).get('url') or '').netloc.removeprefix('www.')}" for c in dict.fromkeys(set_))
-    emit(analysis_id, "layouts", f"{name}: web research ({len(hits)} pages, {time.time() - t0:.0f}s) set {len(set_)} fields" + (f": {where}" if where else ""),
+    emit(analysis_id, "layouts", f"{name}: web research ({len(hits) + int(prices.get('pages') or 0)} pages, {time.time() - t0:.0f}s) set {len(set_)} fields" + (f": {where}" if where else ""),
          level="ok" if set_ else "info")
     return len(set_)
 
@@ -335,7 +350,45 @@ def web_research(analysis_id: str, lay: Layout, subject: str, s: dict[str, Any],
 AREA_FRESH_DAYS = 7
 
 
-def area_research(analysis_id: str, s: dict[str, Any]) -> None:
+def refresh_websites(analysis_id: str, cancel: threading.Event) -> None:
+    """Read the websites again for every layout and the area, without touching the ECs: no CAPTCHA. Works on a finished analysis."""
+    try:
+        with session_scope() as db:
+            a = db.get(Analysis, analysis_id)
+            s, subject = effective(db, a.overrides), a.subject_name
+            ids = [l.id for l in db.query(Layout).filter_by(analysis_id=analysis_id, enabled=True).order_by(Layout.sort).all() if l.role != "subject"]
+        emit(analysis_id, "layouts", f"Reading the websites again for {len(ids)} layouts")
+        said: set[str] = set()
+        started = time.time()  # phases of one development share one lookup within this refresh
+
+        def announce(m: str) -> None:
+            if m not in said:
+                said.add(m)
+                emit(analysis_id, "layouts", m, level="warn")
+
+        def one(lid: str) -> None:
+            if cancel.is_set():
+                return
+            with session_scope() as db:
+                web_research(analysis_id, db.get(Layout, lid), subject, s, announce, fresh=started)
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(one, ids))
+        if cancel.is_set():
+            return
+        area_research(analysis_id, s, fresh=True)
+        with session_scope() as db:
+            for lay in db.query(Layout).filter_by(analysis_id=analysis_id, enabled=True).all():
+                recompute_layout(db, lay, s)
+            for lead in db.query(Lead).filter_by(analysis_id=analysis_id).all():
+                if lead.class_by != "manual":
+                    lead.classified_at = None  # the class is worked out again with the new prices
+        emit(analysis_id, "layouts", "Website prices and details are up to date", level="ok")
+    except Exception as e:  # noqa: BLE001
+        emit(analysis_id, "layouts", f"Reading the websites failed: {str(e)[:200]}", level="error")
+
+
+def area_research(analysis_id: str, s: dict[str, Any], fresh: bool = False) -> None:
     """What websites ask for plots around the subject land (kept on the analysis). Never fails the run: without it, prices come from ECs."""
     if not (s["sources.web_search"] and s["sources.area_prices"]):
         return
@@ -351,7 +404,7 @@ def area_research(analysis_id: str, s: dict[str, Any]) -> None:
         have = a.area_price or {}
         lays = db.query(Layout).filter_by(analysis_id=analysis_id, enabled=True).all()
         places = area_prices.places_near([l for l in lays if l.role != "subject"])
-    if have.get("n") and have.get("at") and (now() - datetime.fromisoformat(have["at"])).days < AREA_FRESH_DAYS:
+    if not fresh and have.get("n") and have.get("at") and (now() - datetime.fromisoformat(have["at"])).days < AREA_FRESH_DAYS:
         emit(analysis_id, "layouts", f"Website prices: reusing the {have['n']} listings read on {have['at'][:10]}")
         return
     if not places:

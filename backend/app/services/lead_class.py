@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 from ..models import Analysis, ECTask, Layout, Lead, now
 from ..settings_schema import effective
 from . import lead_fields as F
+from .websearch import plain_name
 from .analytics import from_qindex, qindex, qkey, quarter_of
 
 ORDER = ["bad", "mid", "good"]
@@ -48,9 +49,11 @@ def _advertised(l: Layout) -> int | None:
 def web_price(layouts: list[Layout], area: dict[str, Any] | None) -> dict[str, Any]:
     """Every asking price found on websites, one line each with its link, and the middle one."""
     out = [dict(x) for x in (area or {}).get("listings") or []]
+    seen: set[tuple] = set()
     for l in layouts:
         p = _advertised(l) if l.enabled and l.role != "subject" else None
-        if p:
+        if p and (plain_name(l.project_name).lower(), p) not in seen:  # phases of one development share one price: it counts once
+            seen.add((plain_name(l.project_name).lower(), p))
             url = ((l.provenance or {}).get("current_bsp") or {}).get("url") or ""
             out.append({"ppsf": p, "sqft": None, "total": None, "place": l.project_name, "site": urlparse(url).netloc.removeprefix("www.") or "typed by you", "url": url})
     v = [x["ppsf"] for x in out]

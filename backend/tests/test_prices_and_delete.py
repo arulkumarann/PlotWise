@@ -252,3 +252,71 @@ def test_a_layout_without_an_ec_is_not_reported_as_unsold(db):
     db.get(ECTask, "t1").status = "empty"
     db.flush()
     assert pipeline.recompute_layout(db, l, effective(db))["no_data"] is False and (l.unsold_units, l.absorbed_pct) == (29, 0.0)  # searched, truly nothing
+
+
+# ------------------------------------------------------------------ the price of one development, from websites first
+def pr(v, kind="asking", page=1, **kw):
+    return {"page": page, "kind": kind, "per_sqft": v, "price": None, "size": None, **kw}
+
+
+def dev(name, rows, **kw):
+    P._dev_cache.clear()
+    return P.development_prices(name, "Kattur", "Thiruporur", "Dev", "jina", "m", ask=lambda p, m: rows, pages=pages(), **kw)
+
+
+def test_a_developments_price_is_the_usual_range_of_its_adverts_without_the_odd_ones():
+    r = dev("CAPITAL CITY", [pr(2450), pr(2450), pr(2500, page=2), pr(31500), pr(None, price=30, price_scale="lakh", size=1200, size_unit="sqft"), pr(2200, "launch"), {"page": 7}, "x"])
+    assert r["asking"]["text"] == "2450-2500" and r["asking"]["n"] == 3 and r["asking"]["sites"] == ["magicbricks.com", "nobroker.in"]  # 31,500 is a typo; the 2,500 per sqft total repeats
+    assert r["launch"]["mid"] == 2200 and dev("X CITY", [])["asking"] is None
+    assert dev("Y CITY", [pr(800), pr(9000)])["asking"] is None  # two figures that contradict each other prove nothing
+    many = dev("Z CITY", [pr(v) for v in (1500, 1600, 1700, 1800, 1900, 2000, 2100, 2200)])["asking"]
+    assert many["text"] == "1700-2000"  # with many adverts, the middle half
+
+
+def test_phases_asked_for_together_share_one_lookup(monkeypatch):
+    import concurrent.futures as cf
+    import time
+
+    P._dev_cache.clear()
+    calls = []
+    monkeypatch.setattr(P, "_dev_pages", lambda *a: calls.append(1) or time.sleep(0.05) or pages())
+    names = ["CASTLE GROVE PHASE VII", "CASTLE GROVE NEW EXTENSION, PHASE IX", "CASTLE GROVE PHASE 2"]
+    for refresh in (False, True):
+        calls.clear()
+        fresh = time.time() if refresh else 0.0
+        with cf.ThreadPoolExecutor(3) as ex:
+            got = list(ex.map(lambda n: P.development_prices(n, "Venbedu", "T", "", "jina", "m", fresh=fresh, ask=lambda p, m: [pr(3000)]), names))
+        assert len(calls) == 1 and [g["asking"]["text"] for g in got] == ["3000"] * 3
+
+
+def test_website_prices_replace_what_the_deeds_suggest_and_a_refresh_needs_no_captcha(client, db, monkeypatch):
+    from app.services import gemini, websearch
+
+    db.add(Analysis(id="a1", name="x", status="review")), db.commit()
+    db.add(lay("CASTLE GROVE PHASE VII", "1000-1100", {"current_bsp": {"source": "derived"}, "launch_bsp": {"source": "derived"}, "unit_size_range": {"source": "derived"}},
+               village="Venbedu", taluk="T", launch_bsp=1000.0, unit_size_range="120 - 1440"))
+    db.add(lay("TYPED", "7777", {"current_bsp": {"source": "user"}}, village="Venbedu"))
+    db.add(Lead(id="L1", contact="919000000091", analysis_id="a1", ec_status="review", lead_class="bad", class_by="auto", classified_at=now(), deal_type="OR", ask_per_sqft=700))
+    db.commit()
+    assert client.post("/api/analyses/a1/websites").status_code == 400  # says that the Jina key is missing
+    monkeypatch.setattr(env(), "jina_api_key", "k"), monkeypatch.setattr(env(), "gemini_api_key", "k")
+    monkeypatch.setattr(websearch, "research", lambda *a, **k: [Hit("t", "https://w.com/1", "s")])
+    monkeypatch.setattr(gemini, "extract_layout_facts", lambda *a, **k: {"unit_size_range": {"value": "600 sq.ft - 2,400 Sq. Ft", "url": "https://w.com/1", "title": ""}})
+    monkeypatch.setattr(P, "development_prices", lambda *a, **k: {"asking": {"text": "2900-3500", "mid": 3200, "url": "https://m.com/9"}, "launch": None, "pages": 3})
+    monkeypatch.setattr(P, "research", lambda *a: {**P.summarise([dict(x) for x in AREA["listings"]]), "places": ["Venbedu"]})
+    import threading
+    pipeline.refresh_websites("a1", threading.Event())
+    db.expire_all()
+    l = db.get(Layout, "CASTLE GROVE PHASE VII")
+    assert (l.current_bsp, l.unit_size_range, l.provenance["current_bsp"]["source"], l.provenance["current_bsp"]["url"]) == ("2900-3500", "600 - 2400", "web", "https://m.com/9")
+    assert l.launch_bsp == 1000.0 and l.provenance["launch_bsp"]["source"] == "derived"  # no website had it: the EC value stays
+    assert db.get(Layout, "TYPED").current_bsp == "7777"  # what you typed is never replaced
+    assert db.get(Lead, "L1").classified_at is None and db.query(ECTask).count() == 0
+    E.tick(explain=lambda p, m: "")
+    db.expire_all()
+    assert db.get(Lead, "L1").classified_at is not None and db.get(Lead, "L1").class_metrics["bench"]["price_source"] == "web"
+
+
+def test_three_phases_with_one_price_count_once():
+    ls = [lay(f"CASTLE GROVE PHASE {x}", "3000", {"current_bsp": {"source": "web", "url": "https://m.com"}}) for x in ("VII", "VIII", "IX")]
+    assert C.web_price(ls + [lay("OTHER TOWN", "2000", {"current_bsp": {"source": "web", "url": "https://m.com"}})], None)["n"] == 2

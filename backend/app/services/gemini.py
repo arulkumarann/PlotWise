@@ -67,6 +67,15 @@ def _client():
         return c
 
 
+def _wait_for(msg: str, attempt: int) -> float | None:
+    """Seconds to wait before trying again. Google says how long when the per-minute limit is reached; None = waiting will not help."""
+    if "perday" in msg.replace(" ", "").replace("_", "").lower():
+        return None  # the day's quota is used up
+    m = re.search(r"retry in ([\d.]+)\s*s|retryDelay\W+([\d.]+)s", msg, re.I)
+    told = float(m.group(1) or m.group(2)) if m else 0.0
+    return max(2 * (attempt + 1), min(told + 1, 65)) if told <= 90 else None
+
+
 def _generate(prompt: str, model: str, *, search: bool, json_mode: bool, temperature: float = 0.1) -> tuple[str, list[dict[str, str]]]:
     from google.genai import types
 
@@ -106,7 +115,10 @@ def _generate(prompt: str, model: str, *, search: bool, json_mode: bool, tempera
                 _GROUNDING_BLOCKED_UNTIL = time.time() + _GROUNDING_PAUSE_S
                 break  # a search quota will not clear in a few seconds
             if any(s in msg for s in ("429", "503", "overloaded", "unavailable", "rate")) and attempt < 3:
-                time.sleep(2 * (attempt + 1))
+                wait = _wait_for(str(e), attempt)
+                if wait is None:
+                    break
+                time.sleep(wait)
                 continue
             break
     raise GeminiError(f"Gemini call failed: {str(last)[:200]}")

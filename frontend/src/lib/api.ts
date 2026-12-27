@@ -191,6 +191,7 @@ export const api = {
   deleteAnalysis: (id: string) => req<{ ok: boolean }>(`/api/analyses/${id}`, { method: 'DELETE' }),
   prepare: (id: string) => req<{ ok: boolean }>(`/api/analyses/${id}/prepare`, { method: 'POST' }),
   run: (id: string, fresh = false) => req<{ ok: boolean }>(`/api/analyses/${id}/run${fresh ? '?fresh=true' : ''}`, { method: 'POST' }),
+  refreshWebsites: (id: string) => req<{ ok: boolean }>(`/api/analyses/${id}/websites`, { method: 'POST' }),
   cancel: (id: string) => req<{ ok: boolean }>(`/api/analyses/${id}/cancel`, { method: 'POST' }),
   recompute: (id: string) => req<Detail>(`/api/analyses/${id}/recompute`, { method: 'POST' }),
   log: (id: string, since = 0) => req<LogEvent[]>(`/api/analyses/${id}/log?since=${since}`),

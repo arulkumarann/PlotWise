@@ -12,7 +12,18 @@ const qc = new QueryClient({
   defaultOptions: { queries: { staleTime: 1500, retry: 1, refetchOnWindowFocus: true } },
 })
 
-registerSW({ immediate: true })
+// The app is saved on the device so it opens fast; a tab left open would keep showing the old version after an update.
+// Look for a new one every minute and when the tab is opened again (it then reloads by itself), but never while something is being typed.
+const typing = () => ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName ?? '')
+registerSW({
+  immediate: true,
+  onRegisteredSW: (_url, reg) => {
+    if (!reg) return
+    const look = () => { if (!document.hidden && !typing() && navigator.onLine) reg.update().catch(() => { /* offline or mid-deploy: next time */ }) }
+    window.setInterval(look, 60_000)
+    document.addEventListener('visibilitychange', look)
+  },
+})
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

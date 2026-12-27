@@ -29,7 +29,8 @@ VERIFIED_EXTRA_S = 14  # ...except the RERA mirror, the richest page, which is s
 CACHE_TTL_S = 6 * 3600
 
 GENERIC = {"nagar", "city", "layout", "garden", "gardens", "avenue", "enclave", "phase", "plots", "plot", "estate", "township",
-           "town", "park", "homes", "villas", "meadows", "residency", "colony", "extension", "ext", "the", "sri", "new"}
+           "town", "park", "homes", "villas", "meadows", "residency", "colony", "extension", "ext", "the", "sri", "new",
+           "omr", "ecr", "gst", "chennai", "sector", "block", "and"}
 NO_READ = ("facebook.com", "instagram.com", "youtube.com", "twitter.com", "x.com", "linkedin.com", "99acres.com", "pinterest.com")
 VERIFIED_SITE = "verified.realestate"
 
@@ -147,10 +148,39 @@ def distinctive_tokens(project: str) -> list[str]:
     return (key or toks)[:2]
 
 
-def is_relevant(hit: Hit, project: str) -> bool:
-    text = f"{hit.title} {hit.snippet} {hit.url}".lower()
-    toks = distinctive_tokens(project)
-    return bool(toks) and all(t in text for t in toks)
+# What TNRERA adds to a name and no property site uses: "NEW EXTENSION, PHASE IX", "Sector - J", "- II", "Phase-2"
+_REG_TAIL = re.compile(r"[\s,(\-\u2013]*\b(?:new\s+)?(?:extension|extn|phase|sector|block)\b.*$|[\s,(\-\u2013]+(?:[ivx]{1,5}|\d{1,2})\)?\s*$", re.I)
+
+
+def plain_name(project: str) -> str:
+    """The name buyers and websites use: 'METRO OMR CASTLE CITY NEW EXTENSION, PHASE IX' -> 'METRO OMR CASTLE CITY'."""
+    full = " ".join((project or "").split())
+    cut = _REG_TAIL.sub("", full, count=1).strip(" ,-\u2013(")
+    return cut if len(re.sub(r"\W", "", cut)) >= 4 else full
+
+
+def clean_place(village: str) -> str:
+    """'Thaiyur "B"' / 'Thaiyur- B' -> 'Thaiyur': the revenue-village letter is not part of the place's name."""
+    return re.sub(r"[\s\-\u2013]*[\"'\u201c(]?\b[A-D]\b[\"'\u201d)]?\s*$", "", " ".join((village or "").split())).strip() or (village or "").strip()
+
+
+def _squash(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", (text or "").lower().replace("&", "and"))
+
+
+def is_relevant(hit: Hit, project: str, place: str = "") -> bool:
+    """The page names this development: its plain name in one piece, or all its distinctive words. One lone word ('capital', 'square')
+    is too common, so it also needs the place."""
+    raw = f"{hit.title} {hit.snippet} {hit.url}"
+    if _squash(plain_name(project)) in _squash(raw):
+        return True
+    text, toks = raw.lower(), distinctive_tokens(plain_name(project))
+    if not toks or not all(t in text for t in toks):
+        return False
+    return len(toks) > 1 or bool(place) and clean_place(place).lower() in text
+
+
+_MONEY = re.compile(r"\u20b9|\brs\.?\s?\d|\blac\b|lakh|/\s?sq", re.I)
 
 
 def focus(content: str, project: str, limit: int = 6500) -> str:
@@ -174,8 +204,10 @@ def focus(content: str, project: str, limit: int = 6500) -> str:
 
 
 def _rank(hits: list[Hit], domains: list[str]) -> list[Hit]:
-    pref = [d for d in domains]
-    return sorted(hits, key=lambda h: (0 if h.host == VERIFIED_SITE else 1 if any(h.host.endswith(d) for d in pref) else 2))
+    """The RERA mirror first (areas, plots), then pages that show a price, preferred sites before others."""
+    def key(h: Hit) -> tuple[int, int]:
+        return (0 if h.host == VERIFIED_SITE else 1 if _MONEY.search(h.snippet) else 2, 0 if any(h.host.endswith(d) for d in domains) else 1)
+    return sorted(hits, key=key)
 
 
 # ------------------------------------------------------------------ the researcher
@@ -185,16 +217,16 @@ _cache_lock = threading.Lock()
 
 def research(
     project: str, village: str, district: str, developer: str, *, provider: str, domains: list[str], n: int,
-    read_pages: int = 3, rera_no: str = "", transport: httpx.BaseTransport | None = None,
+    read_pages: int = 3, rera_no: str = "", transport: httpx.BaseTransport | None = None, taluk: str = "", fresh: bool = False,
 ) -> list[Hit]:
     """Cached for a few hours: re-preparing an analysis is instant and costs no search tokens."""
     key = (provider, project.lower(), village.lower(), district.lower(), rera_no, n, read_pages)
     with _cache_lock:
         hit = _cache.get(key)
-        if hit and time.time() - hit[0] < CACHE_TTL_S and transport is None:
+        if hit and time.time() - hit[0] < CACHE_TTL_S and transport is None and not fresh:
             return list(hit[1])
     result = _research(project, village, district, developer, provider=provider, domains=domains, n=n,
-                       read_pages=read_pages, rera_no=rera_no, transport=transport)
+                       read_pages=read_pages, rera_no=rera_no, transport=transport, taluk=taluk)
     if transport is None and result:
         with _cache_lock:
             _cache[key] = (time.time(), list(result))
@@ -203,24 +235,26 @@ def research(
 
 def _research(
     project: str, village: str, district: str, developer: str, *, provider: str, domains: list[str], n: int,
-    read_pages: int, rera_no: str, transport: httpx.BaseTransport | None,
+    read_pages: int, rera_no: str, transport: httpx.BaseTransport | None, taluk: str = "",
 ) -> list[Hit]:
     """Find pages about this layout (portals, RERA mirror, launch news) and read the best ones. Never raises on partial failure."""
+    name, village = plain_name(project), clean_place(village)
     place = " ".join(x for x in (village, district) if x)
-    who = f" {developer}" if developer else ""
+    near = " ".join(x for x in (village, taluk or district) if x)
+    maker = " ".join(re.sub(r"\b(?:private|pvt|limited|ltd|llp)\b.*", "", developer or "", flags=re.I).split()[:3])
     jobs: list[tuple[str, list[str]]] = [
+        (f"{name} {near} {maker} plots launched total plots sizes".replace("  ", " "), []),  # the name as websites write it
         (f'"{project}" {place} plots RERA total plots survey no', []),
-        (f'"{project}"{who} {place} launched launch date plots price per sqft', []),
     ]
     if provider == "jina" and rera_no:
         jobs.append((f"{project} {rera_no}", [VERIFIED_SITE]))
     if provider != "jina" and domains:
-        jobs[0] = (jobs[0][0], domains)
+        jobs[2] = (jobs[2][0], domains)
 
     found: list[Hit] = []
     errors: list[str] = []
     ex = cf.ThreadPoolExecutor(max_workers=len(jobs))
-    futs = [ex.submit(search, provider, q, d, n, transport) for q, d in jobs]
+    futs = [ex.submit(search, provider, q, d, max(n, 10), transport) for q, d in jobs]  # take them all, choose afterwards
     done, _pending = cf.wait(futs, timeout=SERP_WAIT_S)
     ex.shutdown(wait=False, cancel_futures=True)  # NOT "with": leaving a with-block would wait for the slow ones
     for f in futs:
@@ -235,10 +269,12 @@ def _research(
     seen: set[str] = set()
     hits: list[Hit] = []
     for h in found:
-        if h.url and h.url not in seen and (h.snippet or h.title) and is_relevant(h, project):
+        if h.url and h.url not in seen and (h.snippet or h.title) and is_relevant(h, project, village):
             seen.add(h.url)
             hits.append(h)
-    hits = _rank(hits, domains)[: max(n, 1)]
+    ranked = _rank(hits, domains)
+    mirror = [h for h in ranked if h.host == VERIFIED_SITE][:2]  # it lists every layout of a village: more would crowd out all other sites
+    hits = (mirror + [h for h in ranked if h.host != VERIFIED_SITE])[: max(n, 1)]
 
     if provider == "jina" and read_pages > 0:
         targets = [h for h in hits if not any(h.host.endswith(b) for b in NO_READ)][:read_pages]

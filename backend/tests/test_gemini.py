@@ -145,3 +145,11 @@ def test_a_dead_client_is_replaced_and_the_call_tried_again(monkeypatch):
     gemini._clients.clear()
     text, _src = gemini._generate("p", "m", search=False, json_mode=True)
     assert text == '{"ok": true}' and len(made) == 2  # the closed one was dropped, a new one served the retry
+
+
+def test_the_wait_google_asks_for_is_respected():
+    minute = "429 RESOURCE_EXHAUSTED. Please retry in 23.4s. 'quotaId': 'GenerateRequestsPerMinutePerProjectPerModel', 'retryDelay': '23s'"
+    assert gemini._wait_for(minute, 0) == 24.4
+    assert gemini._wait_for("{'retryDelay': '31s'}", 0) == 32
+    assert gemini._wait_for("503 overloaded", 1) == 4
+    assert gemini._wait_for("429 'quotaId': 'GenerateRequestsPerDayPerProjectPerModel-FreeTier' Please retry in 9s", 0) is None  # waiting cannot help

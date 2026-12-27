@@ -16,7 +16,7 @@ from ..db import SessionLocal, get_db
 from ..models import Analysis, CaptchaRequest, ECEntry, ECTask, Event, Layout
 from ..progress import emit, stage_catalog
 from ..serialize import row, rows
-from ..services import ec_dates, leads_excel, pipeline
+from ..services import ec_dates, leads_excel, pipeline, websearch
 from ..services.analytics import fill_prices
 from ..services.captcha import broker
 from ..services.ec_parser import parse_ec_pdf
@@ -290,6 +290,17 @@ def run(aid: str, fresh: bool = False, db: Session = Depends(get_db)):
         raise HTTPException(409, "This analysis is already running")
     a.status, a.error = "running", ""
     db.commit()
+    return {"ok": True}
+
+
+@router.post("/analyses/{aid}/websites")
+def refresh_websites(aid: str, db: Session = Depends(get_db)):
+    """Read website prices and details again (no CAPTCHA; the ECs stay as they are)."""
+    _get(db, aid)
+    if not websearch.pick_provider("auto"):
+        raise HTTPException(400, "Web search is off: add JINA_API_KEY to the server's .env")
+    if not pipeline.jobs.start(aid, lambda ev: pipeline.refresh_websites(aid, ev)):
+        raise HTTPException(409, "This analysis is already running")
     return {"ok": True}
 
 

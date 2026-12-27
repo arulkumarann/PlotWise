@@ -2,7 +2,7 @@ import { Fragment, useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bar, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { AlertTriangle, ArrowLeft, Archive, Download, ExternalLink, FileSpreadsheet, FileText, Lock, MapPin, Mic, Play, Repeat, RotateCcw, Sheet, Trash2 } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, Archive, Download, ExternalLink, FileSpreadsheet, FileText, Globe, Lock, MapPin, Mic, Play, Repeat, RotateCcw, Sheet, Trash2 } from 'lucide-react'
 import clsx from 'clsx'
 import { api, type Lead, type LeadClass, type LeadMessage } from '../lib/api'
 import { dayOf, dtime, inr, num } from '../lib/format'
@@ -107,6 +107,7 @@ export default function LeadDetail() {
     onSuccess: () => { toast('Lead deleted', 'ok'); setAsking(false); ['leads', 'leads-summary', 'leads-sheet', 'analyses'].forEach((k) => qc.invalidateQueries({ queryKey: [k] })); nav('/app') },
     onError: (e: Error) => toast(e.message, 'bad'),
   })
+  const websites = useMutation({ mutationFn: () => api.refreshWebsites(d.data!.analysis!.id), onSuccess: () => { toast('Reading the websites again. The class updates by itself in about a minute', 'ok'); refresh() }, onError: (e: Error) => toast(e.message, 'bad') })
   const setClass = useMutation({ mutationFn: (c: string) => api.setLeadClass(id, c), onSuccess: () => { toast('Class updated', 'ok'); refresh() }, onError: (e: Error) => toast(e.message, 'bad') })
 
   if (d.isLoading) return <div className="grid h-60 place-items-center text-brand"><Spinner className="!h-6 !w-6" /></div>
@@ -234,6 +235,7 @@ export default function LeadDetail() {
                   </div>
                 )}
                 <div className="mt-5 flex flex-wrap gap-2">
+                  {['review', 'done'].includes(A.status) && <button className="btn btn-ghost btn-sm" onClick={() => websites.mutate()} disabled={websites.isPending || A.running} title="No CAPTCHA needed">{A.running ? <Spinner /> : <Globe size={13} />} {A.running ? 'Reading websites' : 'Refresh website prices'}</button>}
                   {['review', 'done'].includes(A.status) && <a className="btn btn-primary btn-sm" href={api.exportUrl(A.id)} download><Download size={13} /> Excel 2</a>}
                   {['review', 'done'].includes(A.status) && <button className="btn btn-ghost btn-sm" onClick={() => setShowXl(!showXl)}><Sheet size={13} /> {showXl ? 'Hide' : 'View'} Excel 2</button>}
                 </div>

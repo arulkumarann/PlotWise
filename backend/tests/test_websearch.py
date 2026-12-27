@@ -116,3 +116,26 @@ def test_jina_no_results_is_an_empty_list_not_an_error():
     broken = httpx.MockTransport(lambda r: httpx.Response(401, text="bad key"))
     with pytest.raises(W.SearchError):  # a real failure (bad key) is still reported
         W.search_jina("q", [], 5, broken)
+
+
+def test_registration_wording_is_not_part_of_the_name_websites_use():
+    for full, plain in {"METRO OMR CASTLE CITY NEW EXTENSION, PHASE IX": "METRO OMR CASTLE CITY", "Hub 6 Sector - J": "Hub 6", "NAMMAZHVAR THOTTAM - II": "NAMMAZHVAR THOTTAM",
+                        "SAIRAM NAGAR EXTENSION 3": "SAIRAM NAGAR", "S&P PARK SQUARE": "S&P PARK SQUARE", "Infinity Town": "Infinity Town", "Phase 2": "Phase 2"}.items():
+        assert W.plain_name(full) == plain
+    assert [W.clean_place(x) for x in ('Thaiyur "B"', "Thaiyur- B", "Thayur-B", "Karanai")] == ["Thaiyur", "Thaiyur", "Thayur", "Karanai"]
+
+
+def test_a_common_word_alone_does_not_make_a_page_relevant():
+    H = lambda t, s="": W.Hit(t, "https://a.com", s)
+    assert W.is_relevant(H("S and P Park Square plots"), "S&P PARK SQUARE", "Kayar")
+    assert not W.is_relevant(H("Plots 1200 square feet in Tambaram"), "S&P PARK SQUARE", "Kayar")
+    assert W.is_relevant(H("Capital city Kattur Road"), "CAPITAL CITY", "Kattur") and not W.is_relevant(H("Capital gains tax"), "CAPITAL CITY", "Kattur")
+    assert W.is_relevant(H("Resale Plots in Metro OMR Castle City"), "METRO OMR CASTLE CITY NEW EXTENSION, PHASE IX", "Venbedu")
+
+
+def test_the_rera_mirror_cannot_crowd_out_the_property_sites():
+    data = [{"title": f"CAPITAL CITY {i}", "url": f"https://verified.realestate/{i}", "description": "Kattur"} for i in range(9)] + [
+        {"title": "Capital City Kattur", "url": "https://chennaiproperties.com/x", "description": "Rate per Sqft \u20b92,450"}]
+    t = httpx.MockTransport(lambda r: httpx.Response(200, json={"data": data}))
+    hits = W.research("CAPITAL CITY", "Kattur", "Chengalpattu", "", provider="jina", domains=[], n=4, read_pages=0, transport=t)
+    assert [h.host for h in hits].count("verified.realestate") == 2 and "chennaiproperties.com" in [h.host for h in hits]
