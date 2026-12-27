@@ -22,6 +22,9 @@ ACTIVE = ("preparing", "running")
 OUTSIDE = "The pin is outside Tamil Nadu: EC searches only cover Tamil Nadu"
 _PIN_TRY: dict[str, float] = {}  # lead id -> when its map link was last tried
 PIN_RETRY_S = 20 * 60
+PIN_MAX_TRIES = 6  # a link that keeps failing is given up on (about 2 hours); the lead says why and you paste a pin or coordinates
+_PIN_FAILS: dict[str, int] = {}
+NOTE_PIN = "Map link problem: "
 
 
 def in_tn(lat: float | None, lon: float | None) -> bool:
@@ -153,7 +156,16 @@ def _sync(db, L: Lead, explain=None) -> bool:
     if not L.analysis_id:
         pinned = L.lat is not None and L.lon is not None
         want = "queued" if pinned and in_tn(L.lat, L.lon) else "no_pin"
-        note = "" if want == "queued" else (OUTSIDE if pinned else "Add the pin location to start the EC analysis")
+        if want == "queued":
+            note = ""
+        elif pinned:
+            note = OUTSIDE
+        elif L.pin_url and (L.ec_note or "").startswith(NOTE_PIN):
+            note = L.ec_note  # why the link could not be read (kept until it is)
+        elif L.pin_url:
+            note = "The map link has not been read yet"
+        else:
+            note = "Add the pin location to start the EC analysis"
         if L.ec_status in ("none", "no_pin", "queued") and (L.ec_status != want or L.ec_note != note):
             L.ec_status, L.ec_note = want, note
         return before != (L.ec_status, L.ec_note, L.lead_class, L.class_reason)
@@ -195,9 +207,18 @@ def resolve_pins(resolver=maplink.pin_for, now_s=None) -> int:
             if pin is not None:
                 L.lat, L.lon, L.pin_source = pin.lat, pin.lon, "link"
                 got += 1
+                _PIN_FAILS.pop(L.id, None)
                 notes.append(("pin", f"{_who(L)}: map link opened, pin saved ({pin.lat:.4f}, {pin.lon:.4f})" + ("" if pin.in_tn else ", outside Tamil Nadu"), "ok" if pin.in_tn else "warn", L.id))
             else:
-                notes.append(("pin", f"{_who(L)}: map link could not be read yet: {why or 'no coordinates'}. Will try again in {PIN_RETRY_S // 60} min", "warn", L.id))
+                why = why or "no coordinates found in the link"
+                fails = _PIN_FAILS[L.id] = _PIN_FAILS.get(L.id, 0) + 1
+                permanent = why.startswith(maplink.NOT_A_PIN)
+                giving_up = permanent or fails >= PIN_MAX_TRIES
+                if giving_up:
+                    _PIN_TRY[L.id] = float("inf")  # no more tries (until the service restarts)
+                L.ec_note = NOTE_PIN + why + (". Paste the coordinates or another map link on the lead page" if giving_up else ". It will be tried again")
+                tail = "Paste a pin or coordinates on the lead page." if giving_up else f"Will try again in {PIN_RETRY_S // 60} min"
+                notes.append(("pin", f"{_who(L)}: map link could not be read: {why}. {tail}", "warn", L.id))
     for kind, msg, level, ref in notes:
         lead_log.log(kind, msg, level, ref)
     return got

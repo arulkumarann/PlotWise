@@ -191,7 +191,7 @@ export default function Leads() {
                             <div className="flex items-center gap-2"><EcPill status={l.ec_status} />
                               {l.ec_status === 'queued' && <button className="btn btn-primary btn-sm !px-3" disabled={run.isPending} onClick={(e) => { e.stopPropagation(); run.mutate(l.id) }}>Run EC</button>}</div>
                             {(l.ec_status === 'preparing' || l.ec_status === 'running') && <ProgressBar value={l.analysis_progress} running height={6} className="mt-2" />}
-                            {l.ec_status === 'failed' && l.ec_note && <p className="mt-1 max-w-[190px] text-[11px] text-bad">{l.ec_note.slice(0, 90)}</p>}
+                            {(l.ec_status === 'failed' || l.ec_status === 'no_pin') && l.ec_note && <p title={l.ec_note} className={clsx('mt-1 max-w-[210px] text-[11px]', l.ec_status === 'failed' ? 'text-bad' : 'text-warn')}>{l.ec_note.length > 110 ? l.ec_note.slice(0, 110) + '…' : l.ec_note}</p>}
                           </td>
                           <td className="td whitespace-nowrap text-xs text-muted"><p className="flex items-center gap-1"><MessageSquareText size={12} /> {l.msg_count}</p>{l.last_msg_at && <p>{ago(l.last_msg_at)}</p>}</td>
                         </motion.tr>

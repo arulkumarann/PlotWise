@@ -171,7 +171,7 @@ export default function LeadDetail() {
               <p className="label">EC analysis</p>
               {A && <Link to={`/app/a/${A.id}`} className="inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.14em] text-brand hover:underline">Open full analysis <ExternalLink size={12} /></Link>}
             </div>
-            {!A && <p className="mt-3 text-sm text-muted">{L.lat == null ? 'No pin yet. Paste a Google Maps link or the coordinates below.' : L.ec_status === 'failed' ? <span className="text-bad">{L.ec_note}</span> : 'Not started. It will look at layouts registered near the pin and read their Encumbrance Certificates.'}</p>}
+            {!A && <p className="mt-3 text-sm text-muted">{L.lat == null ? (L.ec_note ? <span className="text-warn">{L.ec_note}</span> : 'No pin yet. Paste a Google Maps link or the coordinates below.') : L.ec_status === 'failed' ? <span className="text-bad">{L.ec_note}</span> : 'Not started. It will look at layouts registered near the pin and read their Encumbrance Certificates.'}</p>}
             {A && (
               <>
                 <p className="mt-2 text-sm">{A.name} · {A.radius_km} km around the pin · {nearest.length} nearby layouts</p>

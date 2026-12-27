@@ -125,3 +125,69 @@ def test_a_dropped_connection_is_retried_then_reported():
     calls.clear()
     dead = httpx.Client(transport=httpx.MockTransport(lambda r: (_ for _ in ()).throw(httpx.ConnectTimeout("slow"))), follow_redirects=False)
     assert M.resolve("https://maps.app.goo.gl/abc", dead, tries=2, wait=0) == (None, "Could not open the link (ConnectTimeout)")
+
+
+# ------------------------------------------------------------------ goo.gl blocked by an ISP, and links that are not map pins
+def test_goo_gl_is_fetched_by_the_address_googles_dns_gives(monkeypatch):
+    seen = []
+    monkeypatch.setattr(M, "doh_lookup", lambda host: "142.250.66.14")
+
+    def handler(req: httpx.Request):
+        seen.append((req.url.host, req.headers.get("host"), req.extensions.get("sni_hostname")))
+        return httpx.Response(302, headers={"location": LONG})
+
+    c = httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=False)
+    pin, why = M.resolve("https://goo.gl/maps/5PoB1A5cdtZpo6oG7?g_st=aw", c)
+    assert pin is not None and pin.lat == 12.62511 and why == ""
+    assert seen == [("142.250.66.14", "goo.gl", "goo.gl")]  # connected by address, but spoke to (and was checked as) goo.gl
+
+
+def test_if_googles_dns_cannot_be_reached_the_normal_way_is_tried(monkeypatch):
+    monkeypatch.setattr(M, "doh_lookup", lambda host: None)
+    seen = []
+
+    def handler(req: httpx.Request):
+        seen.append(req.url.host)
+        return httpx.Response(302, headers={"location": LONG})
+
+    c = httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=False)
+    assert M.resolve("https://goo.gl/maps/abc", c)[0] is not None and seen == ["goo.gl"]
+
+
+def test_other_hosts_never_go_through_the_dns_fallback(monkeypatch):
+    def boom(host):
+        raise AssertionError("must not be asked")
+
+    monkeypatch.setattr(M, "doh_lookup", boom)
+    c = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(302, headers={"location": LONG})), follow_redirects=False)
+    assert M.resolve("https://maps.app.goo.gl/abc", c)[0] is not None
+
+
+def test_the_dns_answer_is_read_cached_and_only_an_address_is_accepted(monkeypatch):
+    calls = []
+
+    class R:
+        def __init__(self, data):
+            self.data = data
+
+        def json(self):
+            return self.data
+
+    answers = iter([R({"Answer": [{"type": 5, "data": "alias.example."}, {"type": 1, "data": "142.250.66.14"}]}), R({"Answer": [{"type": 1, "data": "not-an-ip"}]})])
+    monkeypatch.setattr(M.httpx, "get", lambda *a, **k: (calls.append(k["params"]), next(answers))[1])
+    M._doh_cache.clear()
+    assert M.doh_lookup("goo.gl") == "142.250.66.14" and M.doh_lookup("goo.gl") == "142.250.66.14" and len(calls) == 1  # asked once, then remembered
+    M._doh_cache.clear()
+    assert M.doh_lookup("goo.gl") is None  # a junk answer is refused
+    monkeypatch.setattr(M.httpx, "get", lambda *a, **k: (_ for _ in ()).throw(httpx.ConnectError("down")))
+    M._doh_cache.clear()
+    assert M.doh_lookup("goo.gl") is None
+
+
+def test_a_share_or_business_page_link_is_not_a_pin_and_is_said_so_without_any_network():
+    c = httpx.Client(transport=httpx.MockTransport(lambda r: (_ for _ in ()).throw(AssertionError("no network for these"))))
+    for u in ("https://share.google/rvNmguRQ0agLfEGps", "https://g.page/some-business"):
+        pin, why = M.resolve(u, c)
+        assert pin is None and why.startswith(M.NOT_A_PIN) and "location pin" in why
+    assert M.find_links("see https://share.google/abc123 thanks") == ["https://share.google/abc123"]
+    assert M.pin_for("pin https://share.google/abc123", c)[2].startswith(M.NOT_A_PIN)

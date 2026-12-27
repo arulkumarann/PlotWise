@@ -280,3 +280,41 @@ def test_a_map_link_that_failed_to_open_is_tried_again_later_but_not_every_pass(
     assert E.resolve_pins(resolver, now_s=9e9) == 0 and len(calls) == 2  # nothing left to resolve
     typed = mk_lead(db, pin_url="https://maps.app.goo.gl/zzz", edited=["lat", "lon"])
     assert E.resolve_pins(resolver, now_s=9e9 + 10) == 0 and typed.id not in E._PIN_TRY  # a person's own edit is respected
+
+
+def test_a_link_that_is_not_a_pin_is_explained_on_the_lead_and_not_retried(db):
+    L = mk_lead(db, pin_url="https://share.google/abc123")
+    E._PIN_TRY.clear()
+    why = "Not a map pin: a Google 'share' or business-page link opens a search result or a website, with no location in it. Ask the sender for the Google Maps location pin"
+    calls = []
+
+    def resolver(url):
+        calls.append(url)
+        return None, url, why
+
+    E.resolve_pins(resolver, now_s=1000.0)
+    E.tick()
+    db.expire_all()
+    got = db.get(Lead, L.id)
+    assert got.ec_status == "no_pin" and got.ec_note.startswith(E.NOTE_PIN + "Not a map pin") and "Paste the coordinates" in got.ec_note  # the sync keeps the reason
+    assert E.resolve_pins(resolver, now_s=1000.0 + 10 * E.PIN_RETRY_S) == 0 and len(calls) == 1  # never retried: it will never become a pin
+    from app.models import LeadLog
+    assert any("Paste a pin or coordinates on the lead page" in m.message for m in db.query(LeadLog).filter_by(kind="pin").all())
+
+
+def test_a_link_that_keeps_failing_is_given_up_on_after_a_few_tries_and_a_pin_added_by_hand_still_works(db):
+    L = mk_lead(db, pin_url="https://maps.app.goo.gl/x")
+    E._PIN_TRY.clear()
+    t = 1000.0
+    for i in range(E.PIN_MAX_TRIES + 3):
+        E.resolve_pins(lambda u: (None, u, "Could not open the link (ConnectTimeout)"), now_s=t)
+        t += E.PIN_RETRY_S + 1
+    db.expire_all()
+    got = db.get(Lead, L.id)
+    assert E._PIN_FAILS[L.id] == E.PIN_MAX_TRIES  # the three extra passes did nothing
+    assert "ConnectTimeout" in got.ec_note and got.ec_note.endswith("Paste the coordinates or another map link on the lead page")
+    got.lat, got.lon, got.edited = 12.9, 80.2, ["lat", "lon"]
+    db.commit()
+    E.tick()
+    db.expire_all()
+    assert db.get(Lead, L.id).ec_status == "queued" and db.get(Lead, L.id).ec_note == ""

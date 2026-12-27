@@ -232,7 +232,7 @@ def test_media_pins_and_ec_steps_write_lines(db):
     lead_ec.resolve_pins(lambda u: (None, u, "Could not open the link (ConnectError)"), now_s=1.0)
     lead_ec.resolve_pins(lambda u: (Pin(12.9, 80.2, "link", True), u, ""), now_s=1.0 + lead_ec.PIN_RETRY_S + 1)
     got = [m for k, _, m in lines(db, "pin")]
-    assert got[0].startswith("Pin Test: map link could not be read yet: Could not open the link (ConnectError). Will try again in 20 min")
+    assert got[0].startswith("Pin Test: map link could not be read: Could not open the link (ConnectError). Will try again in 20 min")
     assert got[1] == "Pin Test: map link opened, pin saved (12.9000, 80.2000)"
 
     db.add(Analysis(id="a77", name="x", status="review"))

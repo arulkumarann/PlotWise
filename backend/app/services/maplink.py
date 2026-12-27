@@ -14,12 +14,15 @@ from urllib.parse import unquote, urlparse
 
 import httpx
 
+NOT_A_PIN = "Not a map pin"
+_NOT_PIN_HOSTS = ("share.google", "g.page")  # a Google search/business page or a website: no coordinates to read
+DOH_HOSTS = {"goo.gl"}  # Indian ISPs (Airtel's spam filter) answer for this one domain with a dead address: ask Google's DNS directly
 TN_BOUNDS = (8.0, 13.7, 76.1, 80.5)  # lat min, lat max, lon min, lon max: Tamil Nadu with a small margin
 INDIA_BOUNDS = (6.0, 37.5, 68.0, 98.0)
 _MAX_HOPS = 6
 
 _LINK = re.compile(
-    r"https?://(?:maps\.app\.goo\.gl|goo\.gl/maps|(?:www\.)?google\.[a-z.]{2,6}/maps|maps\.google\.[a-z.]{2,6})[^\s<>\"')\]]*", re.I)
+    r"https?://(?:maps\.app\.goo\.gl|goo\.gl/maps|(?:www\.)?google\.[a-z.]{2,6}/maps|maps\.google\.[a-z.]{2,6}|share\.google/|g\.page/)[^\s<>\"')\]]*", re.I)
 
 _PATTERNS = [  # most exact first: the dropped pin, then the map centre, then query-style parameters
     re.compile(r"!3d(-?\d{1,3}\.\d+)!4d(-?\d{1,3}\.\d+)"),
@@ -88,6 +91,40 @@ def _host_ok(url: str) -> bool:
     return h in ("maps.app.goo.gl", "goo.gl") or bool(re.fullmatch(r"(?:[a-z0-9-]+\.)*google\.[a-z]{2,3}(?:\.[a-z]{2})?", h))
 
 
+_doh_cache: dict[str, tuple[float, str]] = {}
+
+
+def doh_lookup(host: str) -> str | None:
+    """The real IPv4 address of `host` from Google's DNS over HTTPS (reached by its own address, so the local DNS is not involved)."""
+    hit = _doh_cache.get(host)
+    if hit and time.time() - hit[0] < 600:
+        return hit[1]
+    try:
+        r = httpx.get("https://8.8.8.8/resolve", params={"name": host, "type": "A"}, headers={"accept": "application/dns-json"}, timeout=8.0)
+        for a in r.json().get("Answer", []):
+            ip = str(a.get("data", ""))
+            if a.get("type") == 1 and re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", ip):
+                _doh_cache[host] = (time.time(), ip)
+                return ip
+    except Exception:  # noqa: BLE001 - then the normal way is tried
+        return None
+    return None
+
+
+def _get_via_doh(c: httpx.Client, url: str) -> httpx.Response | None:
+    """Fetch `url` by the address Google's DNS gives. The certificate is still checked for the real host name, so a wrong address cannot pass."""
+    host = (urlparse(url).hostname or "").lower()
+    if host not in DOH_HOSTS:
+        return None
+    ip = doh_lookup(host)
+    if not ip:
+        return None
+    try:
+        return c.get(str(httpx.URL(url).copy_with(host=ip)), headers={"Host": host}, extensions={"sni_hostname": host})
+    except httpx.HTTPError:
+        return None
+
+
 def resolve(url: str, client: httpx.Client | None = None, tries: int = 3, wait: float = 1.0) -> tuple[Pin | None, str]:
     """Follow a Maps link to its coordinates. Returns (pin, note); the note says why when there is no pin.
     A dropped connection is retried a few times (about a fifth of real short links failed once and worked on the next try)."""
@@ -95,6 +132,9 @@ def resolve(url: str, client: httpx.Client | None = None, tries: int = 3, wait: 
     direct = coords_in(url)
     if direct:
         return direct, ""
+    if (urlparse(url).hostname or "").lower() in _NOT_PIN_HOSTS:
+        return None, (f"{NOT_A_PIN}: a Google 'share' or business-page link opens a search result or a website, with no location in it. "
+                      "Ask the sender for the Google Maps location pin")
     if not _host_ok(url):
         return None, "Not a Google Maps link"
     own = client is None
@@ -106,8 +146,8 @@ def resolve(url: str, client: httpx.Client | None = None, tries: int = 3, wait: 
         for _ in range(_MAX_HOPS):
             if not _host_ok(cur):
                 return None, "The link leads away from Google Maps"
-            r = None
-            for attempt in range(max(1, tries)):
+            r = _get_via_doh(c, cur)
+            for attempt in range(max(1, tries) if r is None else 0):
                 try:
                     r = c.get(cur)
                     break
