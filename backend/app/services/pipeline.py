@@ -10,8 +10,9 @@ import json
 import re
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import date, datetime
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
+from datetime import date, datetime, timedelta
+from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 
@@ -19,7 +20,7 @@ from sqlalchemy import func
 
 from ..config import env
 from ..db import session_scope
-from ..models import Analysis, ECEntry, ECTask, GeoVillage, Layout, ReraProject
+from ..models import Analysis, ECEntry, ECTask, GeoVillage, Layout, ReraProject, now
 from ..progress import emit, set_progress
 from ..settings_schema import effective
 from . import ec_dates as D
@@ -517,12 +518,113 @@ def _signature(zone: str, district: str, sro: str, items: list[dict], start: str
     return hashlib.sha1(json.dumps([zone, district, sro, items, start, end, vtype], sort_keys=True).encode()).hexdigest()[:20]
 
 
+TOO_MANY = re.compile(r"more than\s*200", re.I)
+MIN_PART_DAYS = 45  # a part shorter than this is not split again
+
+
+def _task_age_days(t: ECTask) -> float | None:
+    """How long ago a finished search was made. None = unknown (rows from before this was recorded and without a file)."""
+    if t.searched_at:
+        return (now() - t.searched_at).total_seconds() / 86400
+    try:
+        return (time.time() - Path(t.pdf_path).stat().st_mtime) / 86400 if t.pdf_path else None
+    except OSError:
+        return None
+
+
+def _find_previous(tasks: list[ECTask], lay: Layout, entry: dict, items: list[dict], sig: str, vtype: str, d_start: date, reuse_days: int) -> ECTask | None:
+    """An earlier search that already answers this one: the same request, or the same place asked within the last `reuse_days`
+    covering at least these survey numbers. The end date moves every day, so comparing whole requests would repeat every CAPTCHA."""
+    mine = [t for t in tasks if t.layout_id == lay.id and not t.parent_id and not t.signature.startswith("upload-")]
+    exact = next((t for t in mine if t.signature == sig), None)
+    if exact is not None:
+        return exact
+    want = {(i["village"], i["survey"], i.get("sub", "")) for i in items}
+    for t in mine:
+        if (t.zone, t.district, t.sro) != (entry["zone"], entry["district"], entry["sro"]) or (t.vtype and t.vtype != vtype):
+            continue
+        if not want <= {(i.get("village"), i.get("survey"), i.get("sub", "")) for i in t.items or []}:
+            continue
+        asked = D.parse(t.req_start)
+        if asked and d_start < asked - timedelta(days=31):
+            continue  # now a clearly longer history is wanted
+        if t.status in ("done", "empty"):
+            age = _task_age_days(t)
+            if reuse_days <= 0 or (age is not None and age > reuse_days):
+                continue
+            return t
+        if t.status == "split" or TOO_MANY.search(t.message or ""):
+            return t
+    return None
+
+
+def _drop_task(db, t: ECTask) -> None:
+    db.query(ECEntry).filter_by(task_id=t.id).delete()  # its rows go with it, or a re-run would count the same sales twice
+    db.delete(t)
+
+
+def split_task(db, t: ECTask, launch: date | None, max_parts: int) -> tuple[list[str], str]:
+    """Replace a search the portal finds too big by two shorter periods. Returns (new task ids, why not).
+
+    The first cut is half a year before the launch, so one part holds the sales that matter and the other only the land's older
+    history; after that a part is halved. The periods touch but never overlap, so no document is counted twice.
+    """
+    start, end = D.parse(t.start_date), D.parse(t.end_date)
+    if not start or not end or (end - start).days < 2 * MIN_PART_DAYS:
+        return [], "the period is already too short to split"
+    root = t
+    while root.parent_id and db.get(ECTask, root.parent_id):
+        root = db.get(ECTask, root.parent_id)
+    tree, leaves = [root.id], 0
+    while tree:  # how many parts this search already has
+        kids = db.query(ECTask).filter(ECTask.parent_id.in_(tree)).all()
+        leaves += sum(1 for k in kids if k.status != "split")
+        tree = [k.id for k in kids]
+    if max(1, leaves) + 1 > max_parts:
+        return [], f"it would need more than {max_parts} parts (Settings, EC search)"
+    cut = start + (end - start) / 2
+    names = ("newer half", "older half")
+    if not t.parent_id and launch:
+        c = launch - timedelta(days=182)
+        if (c - start).days >= MIN_PART_DAYS and (end - c).days >= MIN_PART_DAYS:
+            cut, names = c, ("sales since launch", "older land history")
+    ids = []
+    for k, (a, b) in enumerate(((cut, end), (start, cut - timedelta(days=1)))):
+        kid = ECTask(analysis_id=t.analysis_id, layout_id=t.layout_id, zone=t.zone, district=t.district, sro=t.sro, items=list(t.items or []),
+                     start_date=D.fmt(a), end_date=D.fmt(b), req_start=D.fmt(a), signature=f"split-{t.id}-{k}", parent_id=t.id, vtype=t.vtype,
+                     part=(names[k] if not t.parent_id else f"{t.part}, {names[k]}")[:60])
+        db.add(kid)
+        db.flush()
+        ids.append(kid.id)
+    t.status, t.message = "split", "More than 200 entries, so it is searched in shorter periods"
+    t.entry_count, t.pdf_path = 0, ""
+    db.query(ECEntry).filter_by(task_id=t.id).delete()
+    return ids, ""
+
+
+def _leaves(tasks: list[ECTask], root: ECTask) -> tuple[set[str], list[ECTask]]:
+    """(every id in this search's tree, the parts that are really searched)."""
+    ids, out, todo = {root.id}, [], [root]
+    while todo:
+        t = todo.pop()
+        kids = [k for k in tasks if k.parent_id == t.id]
+        if t.status == "split" and kids:
+            ids |= {k.id for k in kids}
+            todo += kids
+        else:
+            out.append(t)
+    return ids, out
+
+
 def build_tasks(analysis_id: str, s: dict[str, Any]) -> list[str]:
-    """Turn every layout's plan into ECTask rows. Unchanged finished searches are reused."""
+    """Turn every layout's plan into ECTask rows; returns the searches to run or reuse. Finished searches are reused (Settings:
+    for how long), failed ones run again, and one that is known to be too big is split at once, without wasting a CAPTCHA on it."""
     max_v = int(s["ec.max_villages"])
+    vtype = str(s["ec.village_type"])
     keep: set[str] = set()
+    run_ids: list[str] = []
     with session_scope() as db:
-        existing = {t.signature: t for t in db.query(ECTask).filter_by(analysis_id=analysis_id).all()}
+        existing = db.query(ECTask).filter_by(analysis_id=analysis_id).all()
         layouts = db.query(Layout).filter_by(analysis_id=analysis_id, enabled=True).order_by(Layout.sort).all()
         for lay in layouts:
             # EC period = launch date minus N years .. yesterday (each village's available data is applied on the portal)
@@ -536,20 +638,40 @@ def build_tasks(analysis_id: str, s: dict[str, Any]) -> list[str]:
                     chunk = vills[chunk_start : chunk_start + max_v]
                     items = [{"village": v["village"], "survey": str(sv), "sub": ""} for v in chunk for sv in v["surveys"]]
                     sig = _signature(entry["zone"], entry["district"], entry["sro"], items, start, end, s["ec.village_type"])
-                    t = existing.get(sig)
-                    if t and t.layout_id == lay.id:
-                        if t.status not in ("done", "empty"):
-                            t.status, t.message = "pending", ""
-                    else:
-                        t = ECTask(analysis_id=analysis_id, layout_id=lay.id, zone=entry["zone"], district=entry["district"],
-                                   sro=entry["sro"], items=items, start_date=start, end_date=end, signature=sig)
+                    t = _find_previous(existing, lay, entry, items, sig, vtype, d_start, int(s["ec.reuse_days"]))
+                    if t is None:
+                        t = ECTask(analysis_id=analysis_id, layout_id=lay.id, zone=entry["zone"], district=entry["district"], vtype=vtype,
+                                   sro=entry["sro"], items=items, start_date=start, end_date=end, req_start=start, signature=sig)
                         db.add(t)
                         db.flush()
-                    keep.add(t.id)
+                        existing.append(t)
+                    elif t.status == "failed" and TOO_MANY.search(t.message or ""):
+                        split_task(db, t, lay.launch_date, int(s["ec.max_parts"]))
+                        existing = db.query(ECTask).filter_by(analysis_id=analysis_id).all()
+                    ids, leaves = _leaves(existing, t)
+                    for leaf in list(leaves):  # a part that itself turned out too big last time
+                        if leaf.parent_id and leaf.status == "failed" and TOO_MANY.search(leaf.message or ""):
+                            split_task(db, leaf, lay.launch_date, int(s["ec.max_parts"]))
+                            existing = db.query(ECTask).filter_by(analysis_id=analysis_id).all()
+                            ids, leaves = _leaves(existing, t)
+                    for leaf in leaves:
+                        if leaf.status not in ("done", "empty"):
+                            leaf.status, leaf.message = "pending", ""
+                    keep |= ids
+                    run_ids += [x.id for x in leaves if x.id not in run_ids]
         for t in db.query(ECTask).filter_by(analysis_id=analysis_id).all():
             if t.id not in keep and not t.signature.startswith("upload-"):  # an uploaded EC is not part of the plan: never drop it
-                db.delete(t)
-    return sorted(keep)
+                _drop_task(db, t)
+    return run_ids
+
+
+def forget_searches(analysis_id: str) -> int:
+    """Start over: every downloaded search is dropped (uploaded ECs stay), so the next run asks the portal again."""
+    with session_scope() as db:
+        old = [t for t in db.query(ECTask).filter_by(analysis_id=analysis_id).all() if not t.signature.startswith("upload-")]
+        for t in old:
+            _drop_task(db, t)
+        return len(old)
 
 
 def run_analysis(analysis_id: str, cancel: threading.Event) -> None:
@@ -596,14 +718,20 @@ def _stage_fetch(analysis_id: str, task_ids: list[str], s: dict[str, Any], cance
     already = len(task_ids) - len(todo)
     if already:
         emit(analysis_id, "ec_fetch", f"{already} searches already done — reusing them")
-    done = already
-    set_progress(analysis_id, "ec_fetch", done / max(1, len(task_ids)))
+    done, total = already, len(task_ids)
+    set_progress(analysis_id, "ec_fetch", done / max(1, total))
     with ThreadPoolExecutor(max_workers=int(s["ec.concurrency"])) as pool:
-        futs = {pool.submit(_run_task, analysis_id, tid, s, cancel): tid for tid in todo}
-        for f in as_completed(futs):
-            f.result()
-            done += 1
-            set_progress(analysis_id, "ec_fetch", done / max(1, len(task_ids)))
+        futs = {pool.submit(_run_task, analysis_id, tid, s, cancel) for tid in todo}
+        while futs:
+            finished, futs = wait(futs, return_when=FIRST_COMPLETED)
+            for f in finished:
+                parts = f.result() or []
+                if parts and not cancel.is_set():  # too many entries: its shorter periods join the queue
+                    total += len(parts) - 1
+                    futs |= {pool.submit(_run_task, analysis_id, tid, s, cancel) for tid in parts}
+                else:
+                    done += 1
+            set_progress(analysis_id, "ec_fetch", done / max(1, total))
             _check(cancel)
     with session_scope() as db:
         failed = db.query(ECTask).filter(ECTask.analysis_id == analysis_id, ECTask.status.in_(("failed", "skipped"))).count()
@@ -611,13 +739,15 @@ def _stage_fetch(analysis_id: str, task_ids: list[str], s: dict[str, Any], cance
         emit(analysis_id, "ec_fetch", f"{failed} searches did not finish — you can re-run to retry them", level="warn")
 
 
-def _run_task(analysis_id: str, task_id: str, s: dict[str, Any], cancel: threading.Event) -> None:
+def _run_task(analysis_id: str, task_id: str, s: dict[str, Any], cancel: threading.Event) -> list[str]:
+    """Run one search. Returns the shorter searches that replace it when the portal says it has more than 200 entries."""
     if cancel.is_set():
-        return
+        return []
     with session_scope() as db:
         t = db.get(ECTask, task_id)
         lay = db.get(Layout, t.layout_id)
-        label = f"{lay.project_name} · {t.sro}"
+        label = f"{lay.project_name} · {t.sro}" + (f" · {t.part} ({t.start_date} to {t.end_date})" if t.part else "")
+        launch = lay.launch_date
         spec = ECRunSpec(zone=t.zone, district=t.district, sro=t.sro, items=list(t.items), start_date=t.start_date,
                          end_date=t.end_date, village_type=str(s["ec.village_type"]))
         t.status, t.attempts, t.message = "running", t.attempts + 1, ""
@@ -634,11 +764,24 @@ def _run_task(analysis_id: str, task_id: str, s: dict[str, Any], cancel: threadi
     opts = ECRunOptions(out_dir=env().data_dir / "ec" / analysis_id, basename=task_id, headless=bool(s["browser.headless"]),
                         timeout_s=int(s["ec.timeout_s"]), captcha_retries=int(s["ec.captcha_retries"]))
     res = run_ec_search(spec, opts, ask, log, cancel.is_set)
+    if res.status == "too_many":
+        if res.start_used:
+            _set_task(task_id, start_date=res.start_used, end_date=res.end_used)
+        with session_scope() as db:
+            parts, why = split_task(db, db.get(ECTask, task_id), launch, int(s["ec.max_parts"]))
+        if parts:
+            emit(analysis_id, "ec_fetch", f"{label}: more than 200 entries, which the portal only sends by email. Searching two shorter periods instead "
+                                          "(one CAPTCHA each)", level="warn")
+            return parts
+        res.status, res.message = "failed", f"More than 200 entries, and {why}"
     level = {"done": "ok", "empty": "info"}.get(res.status, "warn" if res.status in ("skipped", "cancelled") else "error")
     emit(analysis_id, "ec_fetch", f"{label}: {res.message}", level=level)
     status = {"cancelled": "pending"}.get(res.status, res.status)
     extra = {"start_date": res.start_used, "end_date": res.end_used} if res.start_used else {}
+    if status in ("done", "empty"):
+        extra["searched_at"] = now()
     _set_task(task_id, status=status, message=res.message, pdf_path=res.pdf_path, html_path=res.html_path, **extra)
+    return []
 
 
 def _set_task(task_id: str, **fields: Any) -> None:

@@ -28,6 +28,10 @@ SCHEMA: list[dict[str, Any]] = [
      "default": 30, "min": 1, "max": 240, "help": "How long a search waits for you to type its CAPTCHA."},
     {"key": "ec.timeout_s", "group": "EC search", "label": "Page timeout (seconds)", "type": "number",
      "default": 90, "min": 20, "max": 300},
+    {"key": "ec.max_parts", "group": "EC search", "label": "Most parts per big search", "type": "number", "default": 8, "min": 2, "max": 32,
+     "help": "The portal refuses to show more than 200 entries. Such a search is split into shorter periods, and each part needs its own CAPTCHA."},
+    {"key": "ec.reuse_days", "group": "EC search", "label": "Reuse a finished search for (days)", "type": "number", "default": 30, "min": 0, "max": 365,
+     "help": "Running an analysis again only repeats the searches that failed. Finished ones younger than this are kept, so no CAPTCHA is wasted. 0 = always search again."},
     {"key": "ec.max_villages", "group": "EC search", "label": "Max villages per search", "type": "number",
      "default": 3, "min": 1, "max": 3, "help": "The portal allows at most 3 villages per EC search."},
     # --- Analysis ---

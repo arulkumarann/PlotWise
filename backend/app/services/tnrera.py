@@ -79,13 +79,16 @@ def _parse_place(details: str) -> tuple[list[str], str, str, str]:
 
 
 def base_surveys(tokens: list[str]) -> list[str]:
-    """['192/1A','2','4','193/1','1007'] -> ['192','193','1007']: small plain numbers after a slash token are sub-divisions."""
+    """['192/1A','2','4','193/1','1007'] -> ['192','193','1007']: small numbers after a slash token are more sub-divisions of the same
+    survey, with or without a letter: ['996/1A2','1A3','1B','2'] is all survey 996, not survey 1 or 2."""
     bases: list[str] = []
     prev_slash = False
     for t in tokens:
         if "/" in t:
             b = re.sub(r"\D.*$", "", t.split("/")[0])
             prev_slash = True
+        elif prev_slash and re.match(r"\d{1,2}[A-Za-z]", t):
+            continue
         elif re.fullmatch(r"\d+", t):
             if prev_slash and int(t) < 100:  # small plain number after 'N/x' = another sub-division of N
                 continue

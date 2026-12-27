@@ -22,6 +22,11 @@ PAGE = """<html><body><h1>Search Encumbrance Certificate</h1>
 const MODE = new URLSearchParams(location.search).get('mode');
 document.getElementById('btn_SearchDoc').onclick = () => setTimeout(() => {
   if (MODE === 'captcha') { document.getElementById('msg').innerText = 'Please Enter Valid Captcha'; return; }
+  if (MODE === 'toomany') {
+    const w = document.createElement('div'); w.className = 'smoke-base smoke-visible smoke-alert';
+    w.innerHTML = '<div class="dialog smoke"><div class="dialog-inner">Number of Schedules for provided search criteria is more than 200.Please provide the email address and EC pdf will be sent on the same.<div class="dialog-buttons"><button>Ok</button></div></div></div>';
+    document.body.appendChild(w); return;
+  }
   const d = document.createElement('div'); d.className = 'smoke-base smoke-visible smoke-alert';
   d.innerHTML = '<div class="dialog smoke"><div class="dialog-inner">Data Availability Period for Village Karanai<br> Thiruporur Sub Registrar Office: From 02-Jan-2011 To 30-Jul-2025 <br>'
     + '<div class="dialog-buttons"><button id="alert-ok-1">Ok</button></div></div></div>';
@@ -131,5 +136,16 @@ def test_wrong_captcha_is_recognised(server):
     cm, _ctx, outcome, *_ = submit(server, "captcha")
     try:
         assert outcome == "captcha_invalid"
+    finally:
+        cm.__exit__(None, None, None)
+
+
+def test_more_than_200_entries_is_recognised_at_once_instead_of_waiting_for_the_timeout(server):
+    import time
+
+    t0 = time.time()
+    cm, _ctx, outcome, _pg, _seen, _msgs = submit(server, "toomany")
+    try:
+        assert outcome == "too_many" and time.time() - t0 < 9
     finally:
         cm.__exit__(None, None, None)

@@ -113,13 +113,20 @@ class ECTask(Base):
     start_date: Mapped[str] = mapped_column(String(16), default="")
     end_date: Mapped[str] = mapped_column(String(16), default="")
     signature: Mapped[str] = mapped_column(String(40), default="")  # hash of the search spec; reuse if unchanged
-    # pending | running | captcha | done | empty | failed | skipped
+    # pending | running | captcha | done | empty | failed | skipped | split
     status: Mapped[str] = mapped_column(String(12), default="pending")
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     message: Mapped[str] = mapped_column(Text, default="")
     pdf_path: Mapped[str] = mapped_column(String(300), default="")
     html_path: Mapped[str] = mapped_column(String(300), default="")
     entry_count: Mapped[int] = mapped_column(Integer, default=0)
+    # A search with more than 200 entries (which the portal only offers by email) becomes status `split`: its period is searched in
+    # shorter parts instead, each its own row pointing back here.
+    parent_id: Mapped[str] = mapped_column(String(16), default="")
+    part: Mapped[str] = mapped_column(String(60), default="")  # shown with the CAPTCHA, e.g. "recent sales" / "older history"
+    vtype: Mapped[str] = mapped_column(String(16), default="")
+    req_start: Mapped[str] = mapped_column(String(16), default="")  # the start asked for; start_date becomes what the portal accepted
+    searched_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
 class CaptchaRequest(Base):

@@ -60,7 +60,7 @@ class ECRunOptions:
 
 @dataclass
 class ECRunResult:
-    status: str  # done | empty | failed | skipped | cancelled
+    status: str  # done | empty | failed | skipped | cancelled | too_many
     message: str = ""
     pdf_path: str = ""
     html_path: str = ""
@@ -287,6 +287,8 @@ def _clear_stale_messages(page: Page) -> None:
 _RESULT_RE = re.compile(r"certificate of encumbrance", re.I)  # legacy: certificate rendered as HTML
 _NO_DOCS_RE = re.compile(r"no documents registered|no (?:records?|data|encumbrances?|documents?) (?:found|available|exist)", re.I)
 _ACK_RE = re.compile(r"pdf has been generated successfully", re.I)
+# "Number of Schedules for provided search criteria is more than 200. Please provide the email address and EC pdf will be sent on the same."
+TOO_MANY_RE = re.compile(r"schedules.{0,60}more than\s*\d+|encumbrance certificate will be sent to the provided e-?mail", re.I | re.S)
 PDF_LINK = 'a[href*="actionVal=dwnLoadPdf"]'
 
 
@@ -320,6 +322,7 @@ def _wait_outcome(
     """After Search: press Ok on the portal's dialog at once, then wait for what the real portal does next:
     'pdf'   the Acknowledgement page with the 'Click here to download PDF' link (documents were found)
     'empty' 'No Documents registered during the Search Period.'
+    'too_many' more than 200 entries: the portal only offers to email them (the caller searches shorter periods instead)
     'captcha_invalid', 'cancel', or 'timeout'."""
     end = time.time() + timeout_s
     while time.time() < end:
@@ -338,6 +341,8 @@ def _wait_outcome(
                 return "captcha_invalid", page
             if _NO_DOCS_RE.search(text):
                 return "empty", page
+            if TOO_MANY_RE.search(text):
+                return "too_many", page
             if log:
                 log(f"Portal: {text[:140]}")
             continue
@@ -354,6 +359,8 @@ def _wait_outcome(
                 return "result", pg
             if pg is page and _NO_DOCS_RE.search(txt):
                 return "empty", pg
+            if pg is page and TOO_MANY_RE.search(txt):
+                return "too_many", pg
         time.sleep(0.3)
     return "timeout", page
 
@@ -475,6 +482,8 @@ def _run_ec_search(
                     return ECRunResult("done", "EC downloaded", pdf_path=str(downloads[0]))
                 if outcome == "empty":
                     return ECRunResult("empty", "No documents registered for these surveys in the searched period")
+                if outcome == "too_many":
+                    return ECRunResult("too_many", "More than 200 entries: the portal only sends those by email")
                 if outcome == "result" and pg is not None:
                     html_path = opts.out_dir / f"{opts.basename}.html"
                     html_path.write_text(pg.content(), encoding="utf-8")
