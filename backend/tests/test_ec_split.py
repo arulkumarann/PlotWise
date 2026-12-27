@@ -171,3 +171,42 @@ def test_sub_divisions_with_letters_are_not_new_survey_numbers():
     assert base_surveys(["233/1A1", "235/1", "2A", "235/3A"]) == ["233", "235"]
     assert base_surveys(["41/9", "41/10", "41/11part"]) == ["41"] and base_surveys(["12A", "13B"]) == ["12", "13"]
     assert base_surveys(["505/2of'A'Village"]) == ["505"] and base_surveys(["996/1A", "2", "1007"]) == ["996", "1007"]
+
+
+def test_the_old_land_history_can_be_left_out_to_save_captchas(db, monkeypatch):
+    calls = []
+    go(monkeypatch, portal(per_day_after_launch=0.2, before=0.1, calls=calls), **{"ec.split_history": False})
+    assert len(calls) == 2 and D.parse(calls[1][0]) == LAUNCH - timedelta(days=182)  # the big one, then only the sales since the launch
+    old = next(t for t in tasks(db) if t.part == P.HISTORY)
+    assert old.status == "empty" and "switched off" in old.message
+    calls.clear()
+    go(monkeypatch, portal(calls=calls), **{"ec.split_history": False})
+    assert calls == []
+
+
+def test_recent_sales_of_every_layout_come_before_any_old_history(db, monkeypatch):
+    db.add(Layout(id="l2", analysis_id="a1", project_name="Other", launch_date=LAUNCH, sort=1,
+                  plan=[{"zone": "Z", "district": "D", "sro": "Thiruporur", "villages": [{"village": "Kattur", "surveys": ["124"]}]}]))
+    db.commit()
+    for tid in P.build_tasks("a1", S()):
+        t = db.get(ECTask, tid)
+        t.status, t.message = "failed", OLD_MSG
+    db.commit()
+    calls = []
+    go(monkeypatch, portal(per_day_after_launch=0.1, calls=calls))
+    assert [D.parse(c[1]) > LAUNCH for c in calls] == [True, True, False, False]
+
+
+def test_a_failed_search_with_wrong_survey_numbers_is_asked_again_with_the_right_ones(db, monkeypatch):
+    t = db.get(ECTask, P.build_tasks("a1", S())[0])
+    t.items = [{"village": "Venpedu", "survey": x, "sub": ""} for x in ("1", "2", "3")]
+    t.status, t.message, t.signature = "failed", OLD_MSG, "old"
+    db.commit()
+    seen = []
+
+    def fake(spec, *a):
+        seen.append([i["survey"] for i in spec.items])
+        return ECRunResult("empty", "x", start_used=spec.start_date, end_used=spec.end_date)
+
+    go(monkeypatch, fake)
+    assert seen == [["1"]] and len(tasks(db)) == 1

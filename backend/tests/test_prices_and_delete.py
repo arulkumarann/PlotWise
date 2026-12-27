@@ -133,6 +133,16 @@ def test_the_analysis_keeps_the_prices_and_does_not_ask_again_for_a_week(db, mon
     db.expire_all()
     assert len(calls) == 1 and db.get(Analysis, "a1").area_price["median"] == 2700
 
+    l = db.get(Layout, "A")
+    l.current_bsp, l.launch_bsp = "29,691", 2400.0
+    l.provenance = {"current_bsp": {"source": "web", "url": "u"}, "launch_bsp": {"source": "web", "url": "u"}}
+    db.get(Analysis, "a1").area_price = {}
+    db.commit()
+    pipeline.area_research("a1", S())
+    db.expire_all()
+    l = db.get(Layout, "A")
+    assert (l.current_bsp, l.launch_bsp) == ("", 2400.0) and "current_bsp" not in l.provenance  # another project's price is thrown out
+
     def down(*a):
         raise SearchError("HTTP 402")
 

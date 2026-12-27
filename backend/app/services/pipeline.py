@@ -361,8 +361,23 @@ def area_research(analysis_id: str, s: dict[str, Any]) -> None:
     except Exception as e:  # noqa: BLE001
         emit(analysis_id, "layouts", f"Website prices could not be read ({str(e)[:140]}). Prices will come from ECs", level="warn")
         return
+    dropped = []
     with session_scope() as db:
         db.get(Analysis, analysis_id).area_price = {**r, "at": now().isoformat()}
+        if r["n"] >= int(s["leads.web_min_listings"]):  # a page about another project of the same name shows itself by its price
+            for lay in db.query(Layout).filter_by(analysis_id=analysis_id, enabled=True).all():
+                prov = dict(lay.provenance or {})
+                for field in ("current_bsp", "launch_bsp"):
+                    if (prov.get(field) or {}).get("source") != "web":
+                        continue
+                    v = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", str(getattr(lay, field) or "").replace(",", ""))]
+                    if v and not r["median"] / 3 <= sum(v) / len(v) <= r["median"] * 3:
+                        dropped.append(f"{lay.project_name}: ignored a website price of Rs {getattr(lay, field)} per sqft, far from the Rs {r['median']:,} usual here")
+                        setattr(lay, field, "" if field == "current_bsp" else None)
+                        prov.pop(field)
+                lay.provenance = prov
+    for d in dropped:
+        emit(analysis_id, "layouts", d, level="warn")
     if r["n"]:
         emit(analysis_id, "layouts", f"Website prices around {', '.join(r['places'])}: {r['n']} plots for sale, middle price Rs {r['median']:,} per sqft "
                                      f"(Rs {r['low']:,} to {r['high']:,}) from {', '.join(r['sites'][:4])}", level="ok")
@@ -604,7 +619,10 @@ def _drop_task(db, t: ECTask) -> None:
     db.delete(t)
 
 
-def split_task(db, t: ECTask, launch: date | None, max_parts: int) -> tuple[list[str], str]:
+HISTORY = "older land history"
+
+
+def split_task(db, t: ECTask, launch: date | None, max_parts: int, history: bool = True) -> tuple[list[str], str]:
     """Replace a search the portal finds too big by two shorter periods. Returns (new task ids, why not).
 
     The first cut is half a year before the launch, so one part holds the sales that matter and the other only the land's older
@@ -628,15 +646,18 @@ def split_task(db, t: ECTask, launch: date | None, max_parts: int) -> tuple[list
     if not t.parent_id and launch:
         c = launch - timedelta(days=182)
         if (c - start).days >= MIN_PART_DAYS and (end - c).days >= MIN_PART_DAYS:
-            cut, names = c, ("sales since launch", "older land history")
+            cut, names = c, ("sales since launch", HISTORY)
     ids = []
     for k, (a, b) in enumerate(((cut, end), (start, cut - timedelta(days=1)))):
         kid = ECTask(analysis_id=t.analysis_id, layout_id=t.layout_id, zone=t.zone, district=t.district, sro=t.sro, items=list(t.items or []),
                      start_date=D.fmt(a), end_date=D.fmt(b), req_start=D.fmt(a), signature=f"split-{t.id}-{k}", parent_id=t.id, vtype=t.vtype,
                      part=(names[k] if not t.parent_id else f"{t.part}, {names[k]}")[:60])
+        if kid.part == HISTORY and not history:
+            kid.status, kid.message, kid.searched_at = "empty", "Not searched: the old land history is switched off in Settings", now()
         db.add(kid)
         db.flush()
-        ids.append(kid.id)
+        if kid.status != "empty":
+            ids.append(kid.id)
     t.status, t.message = "split", "More than 200 entries, so it is searched in shorter periods"
     t.entry_count, t.pdf_path = 0, ""
     db.query(ECEntry).filter_by(task_id=t.id).delete()
@@ -698,13 +719,15 @@ def build_tasks(analysis_id: str, s: dict[str, Any]) -> list[str]:
                         db.add(t)
                         db.flush()
                         existing.append(t)
+                    elif t.status == "failed" and TOO_MANY.search(t.message or "") and len(t.items or []) > len(items):
+                        t.items, t.signature = items, sig  # it had survey numbers that are not this layout's: without them it may fit
                     elif t.status == "failed" and TOO_MANY.search(t.message or ""):
-                        split_task(db, t, lay.launch_date, int(s["ec.max_parts"]))
+                        split_task(db, t, lay.launch_date, int(s["ec.max_parts"]), bool(s["ec.split_history"]))
                         existing = db.query(ECTask).filter_by(analysis_id=analysis_id).all()
                     ids, leaves = _leaves(existing, t)
                     for leaf in list(leaves):  # a part that itself turned out too big last time
                         if leaf.parent_id and leaf.status == "failed" and TOO_MANY.search(leaf.message or ""):
-                            split_task(db, leaf, lay.launch_date, int(s["ec.max_parts"]))
+                            split_task(db, leaf, lay.launch_date, int(s["ec.max_parts"]), bool(s["ec.split_history"]))
                             existing = db.query(ECTask).filter_by(analysis_id=analysis_id).all()
                             ids, leaves = _leaves(existing, t)
                     for leaf in leaves:
@@ -715,7 +738,8 @@ def build_tasks(analysis_id: str, s: dict[str, Any]) -> list[str]:
         for t in db.query(ECTask).filter_by(analysis_id=analysis_id).all():
             if t.id not in keep and not t.signature.startswith("upload-"):  # an uploaded EC is not part of the plan: never drop it
                 _drop_task(db, t)
-    return run_ids
+        parts = {t.id: t.part.startswith(HISTORY) for t in db.query(ECTask).filter_by(analysis_id=analysis_id).all()}
+    return sorted(run_ids, key=lambda i: parts.get(i, False))  # every layout's recent sales first, old land history last
 
 
 def forget_searches(analysis_id: str) -> int:
@@ -774,14 +798,14 @@ def _stage_fetch(analysis_id: str, task_ids: list[str], s: dict[str, Any], cance
     done, total = already, len(task_ids)
     set_progress(analysis_id, "ec_fetch", done / max(1, total))
     with ThreadPoolExecutor(max_workers=int(s["ec.concurrency"])) as pool:
-        futs = {pool.submit(_run_task, analysis_id, tid, s, cancel) for tid in todo}
+        futs = set([pool.submit(_run_task, analysis_id, tid, s, cancel) for tid in todo])  # a list first: submitted in this order
         while futs:
             finished, futs = wait(futs, return_when=FIRST_COMPLETED)
             for f in finished:
                 parts = f.result() or []
                 if parts and not cancel.is_set():  # too many entries: its shorter periods join the queue
                     total += len(parts) - 1
-                    futs |= {pool.submit(_run_task, analysis_id, tid, s, cancel) for tid in parts}
+                    futs |= set([pool.submit(_run_task, analysis_id, tid, s, cancel) for tid in parts])
                 else:
                     done += 1
             set_progress(analysis_id, "ec_fetch", done / max(1, total))
@@ -821,10 +845,10 @@ def _run_task(analysis_id: str, task_id: str, s: dict[str, Any], cancel: threadi
         if res.start_used:
             _set_task(task_id, start_date=res.start_used, end_date=res.end_used)
         with session_scope() as db:
-            parts, why = split_task(db, db.get(ECTask, task_id), launch, int(s["ec.max_parts"]))
+            parts, why = split_task(db, db.get(ECTask, task_id), launch, int(s["ec.max_parts"]), bool(s["ec.split_history"]))
         if parts:
-            emit(analysis_id, "ec_fetch", f"{label}: more than 200 entries, which the portal only sends by email. Searching two shorter periods instead "
-                                          "(one CAPTCHA each)", level="warn")
+            emit(analysis_id, "ec_fetch", f"{label}: more than 200 entries, which the portal only sends by email. Searching "
+                                          f"{'two shorter periods' if len(parts) > 1 else 'only the period since the launch'} instead (one CAPTCHA each)", level="warn")
             return parts
         res.status, res.message = "failed", f"More than 200 entries, and {why}"
     level = {"done": "ok", "empty": "info"}.get(res.status, "warn" if res.status in ("skipped", "cancelled") else "error")
