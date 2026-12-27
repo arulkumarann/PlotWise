@@ -45,7 +45,7 @@ export function FinalList({ detail }: { detail: Detail }) {
         <table className="w-full border-separate border-spacing-0 text-left">
           <thead>
             <tr>
-              {COLS.map((c, i) => <th key={c.key} className={`th ${i === 1 ? 'sticky left-0 z-10' : ''}`} style={{ minWidth: c.w }}>{c.label}</th>)}
+              {COLS.map((c, i) => <th key={c.key} className={`th ${i === 1 ? 'sticky left-0 z-20 !bg-brand-soft shadow-[1px_0_0_rgb(var(--line))]' : ''}`} style={{ minWidth: c.w }}>{c.label}</th>)}
               <th className="th">Plots sold</th><th className="th">Avg ₹/sqft</th><th className="th">Last sale</th>
             </tr>
           </thead>
@@ -57,7 +57,7 @@ export function FinalList({ detail }: { detail: Detail }) {
                   const src = l.provenance[c.key as string]?.source
                   const shown = c.type === 'date' ? (v ? date(String(v)) : '') : c.type === 'number' && v != null ? num(Number(v), c.key === 'absorbed_pct' ? 1 : 0) : undefined
                   return (
-                    <td key={c.key} className={`td relative bg-card/40 group-hover:bg-brand/5 ${i === 1 ? 'sticky left-0 z-[5] bg-base' : ''}`}>
+                    <td key={c.key} className={`td ${i === 1 ? 'sticky left-0 z-10 bg-card shadow-[1px_0_0_rgb(var(--line))] group-hover:bg-brand-soft' : 'relative bg-card/40 group-hover:bg-brand/5'}`}>
                       {src && (() => {
                         const pv = l.provenance[c.key as string]
                         const tip = `${src}${pv?.confidence ? ` · ${Math.round(pv.confidence * 100)}%` : ''}${pv?.url ? ' · open source' : ''}`
@@ -68,7 +68,8 @@ export function FinalList({ detail }: { detail: Detail }) {
                     </td>
                   )
                 })}
-                <td className="td text-center font-semibold">{l.metrics.total_sold ?? 0}</td>
+                <td className="td text-center font-semibold" title={l.metrics.other_phase_sales ? `${l.metrics.other_phase_sales} more sales in this EC belong to other phases and are not counted` : undefined}>
+                  {l.metrics.no_data ? <span className="font-normal text-warn">no EC yet</span> : l.metrics.total_sold ?? 0}</td>
                 <td className="td text-center">{l.metrics.avg_ppsf ? num(l.metrics.avg_ppsf) : '–'}</td>
                 <td className="td text-center">{l.metrics.last_sale ? date(l.metrics.last_sale) : '–'}</td>
               </motion.tr>

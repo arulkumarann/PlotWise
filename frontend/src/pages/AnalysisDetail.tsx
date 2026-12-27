@@ -4,8 +4,8 @@ import { AnimatePresence, motion } from 'framer-motion'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, BarChart3, Download, FileSpreadsheet, FileText, ListChecks, Map, Play, RefreshCw, Square, Table2, Trash2, Wand2 } from 'lucide-react'
 import clsx from 'clsx'
-import { api } from '../lib/api'
-import { STATUS } from '../lib/format'
+import { api, type WebPrices } from '../lib/api'
+import { inr, STATUS } from '../lib/format'
 import { useAnalysis, useAnalysisStream, useCaptchas } from '../lib/hooks'
 import { CaptchaCard } from '../components/Captcha'
 import { LogPanel } from '../components/LogPanel'
@@ -16,6 +16,7 @@ import { FinalList } from '../components/analysis/FinalList'
 import { EntriesTab } from '../components/analysis/EntriesTab'
 import { ChartsTab } from '../components/analysis/ChartsTab'
 import { WorkbookView } from '../components/leads/bits'
+import { WebPriceList } from '../components/leads/dialogs'
 
 const TABS = [
   { id: 'progress', label: 'Progress', icon: ListChecks },
@@ -66,6 +67,7 @@ export default function AnalysisDetail() {
   })
   const prepare = useMutation(act(() => api.prepare(id), 'Preparing layouts…'))
   const run = useMutation(act(() => api.run(id), 'Run started. CAPTCHAs will appear as searches reach them'))
+  const startOver = useMutation(act(() => api.run(id, true), 'Searching everything again'))
   const cancel = useMutation(act(() => api.cancel(id), 'Cancelling…'))
   const recompute = useMutation(act(() => api.recompute(id), 'Recomputed with your current settings'))
   const del = useMutation({ mutationFn: () => api.deleteAnalysis(id), onSuccess: () => { qc.invalidateQueries({ queryKey: ['analyses'] }); nav('/app/analyses') } })
@@ -82,6 +84,8 @@ export default function AnalysisDetail() {
   const finished = a.status === 'review' || a.status === 'done'
   const progress = finished ? 1 : a.progress
   const pct = Math.round(progress * 100)
+  const failed = detail.tasks.filter((t) => t.status === 'failed' || t.status === 'skipped').length
+  const web = a.area_price && (a.area_price.n ?? 0) > 0 ? (a.area_price as WebPrices) : null
 
   return (
     <div className="grid gap-7">
@@ -100,7 +104,8 @@ export default function AnalysisDetail() {
               <>
                 {a.status === 'plan_ready' && <button className="btn btn-primary" onClick={() => run.mutate()} disabled={run.isPending}>{run.isPending ? <Spinner /> : <Play size={14} />} Run EC searches</button>}
                 {(a.status === 'draft' || a.status === 'failed' || a.status === 'cancelled') && <button className="btn btn-primary" onClick={() => prepare.mutate()} disabled={prepare.isPending}>{prepare.isPending ? <Spinner /> : <Wand2 size={14} />} Prepare layouts</button>}
-                {(a.status === 'review' || a.status === 'done') && <button className="btn btn-ghost" onClick={() => run.mutate()} disabled={run.isPending}><RefreshCw size={13} /> Re-run</button>}
+                {finished && failed > 0 && <button className="btn btn-primary" onClick={() => run.mutate()} disabled={run.isPending} title="Finished searches are kept"><RefreshCw size={13} /> Retry {failed} failed</button>}
+                {finished && <button className="btn btn-ghost" onClick={() => confirm('Start over? Every EC is searched again, so every CAPTCHA has to be typed again.') && startOver.mutate()} disabled={startOver.isPending}><RefreshCw size={13} /> Start over</button>}
                 {a.status !== 'draft' && a.status !== 'plan_ready' && !(a.status === 'failed' || a.status === 'cancelled') && <button className="btn btn-ghost" onClick={() => prepare.mutate()}><Wand2 size={13} /> Re-prepare</button>}
                 {a.status === 'plan_ready' && <button className="btn btn-ghost" onClick={() => prepare.mutate()}><Wand2 size={13} /> Re-prepare</button>}
                 {hasData && <button className="btn btn-ghost" onClick={() => recompute.mutate()} disabled={recompute.isPending} title="Apply current settings to the parsed ECs"><RefreshCw size={13} className={recompute.isPending ? 'animate-spin' : ''} /> Recompute</button>}
@@ -134,6 +139,13 @@ export default function AnalysisDetail() {
         </AnimatePresence>
       </motion.section>
 
+      {web && (
+        <details className="card p-6">
+          <summary className="cursor-pointer text-sm"><span className="label mr-3">Website prices</span>Plots around {(web.places ?? []).join(', ')} are advertised at about <strong>{inr(web.median)}</strong> per sqft ({web.n} adverts, {inr(web.low)} to {inr(web.high)})</summary>
+          <div className="mt-4"><WebPriceList web={web} /></div>
+        </details>
+      )}
+
       <div>
         <div role="tablist" className="mb-6 flex gap-1 overflow-x-auto border-b border-line/70">
           {TABS.map((t) => (
@@ -154,10 +166,11 @@ export default function AnalysisDetail() {
                     <ul className="grid gap-2">
                       {detail.tasks.map((t) => {
                         const l = detail.layouts.find((x) => x.id === t.layout_id)
-                        const tone = { done: 'text-ok', empty: 'text-muted', failed: 'text-bad', skipped: 'text-warn', captcha: 'text-warn', running: 'text-brand', pending: 'text-muted' }[t.status] ?? 'text-muted'
+                        const tone = { split: 'text-brand', done: 'text-ok', empty: 'text-muted', failed: 'text-bad', skipped: 'text-warn', captcha: 'text-warn', running: 'text-brand', pending: 'text-muted' }[t.status] ?? 'text-muted'
                         return (
                           <li key={t.id} className="card px-4 py-3">
-                            <div className="flex items-center justify-between gap-3"><p className="truncate text-sm font-semibold">{l?.project_name}</p><span className={clsx('font-mono text-[10px] uppercase tracking-wider', tone)}>{t.status === 'captcha' ? 'needs CAPTCHA' : t.status}</span></div>
+                            <div className="flex items-center justify-between gap-3"><p className="truncate text-sm font-semibold">{l?.project_name}</p><span className={clsx('font-mono text-[10px] uppercase tracking-wider', tone)}>{t.status === 'captcha' ? 'needs CAPTCHA' : t.status === 'split' ? 'in parts' : t.status}</span></div>
+                            {t.part && <p className="text-xs font-semibold text-brand">{t.part}</p>}
                             <p className="truncate text-xs text-muted">{t.sro} · {t.items.map((i) => `${i.village} ${i.survey}`).slice(0, 3).join(', ')}{t.items.length > 3 ? '…' : ''}</p>
                             {t.start_date && <p className="mt-1 font-mono text-[11px] text-muted">EC period {t.start_date} → {t.end_date}</p>}
                             {t.message && t.status !== 'done' && <p className="mt-1 text-xs text-muted">{t.message}</p>}

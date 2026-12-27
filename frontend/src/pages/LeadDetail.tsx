@@ -2,7 +2,7 @@ import { Fragment, useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bar, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { AlertTriangle, ArrowLeft, Archive, Download, ExternalLink, FileSpreadsheet, FileText, Lock, MapPin, Mic, Play, Repeat, RotateCcw, Sheet } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, Archive, Download, ExternalLink, FileSpreadsheet, FileText, Lock, MapPin, Mic, Play, Repeat, RotateCcw, Sheet, Trash2 } from 'lucide-react'
 import clsx from 'clsx'
 import { api, type Lead, type LeadClass, type LeadMessage } from '../lib/api'
 import { dayOf, dtime, inr, num } from '../lib/format'
@@ -10,6 +10,7 @@ import { CLASS, mapsUrl } from '../lib/leads'
 import { useCaptchas } from '../lib/hooks'
 import { CaptchaCard } from '../components/Captcha'
 import { ClassPill, EcPill, WorkbookView } from '../components/leads/bits'
+import { DeleteLeads, WebPriceList } from '../components/leads/dialogs'
 import { ProgressBar, Spinner, useToast } from '../components/ui'
 
 // ------------------------------------------------------------------ editable fields: saved when you leave the box
@@ -86,6 +87,7 @@ export default function LeadDetail() {
   const toast = useToast()
   const { data: caps = [] } = useCaptchas()
   const [showXl, setShowXl] = useState(false)
+  const [asking, setAsking] = useState(false)
   const settings = useQuery({ queryKey: ['settings'], queryFn: api.settings })
   const d = useQuery({
     queryKey: ['lead', id], queryFn: () => api.lead(id),
@@ -99,13 +101,18 @@ export default function LeadDetail() {
     onSuccess: (r) => { r.warnings.length ? toast(r.warnings.join('. '), 'warn') : toast('Saved', 'ok'); refresh() },
     onError: (e: Error) => toast(e.message, 'bad'),
   })
-  const run = useMutation({ mutationFn: () => api.runLeadEc(id), onSuccess: (r) => { toast(r.message, 'ok'); refresh() }, onError: (e: Error) => toast(e.message, 'bad') })
+  const run = useMutation({ mutationFn: (fresh: boolean) => api.runLeadEc(id, fresh), onSuccess: (r) => { toast(r.message, 'ok'); refresh() }, onError: (e: Error) => toast(e.message, 'bad') })
+  const del = useMutation({
+    mutationFn: (withAnalysis: boolean) => api.deleteLeads([id], withAnalysis),
+    onSuccess: () => { toast('Lead deleted', 'ok'); setAsking(false); ['leads', 'leads-summary', 'leads-sheet', 'analyses'].forEach((k) => qc.invalidateQueries({ queryKey: [k] })); nav('/app') },
+    onError: (e: Error) => toast(e.message, 'bad'),
+  })
   const setClass = useMutation({ mutationFn: (c: string) => api.setLeadClass(id, c), onSuccess: () => { toast('Class updated', 'ok'); refresh() }, onError: (e: Error) => toast(e.message, 'bad') })
 
   if (d.isLoading) return <div className="grid h-60 place-items-center text-brand"><Spinner className="!h-6 !w-6" /></div>
   if (d.error || !d.data) return <div className="card p-10 text-center"><p className="display text-4xl">Lead not found</p><Link to="/app" className="btn btn-primary mt-6">Back to leads</Link></div>
 
-  const { lead: L, analysis: A, facts, messages, contact } = d.data
+  const { lead: L, analysis: A, bench, facts, messages, contact } = d.data
   const sv = (k: keyof Lead) => (v: string) => {
     const numeric = ['ask_per_sqft', 'extent_sqft', 'landowner_share_pct', 'advance_inr', 'lat', 'lon'].includes(k as string)
     save.mutate({ [k]: numeric ? (v.trim() === '' ? null : Number(v)) : v } as Partial<Lead>)
@@ -122,6 +129,7 @@ export default function LeadDetail() {
 
   return (
     <div className="grid gap-6">
+      {asking && <DeleteLeads names={[L.mediator_name || L.mobile || 'this lead']} analyses={A ? 1 : 0} busy={del.isPending} onCancel={() => setAsking(false)} onDelete={(w) => del.mutate(w)} />}
       <div>
         <Link to="/app" className="mb-4 inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.2em] text-muted hover:text-brand"><ArrowLeft size={13} /> All leads</Link>
         <div className="flex flex-wrap items-start justify-between gap-4">
@@ -133,11 +141,13 @@ export default function LeadDetail() {
             <p className="mt-2 text-muted">{L.mobile}{contact.book_name && contact.book_name !== L.mediator_name ? ` · saved as ${contact.book_name}` : ''}{contact.profile_name ? ` · WhatsApp name ${contact.profile_name}` : ''} · {L.mode || 'mode unknown'}</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <button className="btn btn-primary" disabled={!canRun || run.isPending} title={canRun ? '' : busy ? 'Already running' : 'Add the pin location first'} onClick={() => run.mutate()}>
+            <button className="btn btn-primary" disabled={!canRun || run.isPending} title={canRun ? '' : busy ? 'Already running' : 'Add the pin location first'} onClick={() => run.mutate(false)}>
               {run.isPending ? <Spinner /> : L.ec_status === 'review' || L.ec_status === 'failed' ? <RotateCcw size={14} /> : <Play size={14} />}
-              {L.ec_status === 'review' ? 'Run EC again' : L.ec_status === 'failed' ? 'Try again' : 'Run EC analysis'}
+              {L.unfinished_searches > 0 && !busy ? `Retry ${L.unfinished_searches} failed search${L.unfinished_searches === 1 ? '' : 'es'}` : L.ec_status === 'review' ? 'Update analysis' : L.ec_status === 'failed' ? 'Retry analysis' : 'Run EC analysis'}
             </button>
+            {A && !busy && <button className="btn btn-ghost" disabled={run.isPending} title="Search every layout on the portal again" onClick={() => confirm('Start over? Every EC is searched again, so every CAPTCHA has to be typed again. To repeat only what failed, use the blue button.') && run.mutate(true)}>Start over</button>}
             <button className="btn btn-ghost" onClick={() => save.mutate({ archived: !L.archived }, { onSuccess: () => { if (!L.archived) nav('/app') } })}><Archive size={13} /> {L.archived ? 'Restore' : 'Archive'}</button>
+            <button className="btn btn-ghost !px-3 hover:!border-bad/50 hover:text-bad" aria-label="Delete lead" title="Delete this lead" onClick={() => setAsking(true)}><Trash2 size={14} /></button>
           </div>
         </div>
       </div>
@@ -159,12 +169,24 @@ export default function LeadDetail() {
               <div className="mt-4 flex items-center gap-3"><span className="display text-5xl leading-none">{c.label}</span>{L.class_by === 'manual' && <span className="chip">set by hand</span>}</div>
               <p className="mt-3 text-sm">{L.class_reason || (A ? 'Will be worked out when the EC analysis finishes.' : L.lat == null ? 'Add the pin location. The EC analysis starts from it, and the class comes from the analysis.' : 'Run the EC analysis to classify this lead.')}</p>
               {L.ratio_pct != null && (
-                <div className="mt-5"><p className="mb-2 text-xs text-muted">{L.deal_type === 'JV' ? 'Implied land cost' : 'Asking land price'} is <strong className="text-ink">{L.ratio_pct.toFixed(0)}%</strong> of the {inr(L.market_ppsf)} per sqft that nearby plots sell at</p><Gauge ratio={L.ratio_pct} good={good} mid={mid} /></div>
+                <div className="mt-5"><p className="mb-2 text-xs text-muted">{L.deal_type === 'JV' ? 'Implied land cost' : 'Asking land price'} is <strong className="text-ink">{L.ratio_pct.toFixed(0)}%</strong> of the {inr(L.market_ppsf)} per sqft {L.price_source === 'web' ? 'websites ask for plots nearby' : 'registered in nearby sale deeds'}</p><Gauge ratio={L.ratio_pct} good={good} mid={mid} /></div>
               )}
               {L.needs && !L.lead_class && <p className="mt-4 flex items-start gap-2 rounded-xl border border-warn/40 bg-warn/10 p-3 text-xs"><AlertTriangle size={14} className="mt-0.5 shrink-0 text-warn" />{L.needs}</p>}
               {facts.length > 0 && <ul className="mt-4 grid gap-1.5 text-xs text-muted">{facts.map((f) => <li key={f} className="flex gap-2"><span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-muted" />{f}</li>)}</ul>}
             </div>
           </section>
+
+          {bench && (bench.web?.n ?? 0) > 0 && bench.web && (
+            <section className="card p-6">
+              <p className="label">Nearby plot prices</p>
+              <div className="mt-3 grid grid-cols-2 gap-3">
+                <div className={clsx('rounded-2xl border p-4', bench.price_source === 'web' ? 'border-brand bg-brand/5' : 'border-line')}><p className="text-xs text-muted">On websites · {bench.web.n} adverts</p><p className="display mt-1 text-3xl">{inr(bench.web.median)}</p><p className="font-mono text-[11px] text-muted">{inr(bench.web.low)} to {inr(bench.web.high)}</p></div>
+                <div className={clsx('rounded-2xl border p-4', bench.price_source === 'ec' ? 'border-brand bg-brand/5' : 'border-line')}><p className="text-xs text-muted">Registered in ECs · {bench.comparables} layouts</p><p className="display mt-1 text-3xl">{inr(bench.ec_ppsf)}</p><p className="text-[11px] text-muted">Usually the guideline value</p></div>
+              </div>
+              <p className="mb-3 mt-3 text-xs text-muted">The outlined price decides the class (Settings, Lead class). Both are per sqft of plot.</p>
+              <WebPriceList web={bench.web} />
+            </section>
+          )}
 
           <section className="card p-6">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -177,6 +199,7 @@ export default function LeadDetail() {
                 <p className="mt-2 text-sm">{A.name} · {A.radius_km} km around the pin · {nearest.length} nearby layouts</p>
                 {busy && <ProgressBar value={A.progress} running height={8} className="mt-3" />}
                 {L.ec_status === 'failed' && <p className="mt-3 text-sm text-bad">{L.ec_note || A.error}</p>}
+                {!busy && L.unfinished_searches > 0 && <p className="mt-3 flex items-start gap-2 rounded-xl border border-warn/40 bg-warn/10 p-3 text-xs"><AlertTriangle size={14} className="mt-0.5 shrink-0 text-warn" /><span><strong>{L.unfinished_searches} EC search{L.unfinished_searches === 1 ? '' : 'es'} did not finish</strong>, so some layouts below have no sales yet. Retry repeats only those; finished ones are kept.</span></p>}
                 {mine.length > 0 && (
                   <div className="mt-4 rounded-2xl border border-warn/30 bg-warn/[0.07] p-4"><p className="mb-3 text-sm font-semibold text-warn">{mine.length} CAPTCHA{mine.length > 1 ? 's' : ''} waiting for you</p><div className="max-w-[290px]"><CaptchaCard item={mine[0]} /></div></div>
                 )}

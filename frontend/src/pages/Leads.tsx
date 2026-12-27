@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { motion } from 'framer-motion'
-import { AlertTriangle, Archive, Download, LayoutGrid, MapPin, MessageSquareText, Repeat, Search, Sheet, Users, Wand2, Zap } from 'lucide-react'
+import { AlertTriangle, Archive, Download, LayoutGrid, MapPin, MessageSquareText, Repeat, RotateCcw, Search, Sheet, Trash2, Users, Wand2, Zap } from 'lucide-react'
 import clsx from 'clsx'
 import { api, type LeadClass, type LeadFilters } from '../lib/api'
 import { ago, inr, num } from '../lib/format'
@@ -10,6 +10,7 @@ import { CLASS } from '../lib/leads'
 import { useDebounced } from '../lib/hooks'
 import { ActivityFeed, LiveStatus } from '../components/leads/Activity'
 import { ClassPill, EcPill, SheetGrid } from '../components/leads/bits'
+import { DeleteLeads } from '../components/leads/dialogs'
 import { Empty, ProgressBar, Spinner, useToast } from '../components/ui'
 
 type View = 'dashboard' | 'sheet'
@@ -35,6 +36,8 @@ export default function Leads() {
   const [deal, setDeal] = useState('')
   const [search, setSearch] = useState('')
   const [archived, setArchived] = useState(false)
+  const [picked, setPicked] = useState<Set<string>>(new Set())
+  const [asking, setAsking] = useState<string[] | null>(null)
   const q = useDebounced(search.trim(), 250)
   const filters: LeadFilters = { cls, status, deal, q, archived }
 
@@ -55,12 +58,21 @@ export default function Leads() {
     onError: (e: Error) => toast(e.message, 'bad'),
   })
   const run = useMutation({
-    mutationFn: api.runLeadEc,
+    mutationFn: (id: string) => api.runLeadEc(id),
     onSuccess: (r) => { toast(r.message, 'ok'); refresh() },
     onError: (e: Error) => toast(e.message, 'bad'),
   })
 
+  const del = useMutation({
+    mutationFn: ({ ids, withAnalysis }: { ids: string[]; withAnalysis: boolean }) => api.deleteLeads(ids, withAnalysis),
+    onSuccess: (r) => { toast(`${r.deleted} lead${r.deleted === 1 ? '' : 's'} deleted${r.analyses ? `, with ${r.analyses} EC analys${r.analyses === 1 ? 'is' : 'es'}` : ''}`, 'ok'); setAsking(null); setPicked(new Set()); refresh(); qc.invalidateQueries({ queryKey: ['analyses'] }) },
+    onError: (e: Error) => toast(e.message, 'bad'),
+  })
+
   const rows = list.data ?? []
+  const chosen = rows.filter((r) => picked.has(r.id)) // only what is on screen: a filter never deletes something you cannot see
+  const pick = (id: string, on: boolean) => setPicked((p) => { const n = new Set(p); if (on) n.add(id); else n.delete(id); return n })
+  const toDelete = rows.filter((r) => asking?.includes(r.id))
   const clsCount = (k: LeadClass) => s?.by_class[k === '' ? 'none' : k] ?? 0
   const filtered = !!(cls || status || deal || q)
   const reading = s?.extract.running || extract.isPending
@@ -72,6 +84,7 @@ export default function Leads() {
 
   return (
     <div className="grid gap-6">
+      {asking && toDelete.length > 0 && <DeleteLeads names={toDelete.map((l) => l.mediator_name || l.mobile || 'this lead')} analyses={toDelete.filter((l) => l.analysis_id).length} busy={del.isPending} onCancel={() => setAsking(null)} onDelete={(w) => del.mutate({ ids: asking, withAnalysis: w })} />}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <p className="label mb-2">WhatsApp leads</p>
@@ -165,12 +178,14 @@ export default function Leads() {
             <div className="card overflow-hidden">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line/60 px-4 py-2.5 text-xs text-muted">
                 <span>{stats.shown} lead{stats.shown === 1 ? '' : 's'}{stats.ready > 0 && ` · ${stats.ready} ready for an EC analysis`}</span>
-                <span>Click a lead to see its chat, pin, EC analysis and class</span>
+                {chosen.length > 0
+                  ? <span className="flex items-center gap-2"><strong className="text-ink">{chosen.length} selected</strong><button className="btn btn-danger btn-sm" onClick={() => setAsking(chosen.map((l) => l.id))}><Trash2 size={12} /> Delete</button><button className="btn btn-ghost btn-sm" onClick={() => setPicked(new Set())}>Clear</button></span>
+                  : <span>Click a lead to see its chat, pin, EC analysis and class</span>}
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[980px] border-collapse">
                   <thead>
-                    <tr>{['Lead', 'Class', 'Offer', 'Land', 'Price', 'Against nearby plots', 'EC analysis', 'Heard'].map((h) => <th key={h} className="th">{h}</th>)}</tr>
+                    <tr><th className="th w-8"><input type="checkbox" aria-label="Select all leads shown" className="h-4 w-4 accent-[rgb(var(--brand))]" checked={chosen.length === rows.length} onChange={(e) => setPicked(e.target.checked ? new Set(rows.map((r) => r.id)) : new Set())} /></th>{['Lead', 'Class', 'Offer', 'Land', 'Price', 'Against nearby plots', 'EC analysis', 'Heard', ''].map((h, k) => <th key={k} className="th">{h}</th>)}</tr>
                   </thead>
                   <tbody>
                     {rows.map((l, i) => {
@@ -178,6 +193,7 @@ export default function Leads() {
                       return (
                         <motion.tr key={l.id} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: Math.min(i, 12) * 0.02 }}
                           onClick={() => nav(`/app/leads/${l.id}`)} className="cursor-pointer transition hover:brightness-95" style={{ background: c.tint, boxShadow: `inset 4px 0 0 ${c.ring}` }}>
+                          <td className="td" onClick={(e) => e.stopPropagation()}><input type="checkbox" aria-label={`Select ${l.mediator_name || l.mobile}`} className="h-4 w-4 accent-[rgb(var(--brand))]" checked={picked.has(l.id)} onChange={(e) => pick(l.id, e.target.checked)} /></td>
                           <td className="td"><p className="font-semibold">{l.mediator_name || l.mobile || 'Unknown'}</p><p className="font-mono text-[11px] text-muted">{l.mobile}{l.mode && ` · ${l.mode}`}</p></td>
                           <td className="td"><ClassPill cls={l.lead_class} />{l.class_by === 'manual' && <p className="mt-1 text-[10px] text-muted">set by hand</p>}</td>
                           <td className="td"><span className="chip !px-2 !py-0.5 font-mono text-[11px]">{l.deal_type || '?'}</span>{l.repeat && <span className="chip ml-1 !border-warn/40 !bg-warn/10 !px-2 !py-0.5 text-warn" title="Same land sent again"><Repeat size={11} /> {l.offer_count}x</span>}
@@ -185,15 +201,18 @@ export default function Leads() {
                           <td className="td max-w-[280px]"><p className="line-clamp-2">{l.land_details || '–'}</p><p className="mt-0.5 flex items-center gap-1 font-mono text-[11px] text-muted">{l.land_extent || 'extent not stated'}{l.lat != null && <MapPin size={11} className="text-brand" />}</p></td>
                           <td className="td max-w-[200px]"><p className="line-clamp-2 text-[13px]">{l.price_terms || '–'}</p>{l.ask_per_sqft != null && <p className="font-mono text-[11px] text-muted">{inr(l.ask_per_sqft)}/sqft</p>}</td>
                           <td className="td min-w-[150px]">
-                            {l.ratio_pct != null ? <><p className="font-mono text-sm">{l.ratio_pct.toFixed(0)}%</p><p className="text-[11px] text-muted">of {inr(l.market_ppsf)}/sqft</p></> : <p className="max-w-[170px] text-[11px] text-muted">{l.needs || (l.ec_status === 'review' ? l.class_reason : '–')}</p>}
+                            {l.ratio_pct != null ? <><p className="font-mono text-sm">{l.ratio_pct.toFixed(0)}%</p><p className="text-[11px] text-muted">of {inr(l.market_ppsf)}/sqft</p><p className="text-[10px] text-muted">{l.price_source === 'web' ? 'website prices' : 'registered EC price'}</p></> : <p className="max-w-[170px] text-[11px] text-muted">{l.needs || (l.ec_status === 'review' ? l.class_reason : '–')}</p>}
                           </td>
                           <td className="td min-w-[150px]">
                             <div className="flex items-center gap-2"><EcPill status={l.ec_status} />
-                              {l.ec_status === 'queued' && <button className="btn btn-primary btn-sm !px-3" disabled={run.isPending} onClick={(e) => { e.stopPropagation(); run.mutate(l.id) }}>Run EC</button>}</div>
+                              {l.ec_status === 'queued' && <button className="btn btn-primary btn-sm !px-3" disabled={run.isPending} onClick={(e) => { e.stopPropagation(); run.mutate(l.id) }}>Run EC</button>}
+                              {(l.ec_status === 'failed' || (l.ec_status === 'review' && l.unfinished_searches > 0)) && l.lat != null && <button className="btn btn-ghost btn-sm !px-3" disabled={run.isPending} title="Only the failed searches are repeated" onClick={(e) => { e.stopPropagation(); run.mutate(l.id) }}><RotateCcw size={11} /> Retry</button>}</div>
+                            {l.ec_status === 'review' && l.unfinished_searches > 0 && <p className="mt-1 text-[11px] text-warn">{l.unfinished_searches} searches did not finish</p>}
                             {(l.ec_status === 'preparing' || l.ec_status === 'running') && <ProgressBar value={l.analysis_progress} running height={6} className="mt-2" />}
                             {(l.ec_status === 'failed' || l.ec_status === 'no_pin') && l.ec_note && <p title={l.ec_note} className={clsx('mt-1 max-w-[210px] text-[11px]', l.ec_status === 'failed' ? 'text-bad' : 'text-warn')}>{l.ec_note.length > 110 ? l.ec_note.slice(0, 110) + '…' : l.ec_note}</p>}
                           </td>
                           <td className="td whitespace-nowrap text-xs text-muted"><p className="flex items-center gap-1"><MessageSquareText size={12} /> {l.msg_count}</p>{l.last_msg_at && <p>{ago(l.last_msg_at)}</p>}</td>
+                          <td className="td"><button className="rounded-full p-2 text-muted transition hover:bg-bad/10 hover:text-bad" aria-label={`Delete ${l.mediator_name || l.mobile}`} onClick={(e) => { e.stopPropagation(); setAsking([l.id]) }}><Trash2 size={14} /></button></td>
                         </motion.tr>
                       )
                     })}

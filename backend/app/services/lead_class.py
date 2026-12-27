@@ -161,7 +161,7 @@ def rule(lead: dict[str, Any], bench: dict[str, Any], s: dict[str, Any]) -> dict
     if s["leads.slow_check"]:
         need, got = int(s["leads.slow_min_units"]), int(bench.get("units_recent", 0))
         if got < need and bench.get("unfinished"):
-            facts.append(f"Sales pace not judged: {bench['unfinished']} EC search(es) did not finish, so the {got} plots counted may be too few")
+            facts.append(f"Sales pace not judged: {bench['unfinished']} EC search(es) did not finish, so the count so far ({got} sold) may be too low")
         elif got < need:
             lowered = _down(cls)
             facts.append(f"Slow nearby sales: {got} plots sold in the last {bench.get('window_quarters')} quarters, fewer than {need}"

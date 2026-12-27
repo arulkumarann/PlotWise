@@ -42,6 +42,7 @@ const body = (b: unknown) => JSON.stringify(b)
 export interface Analysis {
   id: string; name: string; subject_name: string; subject_lat: number | null; subject_lon: number | null
   radius_km: number; status: string; stage: string; stage_progress: number; progress: number
+  area_price?: Partial<WebPrices> | null
   overrides: Record<string, unknown>; error: string; created_at: string; updated_at: string
   layout_count?: number; entries_count?: number; pending_captchas?: number
 }
@@ -50,7 +51,10 @@ export interface PlanEntry {
   zone: string; district: string; sro: string; villages: PlanVillage[]; confidence: number; note: string
   alternatives: { zone: string; district: string; sro: string; village: string; score: number }[]
 }
+export interface WebListing { ppsf: number; sqft: number | null; total: number | null; place: string; site: string; url: string }
+export interface WebPrices { median: number | null; low: number | null; high: number | null; n: number; sites: string[]; listings: WebListing[]; at?: string | null; places?: string[] }
 export interface Metrics {
+  no_data?: boolean; other_phase_sales?: number
   units?: Record<string, number>; ppsf?: Record<string, number>; total_sold?: number; avg_ppsf?: number | null
   first_sale?: string | null; last_sale?: string | null; size_range?: string; sold_sqft?: number; total_value?: number
 }
@@ -69,6 +73,7 @@ export interface ECTask {
   id: string; layout_id: string; zone: string; district: string; sro: string; items: { village: string; survey: string }[]
   start_date: string; end_date: string
   status: string; attempts: number; message: string; entry_count: number; has_pdf: boolean
+  parent_id: string; part: string
 }
 export interface StageDef { key: string; label: string; weight: number }
 export interface Detail {
@@ -120,6 +125,7 @@ export interface Lead {
   lead_class: LeadClass; class_by: string; class_reason: string; classified_at: string | null
   archived: boolean; offer_count: number; msg_count: number; edited: string[]; confidence: number | null
   class_label: string; repeat: boolean; pin_link: string; analysis_status: string; analysis_progress: number
+  unfinished_searches: number; price_source: 'web' | 'ec' | ''
   needs: string; ratio_pct: number | null; market_ppsf: number | null
 }
 export interface LeadsSummary {
@@ -138,7 +144,7 @@ export interface LeadMessage {
 export interface BenchRow { layout: string; distance_km: number | null; price: number | null; last_sale: string | null; counted: boolean; units: number }
 export interface LeadDetail {
   lead: Lead
-  bench: { market_ppsf: number | null; comparables: number; layouts: number; with_sales: number; units_recent: number; window_quarters: number; rows: BenchRow[] } | null
+  bench: { market_ppsf: number | null; price_source?: 'web' | 'ec'; ec_ppsf?: number | null; web?: WebPrices; unfinished?: number; comparables: number; layouts: number; with_sales: number; units_recent: number; window_quarters: number; rows: BenchRow[] } | null
   facts: string[]
   analysis: null | {
     id: string; name: string; status: string; stage: string; progress: number; error: string; radius_km: number; running: boolean
@@ -184,7 +190,7 @@ export const api = {
   patchAnalysis: (id: string, b: unknown) => req<Detail>(`/api/analyses/${id}`, { method: 'PATCH', body: body(b) }),
   deleteAnalysis: (id: string) => req<{ ok: boolean }>(`/api/analyses/${id}`, { method: 'DELETE' }),
   prepare: (id: string) => req<{ ok: boolean }>(`/api/analyses/${id}/prepare`, { method: 'POST' }),
-  run: (id: string) => req<{ ok: boolean }>(`/api/analyses/${id}/run`, { method: 'POST' }),
+  run: (id: string, fresh = false) => req<{ ok: boolean }>(`/api/analyses/${id}/run${fresh ? '?fresh=true' : ''}`, { method: 'POST' }),
   cancel: (id: string) => req<{ ok: boolean }>(`/api/analyses/${id}/cancel`, { method: 'POST' }),
   recompute: (id: string) => req<Detail>(`/api/analyses/${id}/recompute`, { method: 'POST' }),
   log: (id: string, since = 0) => req<LogEvent[]>(`/api/analyses/${id}/log?since=${since}`),
@@ -210,7 +216,8 @@ export const api = {
   leadLog: (f: { kind?: string; level?: string; limit?: number } = {}) => req<LogLine[]>(`/api/leads/log${qs(f as LeadFilters)}`),
   lead: (id: string) => req<LeadDetail>(`/api/leads/${id}`),
   patchLead: (id: string, b: Partial<Lead>) => req<{ lead: Lead; warnings: string[] }>(`/api/leads/${id}`, { method: 'PATCH', body: body(b) }),
-  runLeadEc: (id: string) => req<{ ok: boolean; message: string }>(`/api/leads/${id}/ec`, { method: 'POST' }),
+  runLeadEc: (id: string, fresh = false) => req<{ ok: boolean; message: string }>(`/api/leads/${id}/ec${fresh ? '?fresh=true' : ''}`, { method: 'POST' }),
+  deleteLeads: (ids: string[], withAnalysis: boolean) => req<{ deleted: number; analyses: number }>('/api/leads/delete', { method: 'POST', body: body({ ids, with_analysis: withAnalysis }) }),
   setLeadClass: (id: string, cls: string, reason = '') => req<{ lead: Lead }>(`/api/leads/${id}/class`, { method: 'POST', body: body({ cls, reason }) }),
   analysisPreview: (id: string) => req<WorkbookPreview>(`/api/analyses/${id}/preview`),
   mediaUrl: (path: string) => withToken(`${API}${path}`),
