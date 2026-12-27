@@ -46,6 +46,8 @@ class Analysis(Base):
     progress: Mapped[float] = mapped_column(Float, default=0.0)  # 0..1 overall
     overrides: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)  # per-analysis settings
     error: Mapped[str] = mapped_column(Text, default="")
+    # what websites ask for plots around the subject: {median, low, high, n, sites, listings:[{ppsf,sqft,total,place,site,url}], places, at}
+    area_price: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
 
@@ -365,3 +367,21 @@ class LeadLog(Base):
     level: Mapped[str] = mapped_column(String(8), default="info")  # info | ok | warn | error
     message: Mapped[str] = mapped_column(Text, default="")
     ref: Mapped[str] = mapped_column(String(16), default="")  # a lead id, so a line can link to its lead
+
+
+class LeadDeleted(Base):
+    """What is left of a lead you deleted: just enough to recognise the same offer, so reading the old chat again does not bring it back.
+    It returns only if the sender offers that land again in a new message."""
+
+    __tablename__ = "leads_deleted"
+
+    id: Mapped[str] = mapped_column(String(16), primary_key=True, default=uid)
+    contact: Mapped[str] = mapped_column(String(80), index=True)
+    deleted_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    evidence: Mapped[list[str]] = mapped_column(JSON, default=list)
+    edited: Mapped[list[str]] = mapped_column(JSON, default=list)
+    land_details: Mapped[str] = mapped_column(Text, default="")
+    deal_type: Mapped[str] = mapped_column(String(4), default="")
+    extent_sqft: Mapped[float | None] = mapped_column(Float, nullable=True)
+    lat: Mapped[float | None] = mapped_column(Float, nullable=True)
+    lon: Mapped[float | None] = mapped_column(Float, nullable=True)

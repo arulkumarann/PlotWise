@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shutil
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
@@ -20,12 +21,12 @@ from sqlalchemy import func
 
 from ..config import env
 from ..db import session_scope
-from ..models import Analysis, ECEntry, ECTask, GeoVillage, Layout, ReraProject, now
+from ..models import Analysis, CaptchaRequest, ECEntry, ECTask, Event, GeoVillage, Layout, ReraProject, now
 from ..progress import emit, set_progress
 from ..settings_schema import effective
 from . import ec_dates as D
-from . import gemini, geo, tngis, tnrera, websearch
-from .analytics import apply_metrics, classify_first_sales, compute_metrics, fill_prices
+from . import area_prices, gemini, geo, tngis, tnrera, websearch
+from .analytics import apply_metrics, classify_first_sales, compute_metrics, drop_other_phases, fill_prices
 from .captcha import broker
 from .ec_parser import ParsedEC, parse_ec_pdf
 from .excel_export import build_workbook
@@ -219,6 +220,8 @@ def prepare(analysis_id: str, cancel: threading.Event) -> None:
         set_progress(analysis_id, "layouts", 0.0, status="preparing", error="")
         emit(analysis_id, "layouts", f"Preparing {len(layout_ids)} layouts")
         _stage_layouts(analysis_id, layout_ids, s, cancel)
+        _check(cancel)
+        area_research(analysis_id, s)
         _stage_surveys(analysis_id, layout_ids, s, cancel)
         _stage_plan(analysis_id, layout_ids, s, cancel)
         set_progress(analysis_id, "plan", 1.0, status="plan_ready")
@@ -317,7 +320,7 @@ def web_research(analysis_id: str, lay: Layout, subject: str, s: dict[str, Any],
             lay.notes = (lay.notes + "\n" if lay.notes else "") + f"Listing sites say {val} plots ({f['url']}); TNRERA says {lay.launched_units}"
             continue
         conf = 0.8 if "verified.realestate" in f["url"] else 0.75 if any(d in f["url"] for d in preferred) else 0.6
-        set_ += _apply(lay, {col: val}, "web", f["url"], conf, overwrite=("launch_date",), overwrite_from=("rera", "derived", "gemini"))
+        set_ += _apply(lay, {col: val}, "web", f["url"], conf, overwrite=("launch_date", "current_bsp", "launch_bsp"), overwrite_from=("rera", "derived", "gemini"))
     if facts.get("_conflicts"):
         lay.notes = (lay.notes + "\n" if lay.notes else "") + f"Sources disagree: {facts['_conflicts']}"
     if set_:
@@ -327,6 +330,44 @@ def web_research(analysis_id: str, lay: Layout, subject: str, s: dict[str, Any],
     emit(analysis_id, "layouts", f"{name}: web research ({len(hits)} pages, {time.time() - t0:.0f}s) set {len(set_)} fields" + (f": {where}" if where else ""),
          level="ok" if set_ else "info")
     return len(set_)
+
+
+AREA_FRESH_DAYS = 7
+
+
+def area_research(analysis_id: str, s: dict[str, Any]) -> None:
+    """What websites ask for plots around the subject land (kept on the analysis). Never fails the run: without it, prices come from ECs."""
+    if not (s["sources.web_search"] and s["sources.area_prices"]):
+        return
+    provider = websearch.pick_provider(str(s["web.provider"]))
+    if not provider:
+        emit(analysis_id, "layouts", "No website prices: add JINA_API_KEY to .env. Prices will come only from ECs, which usually show the guideline value", level="warn")
+        return
+    if not (env().has_gemini and s["sources.gemini"]):
+        emit(analysis_id, "layouts", "No website prices: Gemini is needed to read the pages", level="warn")
+        return
+    with session_scope() as db:
+        a = db.get(Analysis, analysis_id)
+        have = a.area_price or {}
+        lays = db.query(Layout).filter_by(analysis_id=analysis_id, enabled=True).all()
+        places = area_prices.places_near([l for l in lays if l.role != "subject"])
+    if have.get("n") and have.get("at") and (now() - datetime.fromisoformat(have["at"])).days < AREA_FRESH_DAYS:
+        emit(analysis_id, "layouts", f"Website prices: reusing the {have['n']} listings read on {have['at'][:10]}")
+        return
+    if not places:
+        return
+    try:
+        r = area_prices.research(places, provider, str(s["gemini.model"]))
+    except Exception as e:  # noqa: BLE001
+        emit(analysis_id, "layouts", f"Website prices could not be read ({str(e)[:140]}). Prices will come from ECs", level="warn")
+        return
+    with session_scope() as db:
+        db.get(Analysis, analysis_id).area_price = {**r, "at": now().isoformat()}
+    if r["n"]:
+        emit(analysis_id, "layouts", f"Website prices around {', '.join(r['places'])}: {r['n']} plots for sale, middle price Rs {r['median']:,} per sqft "
+                                     f"(Rs {r['low']:,} to {r['high']:,}) from {', '.join(r['sites'][:4])}", level="ok")
+    else:
+        emit(analysis_id, "layouts", f"No plot adverts with a price found around {', '.join(r['places'])}", level="info")
 
 
 def _stage_layouts(analysis_id: str, layout_ids: list[str], s: dict[str, Any], cancel: threading.Event) -> None:
@@ -602,6 +643,18 @@ def split_task(db, t: ECTask, launch: date | None, max_parts: int) -> tuple[list
     return ids, ""
 
 
+def delete_analysis(db, a: Analysis) -> None:
+    """Stop it if it runs, then remove it with its layouts, EC rows, log and downloaded ECs (they hold personal data)."""
+    aid = a.id
+    jobs.cancel(aid)
+    broker.cancel_analysis(aid)
+    for model in (ECEntry, ECTask, Layout, Event, CaptchaRequest):
+        db.query(model).filter_by(analysis_id=aid).delete()
+    db.delete(a)
+    db.commit()
+    shutil.rmtree(env().data_dir / "ec" / aid, ignore_errors=True)
+
+
 def _leaves(tasks: list[ECTask], root: ECTask) -> tuple[set[str], list[ECTask]]:
     """(every id in this search's tree, the parts that are really searched)."""
     ids, out, todo = {root.id}, [], [root]
@@ -810,7 +863,11 @@ def recompute_layout(db, lay: Layout, s: dict[str, Any]) -> dict[str, Any]:
     entries = db.query(ECEntry).filter_by(layout_id=lay.id).all()
     fill_prices(entries, s)
     classify_first_sales(entries, s)
+    other = drop_other_phases(entries, lay.project_name) if s.get("analysis.same_phase_only", True) else 0
     m = compute_metrics(entries, s)
+    m["other_phase_sales"] = other
+    # No EC arrived for this layout (its searches failed or were skipped): then "0 sold" is not a finding and must not look like one.
+    m["no_data"] = not entries and not db.query(ECTask).filter(ECTask.layout_id == lay.id, ECTask.status.in_(("done", "empty"))).count()
     apply_metrics(lay, m)
     return m
 

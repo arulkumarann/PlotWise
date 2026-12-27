@@ -78,7 +78,7 @@ def test_what_is_missing_is_said_not_guessed():
     assert "asking price" in C.rule({"deal_type": "OR"}, BENCH, S())["needs"]
     few = {**BENCH, "comparables": 0, "market_ppsf": None}
     r = C.rule({"deal_type": "OR", "ask_per_sqft": 100}, few, S())
-    assert r["cls"] == "" and "Not enough nearby sales" in r["needs"]
+    assert r["cls"] == "" and "Not enough nearby prices" in r["needs"]
     two = C.rule({"deal_type": "OR", "ask_per_sqft": 100}, {**BENCH, "comparables": 1}, S(**{"leads.min_comparables": 2}))
     assert two["cls"] == ""
 

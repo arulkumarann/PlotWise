@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import shutil
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -198,14 +197,7 @@ def patch_analysis(aid: str, body: AnalysisPatch, db: Session = Depends(get_db))
 
 @router.delete("/analyses/{aid}")
 def delete_analysis(aid: str, db: Session = Depends(get_db)):
-    a = _get(db, aid)
-    pipeline.jobs.cancel(aid)
-    broker.cancel_analysis(aid)
-    for model in (ECEntry, ECTask, Layout, Event, CaptchaRequest):
-        db.query(model).filter_by(analysis_id=aid).delete()
-    db.delete(a)
-    db.commit()
-    shutil.rmtree(env().data_dir / "ec" / aid, ignore_errors=True)  # downloaded ECs hold personal data: remove them too
+    pipeline.delete_analysis(db, _get(db, aid))
     return {"ok": True}
 
 
@@ -287,8 +279,13 @@ def prepare(aid: str, db: Session = Depends(get_db)):
 
 
 @router.post("/analyses/{aid}/run")
-def run(aid: str, db: Session = Depends(get_db)):
+def run(aid: str, fresh: bool = False, db: Session = Depends(get_db)):
+    """Run the searches. Finished ones are kept and only failed ones repeat; fresh=true asks the portal for everything again."""
     a = _get(db, aid)
+    if fresh:
+        if pipeline.jobs.running(aid):
+            raise HTTPException(409, "This analysis is already running")
+        pipeline.forget_searches(aid)
     if not pipeline.jobs.start(aid, lambda ev: pipeline.run_analysis(aid, ev)):
         raise HTTPException(409, "This analysis is already running")
     a.status, a.error = "running", ""

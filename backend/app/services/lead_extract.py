@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from ..config import env
 from ..db import session_scope
-from ..models import Lead, WaContact, WaMessage, now
+from ..models import Lead, LeadDeleted, WaContact, WaMessage, now
 from ..settings_schema import effective
 from . import gemini, lead_fields as F, lead_log, maplink
 
@@ -192,12 +192,27 @@ def _km(a: Lead, b: dict[str, Any]) -> float | None:
     return haversine_km(a.lat, a.lon, b["lat"], b["lon"])
 
 
-def find_match(leads: list[Lead], n: dict[str, Any], ev_ids: list[str] | None = None) -> Lead | None:
+def _different(L: Any, n: dict[str, Any]) -> bool:
+    """Clearly another land, even when both were read from the same message (one message often lists several lands)."""
+    d = _km(L, n)
+    if d is not None:
+        return d > 0.15
+    e1, e2 = L.extent_sqft, n.get("extent_sqft")
+    if not (e1 and e2) or abs(e1 - e2) / max(e1, e2) <= 0.02 or "extent_sqft" in (L.edited or []):
+        return False
+    a, b = _norm(L.land_details), _norm(n.get("land_details", ""))
+    return "land_details" not in (L.edited or []) and bool(a and b) and SequenceMatcher(None, a, b).ratio() < 0.75
+
+
+def find_match(leads: list[Any], n: dict[str, Any], ev_ids: list[str] | None = None, taken: set[str] | None = None) -> Any | None:
     """The stored lead this offer is about, if any. Messages already used by a lead are the strongest sign (it survives a
-    person editing the lead's text); then the same pin; then the same wording or the same size and similar wording."""
-    for L in leads:
-        if ev_ids and set(ev_ids) & set(L.evidence or []):
-            return L
+    person editing the lead's text); then the same pin; then the same wording or the same size and similar wording.
+    `taken` = leads already matched in this reading: one reading lists every land once, so a second offer is never one of those."""
+    leads = [L for L in leads if L.id not in (taken or ())]
+    same = [L for L in leads if ev_ids and set(ev_ids) & set(L.evidence or []) and not _different(L, n)]
+    if same:
+        words = _norm(n.get("land_details", ""))
+        return max(same, key=lambda L: SequenceMatcher(None, _norm(L.land_details), words).ratio())
     for L in leads:
         d = _km(L, n)
         if d is not None:
@@ -228,13 +243,17 @@ def _class_inputs(L: Lead) -> tuple:
 
 
 def upsert(db: Session, contact: str, n: dict[str, Any], settings: dict[str, Any], contact_row: WaContact | None,
-           first_dir: str, total_msgs: int) -> tuple[Lead, bool]:
-    """Store one offer. Returns (lead, created)."""
+           first_dir: str, total_msgs: int, taken: set[str] | None = None) -> tuple[Lead | None, bool]:
+    """Store one offer. Returns (lead, created), or (None, False) for a lead you deleted that nobody has offered again since."""
     ev: list[WaMessage] = n.pop("evidence_msgs", [])
     leads = db.query(Lead).filter_by(contact=contact).order_by(Lead.created_at).all()
     ev_ids = [m.id for m in ev]
-    L = find_match(leads, n, ev_ids)
+    L = find_match(leads, n, ev_ids, taken)
     created = L is None
+    if created:
+        gone = find_match(db.query(LeadDeleted).filter_by(contact=contact).all(), n, ev_ids)
+        if gone is not None and not any(m.created_at > gone.deleted_at for m in ev):
+            return None, False
     first = min((m.ts for m in ev), default=None)
     last = max((m.ts for m in ev), default=None)
     inputs0 = None if created else _class_inputs(L)
@@ -318,9 +337,13 @@ def _read_one(contact: str, resolver, ask) -> dict[str, Any]:
         ready.append(n)
     new = upd = 0
     with session_scope() as db:
+        taken: set[str] = set()
         for n in ready:
-            _L, created = upsert(db, contact, n, s, row, first_dir, total)
+            L, created = upsert(db, contact, n, s, row, first_dir, total, taken)
+            if L is None:
+                continue
             db.flush()
+            taken.add(L.id)
             new, upd = new + (1 if created else 0), upd + (0 if created else 1)
         if pending_ids:
             db.query(WaMessage).filter(WaMessage.id.in_(pending_ids)).update({"extract_status": "done"}, synchronize_session=False)

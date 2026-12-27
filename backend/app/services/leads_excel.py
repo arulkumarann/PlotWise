@@ -39,6 +39,7 @@ EXTRA: list[tuple[str, str, int]] = [
     ("WHY", "class_reason", 54),
     ("ASKING / IMPLIED (INR PER SQFT)", "asking", 16),
     ("NEARBY PLOT PRICE (INR PER SQFT)", "market", 16),
+    ("PRICE FROM", "price_from", 20),
     ("EC ANALYSIS", "ec_text", 22),
     ("REPEAT OFFER", "repeat", 14),
 ]
@@ -61,6 +62,14 @@ def _asking(L: Lead) -> int | None:
     return round(L.ask_per_sqft) if L.ask_per_sqft else None
 
 
+def _price_from(bench: dict[str, Any]) -> str:
+    if not bench.get("market_ppsf"):
+        return ""
+    if bench.get("price_source") == "web":
+        return f"Websites ({(bench.get('web') or {}).get('n', 0)} adverts)"
+    return "Registered (EC)"
+
+
 def values(L: Lead, repeat_min: int = 2) -> dict[str, Any]:
     bench = (L.class_metrics or {}).get("bench") or {}
     v = {a: getattr(L, a, "") or "" for _, a, _ in TEMPLATE}
@@ -68,7 +77,7 @@ def values(L: Lead, repeat_min: int = 2) -> dict[str, Any]:
     v["party_type"] = (L.party_type or "").upper()
     v["mode"] = (L.mode or "").upper()
     v.update(class_label=LABEL.get(L.lead_class, ""), class_reason=L.class_reason or "", asking=_asking(L) or "",
-             market=bench.get("market_ppsf") or "", ec_text=EC_TEXT.get(L.ec_status, ""),
+             market=bench.get("market_ppsf") or "", price_from=_price_from(bench), ec_text=EC_TEXT.get(L.ec_status, ""),
              repeat=f"Yes, {L.offer_count} times" if (L.offer_count or 1) >= repeat_min else "")
     return v
 

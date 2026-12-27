@@ -1,0 +1,244 @@
+"""Website prices as the benchmark, one phase per layout, several lands in one message, deleting leads, and running an analysis again.
+Every place, price and number is made up; no network."""
+from datetime import date, datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+
+from app.config import env
+from app.db import SessionLocal
+from app.models import Analysis, ECEntry, ECTask, Layout, Lead, LeadDeleted, WaMessage, now
+from app.services import analytics, area_prices as P, lead_class as C, lead_ec as E, lead_extract as X, pipeline
+from app.services.websearch import Hit, SearchError
+from app.settings_schema import DEFAULTS, effective
+
+TODAY = date(2026, 12, 27)
+PLACES = [{"village": "Illalur", "taluk": "Thiruporur", "district": "Chengalpattu"}]
+
+
+@pytest.fixture()
+def db(client):
+    X._FAIL.clear()
+    X._PAUSE_UNTIL = X._HALT_UNTIL = 0.0
+    with SessionLocal() as s:
+        yield s
+
+
+def S(**over):
+    return {**DEFAULTS, "gemini.model": "m", **over}
+
+
+def lay(name="A", price=None, prov=None, **kw):
+    return Layout(id=name, analysis_id="a1", project_name=name, role="peer", enabled=True, current_bsp=price or "", provenance=prov or {}, **kw)
+
+
+# ------------------------------------------------------------------ reading adverts
+def pages():
+    return [Hit("Plots in Illalur", "https://www.magicbricks.com/1", "x"), Hit("Plots", "https://www.nobroker.in/2", "y")]
+
+
+def ad(**kw):
+    return {"page": 1, "place": "Illalur, Thiruporur", "size": 1200, "size_unit": "sqft", "price": 36, "price_scale": "lakh", "per_sqft": None, **kw}
+
+
+def test_the_price_per_sqft_is_worked_out_in_code_from_total_and_size():
+    got = P.clean([ad(), ad(size=100, size_unit="sqyd", price=27, page=2)], pages(), PLACES)
+    assert [(x["ppsf"], x["sqft"], x["site"]) for x in got] == [(3000, 1200, "magicbricks.com"), (3000, 900, "nobroker.in")]
+    assert got[0]["url"] == "https://www.magicbricks.com/1"
+
+
+@pytest.mark.parametrize("bad", [
+    {"place": "Tambaram"}, {"place": None}, {"page": 9}, {"page": "1"}, {"size": 43560}, {"size": 100}, {"price": None}, {"price": 1}, {"per_sqft": 9000},
+])
+def test_what_is_not_a_plot_here_is_left_out(bad):  # another place, no such page, a whole acre, a parking slot, no price, a typo, two adverts mixed up
+    assert P.clean([ad(**bad)], pages(), PLACES) == []
+
+
+def test_one_site_cannot_decide_the_price_and_repeats_count_once():
+    many = [ad(size=1000 + i) for i in range(20)]
+    assert len(P.clean(many, pages(), PLACES)) == P.PER_SITE
+    assert len(P.clean([ad(), ad(), ad(page=2)], pages(), PLACES)) == 1
+    assert P.clean("nonsense", pages(), PLACES) == [] and P.summarise([])["median"] is None
+
+
+def test_research_reads_pages_and_finds_the_middle_price():
+    seen = []
+
+    def ask(prompt, model):
+        seen.append(prompt)
+        return [ad(price=24), ad(price=36), ad(price=60, page=2)]
+
+    r = P.research(PLACES, "jina", "m", ask=ask, pages=pages())
+    assert (r["median"], r["low"], r["high"], r["n"]) == (3000, 2000, 5000, 3) and r["places"] == ["Illalur"]
+    assert "Illalur, Thiruporur" in seen[0] and "[2] Plots" in seen[0]
+
+
+def test_places_are_the_nearest_villages_each_once():
+    ls = [SimpleNamespace(village=v, taluk="T", district="D", distance_km=k) for v, k in (("Kayar", 5.0), ("Venpedu", 0.4), ("VENPEDU", 1.0), ("Illalur", 2.0), ("", 0.1), ("Far", 9.0))]
+    assert [p["village"] for p in P.places_near(ls)] == ["Venpedu", "Illalur", "Kayar"]
+
+
+# ------------------------------------------------------------------ the benchmark
+AREA = {"listings": [{"ppsf": p, "sqft": 1000, "total": None, "place": "Illalur", "site": "magicbricks.com", "url": "u"} for p in (2000, 2700, 3400)], "at": "2026-12-27T00:00:00"}
+
+
+def ec_lay(name, price):
+    l = lay(name)
+    l.metrics = {"ppsf": {"2026-Q3": price}, "units": {"2026-Q3": 9}, "last_sale": "2026-11-01", "total_sold": 9}
+    return l
+
+
+def test_website_prices_are_used_first_and_ec_prices_are_the_fallback():
+    ls = [ec_lay("A", 1000), ec_lay("B", 1100)]
+    b = C.benchmark(ls, S(), TODAY, AREA)
+    assert (b["market_ppsf"], b["price_source"], b["ec_ppsf"], b["web"]["n"]) == (2700, "web", 1050, 3)
+    two = {"listings": AREA["listings"][:2]}
+    b = C.benchmark(ls, S(), TODAY, two)
+    assert (b["market_ppsf"], b["price_source"]) == (1050, "ec")  # two adverts are too few by default
+    assert C.benchmark(ls, S(**{"leads.web_min_listings": 2}), TODAY, two)["price_source"] == "web"
+    assert C.benchmark(ls, S(**{"leads.price_source": "ec"}), TODAY, AREA)["market_ppsf"] == 1050
+    assert C.benchmark([ec_lay("A", 9000)], S(**{"leads.price_source": "higher"}), TODAY, AREA)["market_ppsf"] == 9000
+    assert C.benchmark([], S(), TODAY, AREA)["market_ppsf"] == 2700 and C.benchmark([], S(), TODAY, None)["market_ppsf"] is None
+
+
+def test_a_layouts_own_advertised_price_counts_but_not_one_taken_from_its_deeds():
+    web = lay("W", "4,500-5,000", {"current_bsp": {"source": "web", "url": "https://www.housing.com/x"}})
+    typed, deed = lay("T", "3000", {"current_bsp": {"source": "user"}}), lay("D", "1000", {"current_bsp": {"source": "derived"}})
+    w = C.web_price([web, typed, deed], None)
+    assert [(x["ppsf"], x["site"]) for x in w["listings"]] == [(3000, "typed by you"), (4750, "housing.com")]
+
+
+def test_the_facts_say_where_the_price_is_from():
+    lead = {"deal_type": "OR", "ask_per_sqft": 2250}
+    r = C.rule(lead, C.benchmark([ec_lay("A", 1060)], S(), TODAY, AREA), S())
+    assert "Websites ask about Rs 2,700" in r["facts"][0] and "magicbricks.com" in r["facts"][0] and "guideline value" in r["facts"][1] and r["ratio_pct"] == 83.3
+    r = C.rule(lead, C.benchmark([ec_lay("A", 1060)], S(), TODAY, None), S())
+    assert "Registered EC price" in r["facts"][0] and "too strict" in r["facts"][0]
+
+
+def test_missing_ec_data_is_not_read_as_slow_sales():
+    lead = {"deal_type": "OR", "ask_per_sqft": 700}
+    assert C.rule(lead, C.benchmark([], S(), TODAY, AREA), S())["cls"] == "mid"  # truly no sales: Good is lowered
+    r = C.rule(lead, C.benchmark([], S(), TODAY, AREA, unfinished=5), S())
+    assert r["cls"] == "good" and any("5 EC search(es) did not finish" in f for f in r["facts"])
+
+
+# ------------------------------------------------------------------ reading them during an analysis
+def test_the_analysis_keeps_the_prices_and_does_not_ask_again_for_a_week(db, monkeypatch):
+    db.add(Analysis(id="a1", name="x")), db.add(lay("A", village="Illalur", taluk="Thiruporur", distance_km=1.0)), db.commit()
+    calls = []
+    monkeypatch.setattr(env(), "jina_api_key", "k"), monkeypatch.setattr(env(), "gemini_api_key", "k")
+    monkeypatch.setattr(P, "research", lambda places, provider, model: calls.append(places) or {**P.summarise([dict(x) for x in AREA["listings"]]), "places": ["Illalur"]})
+    pipeline.area_research("a1", S()), pipeline.area_research("a1", S())
+    db.expire_all()
+    assert len(calls) == 1 and db.get(Analysis, "a1").area_price["median"] == 2700
+
+    def down(*a):
+        raise SearchError("HTTP 402")
+
+    db.get(Analysis, "a1").area_price = {}
+    db.commit()
+    monkeypatch.setattr(P, "research", down)
+    pipeline.area_research("a1", S())  # a failure never stops the analysis
+    monkeypatch.setattr(env(), "jina_api_key", "")
+    pipeline.area_research("a1", S())
+    from app.models import Event
+    msgs = [e.message for e in db.query(Event).order_by(Event.id).all()]
+    assert "HTTP 402" in msgs[-2] and "add JINA_API_KEY" in msgs[-1]
+
+
+# ------------------------------------------------------------------ phases that share a survey number
+def test_a_deed_of_another_phase_is_not_a_sale_of_this_one():
+    assert [analytics.phase_of(x) for x in ("CASTLE CITY NEW EXTENSION, PHASE IX", "castle phase vi", "Phase-2", "PHASE XI", "Park Square", "Thottam - II")] == [9, 6, 2, 11, None, None]
+    es = [SimpleNamespace(layout_name=n, is_first_sale=True, overridden=o) for n, o in (("CASTLE PHASE VII", False), ("CASTLE EXTENSON PHASE VI", False), ("", False), ("CASTLE PHASE V", True))]
+    assert analytics.drop_other_phases(es, "CASTLE NEW EXTENSION PHASE VII") == 1
+    assert [e.is_first_sale for e in es] == [True, False, True, True]  # an unnamed deed stays, and so does one a person ticked
+    assert analytics.drop_other_phases(es, "PARK SQUARE") == 0
+
+
+# ------------------------------------------------------------------ several lands in one message
+def offer(place, acres, **kw):
+    return {"evidence": [1], "land_details": place, "extent_value": acres, "extent_unit": "acre", "deal_type": "OR", "price_text": "1 cr per acre", "price_amount": 1, "price_scale": "crore", "price_basis": "per_acre", **kw}
+
+
+def msg(db, n=1, text="1.25 acres land", **kw):
+    m = WaMessage(key=f"k{n}", contact="919000000091", direction="in", ts=datetime(2026, 12, 1, 10, n), type="text", text=text, extract_status="pending", **kw)
+    db.add(m), db.commit()
+    return m
+
+
+def read(*offers):
+    return X.run(ask=lambda p, m: {"sender": {"name": "K"}, "offers": list(offers)}, resolver=lambda t: (None, "", ""), force=True)
+
+
+def test_every_land_in_one_message_becomes_its_own_lead(db):
+    msg(db)
+    three = offer("Kelambakkam main road", 2), offer("Kelambakkam lake side", 2), offer("Siruseri", 5)
+    read(*three)
+    assert sorted(l.land_details for l in db.query(Lead).all()) == ["Kelambakkam lake side", "Kelambakkam main road", "Siruseri"]
+    msg(db, 2, "all available")
+    read(*[{**o, "evidence": [1, 2]} for o in three])  # reading the chat again finds the same three, not six
+    db.expire_all()
+    assert db.query(Lead).count() == 3 and {l.extent_sqft for l in db.query(Lead).all()} == {87120.0, 217800.0}
+
+
+# ------------------------------------------------------------------ deleting
+def test_a_deleted_lead_stays_gone_until_the_land_is_offered_again(client, db):
+    msg(db)
+    read(offer("Siruseri", 5), offer("Navalur", 1))
+    ids = {l.land_details: l.id for l in db.query(Lead).all()}
+    assert client.delete(f"/api/leads/{ids['Siruseri']}").json() == {"deleted": 1, "analyses": 0}
+    assert client.get(f"/api/leads/{ids['Siruseri']}").status_code == 404 and client.delete("/api/leads/nope").status_code == 404
+    db.expire_all()
+    db.get(WaMessage, db.query(WaMessage).one().id).extract_status = "pending"
+    db.commit()
+    read(offer("Siruseri", 5), offer("Navalur", 1))
+    assert [l.land_details for l in db.query(Lead).all()] == ["Navalur"]  # the old message does not bring it back
+    msg(db, 2, "Siruseri 5 acres still available", created_at=now() + timedelta(seconds=5))
+    read(offer("Siruseri", 5, evidence=[2]), offer("Navalur", 1))
+    assert sorted(l.land_details for l in db.query(Lead).all()) == ["Navalur", "Siruseri"]  # a new message does
+    assert db.query(WaMessage).count() == 2  # the chat is never touched
+
+
+def test_deleting_many_keeps_or_removes_their_analyses_as_asked(client, db, tmp_path):
+    for i in (1, 2, 3):
+        db.add(Analysis(id=f"a{i}", name="x")), db.add(Layout(analysis_id=f"a{i}", project_name="P")), db.add(ECEntry(analysis_id=f"a{i}", layout_id="l"))
+        db.add(Lead(id=f"L{i}", contact="91900000009%d" % i, analysis_id=f"a{i}"))
+    db.add(Lead(id="L4", contact="919000000099", analysis_id="a3"))
+    db.commit()
+    assert client.post("/api/leads/delete", json={"ids": ["L1"]}).json() == {"deleted": 1, "analyses": 0}
+    assert client.post("/api/leads/delete", json={"ids": ["L2", "L3", "nope"], "with_analysis": True}).json() == {"deleted": 2, "analyses": 1}
+    db.expire_all()
+    assert {a.id for a in db.query(Analysis).all()} == {"a1", "a3"}  # a1 was kept; a3 still belongs to another lead
+    assert db.query(ECEntry).filter_by(analysis_id="a2").count() == 0 and db.query(LeadDeleted).count() == 3
+    assert client.post("/api/leads/delete", json={"ids": []}).json() == {"deleted": 0, "analyses": 0}
+
+
+# ------------------------------------------------------------------ running again
+def test_retry_keeps_finished_searches_and_start_over_drops_them(client, db, monkeypatch):
+    db.add(Analysis(id="a1", name="x", status="review", subject_lat=12.9, subject_lon=80.2)), db.add(lay("A")), db.commit()
+    db.add(ECTask(id="t1", analysis_id="a1", layout_id="A", status="done", signature="s1")), db.add(ECTask(id="t2", analysis_id="a1", layout_id="A", status="failed", signature="s2"))
+    db.add(Lead(id="L1", contact="919000000091", analysis_id="a1", ec_status="review", lat=12.9, lon=80.2)), db.commit()
+    assert client.get("/api/leads").json()[0]["unfinished_searches"] == 1 and client.get("/api/leads/L1").json()["lead"]["unfinished_searches"] == 1
+    started = []
+    monkeypatch.setattr(pipeline.jobs, "start", lambda aid, fn: started.append(aid) or True)
+    assert client.post("/api/leads/L1/ec").status_code == 200
+    db.expire_all()
+    assert db.query(ECTask).count() == 2 and started == ["a1"]
+    db.get(Lead, "L1").ec_status = "review"
+    db.commit()
+    assert client.post("/api/leads/L1/ec?fresh=true").status_code == 200
+    db.expire_all()
+    assert db.query(ECTask).count() == 0 and db.query(Analysis).count() == 1
+
+
+def test_a_layout_without_an_ec_is_not_reported_as_unsold(db):
+    db.add(Analysis(id="a1", name="x")), db.add(lay("A", launched_units=29)), db.commit()
+    db.add(ECTask(id="t1", analysis_id="a1", layout_id="A", status="failed", signature="s")), db.commit()
+    l = db.get(Layout, "A")
+    l.unsold_units, l.absorbed_pct, l.provenance = 29, 0.0, {"unsold_units": {"source": "derived"}, "absorbed_pct": {"source": "derived"}}
+    m = pipeline.recompute_layout(db, l, effective(db))
+    assert m["no_data"] is True and l.unsold_units is None and l.absorbed_pct is None  # unknown, not "0% sold"
+    db.get(ECTask, "t1").status = "empty"
+    db.flush()
+    assert pipeline.recompute_layout(db, l, effective(db))["no_data"] is False and (l.unsold_units, l.absorbed_pct) == (29, 0.0)  # searched, truly nothing

@@ -3,8 +3,10 @@
 The class is decided by fixed rules (all numbers live in Settings, group "Lead class"), so the same lead always gets the same
 class. Gemini only writes the one-line reason afterwards and can never change the class.
 
-  nearby plot price  = per nearby layout, the average price per sqft of its latest quarters that have sales
-                       (only layouts that sold recently); then the middle value across those layouts
+  website price      = the middle asking price of plots advertised around the land, plus the nearby layouts' own advertised prices
+  registered price   = per nearby layout, the average price per sqft in its sale deeds (latest quarters with sales, only layouts that
+                       sold recently); then the middle value across those layouts. Usually close to the government guideline value.
+  nearby plot price  = the website price, or the registered price when too few adverts are found (Settings can change this)
   outright (OR)      = asking land price per sqft  / nearby plot price
   joint venture (JV) = landowner share x saleable share x nearby plot price  / nearby plot price  (= share x saleable share)
   Good if that is <= good limit, Mid if <= mid limit, else Bad.
@@ -12,13 +14,15 @@ class. Gemini only writes the one-line reason afterwards and can never change th
 """
 from __future__ import annotations
 
+import re
 import statistics
 from datetime import date
 from typing import Any, Callable
+from urllib.parse import urlparse
 
 from sqlalchemy.orm import Session
 
-from ..models import Analysis, Layout, Lead, now
+from ..models import Analysis, ECTask, Layout, Lead, now
 from ..settings_schema import effective
 from . import lead_fields as F
 from .analytics import from_qindex, qindex, qkey, quarter_of
@@ -32,8 +36,31 @@ def _window(today: date, n: int, basis: str) -> set[str]:
     return {qkey(*from_qindex(i)) for i in range(end - n + 1, end + 1)}
 
 
-def benchmark(layouts: list[Layout], s: dict[str, Any], today: date | None = None) -> dict[str, Any]:
-    """Price and sales pace around a subject, from the finished analysis of its nearby layouts."""
+def _advertised(l: Layout) -> int | None:
+    """A layout's own current price when it came from a web page or was typed in ('4500-5000' -> 4750). EC-derived prices do not count."""
+    if ((l.provenance or {}).get("current_bsp") or {}).get("source") not in ("web", "user"):
+        return None
+    v = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", (l.current_bsp or "").replace(",", ""))][:2]
+    v = [x for x in v if 200 <= x <= 50000]
+    return round(sum(v) / len(v)) if v else None
+
+
+def web_price(layouts: list[Layout], area: dict[str, Any] | None) -> dict[str, Any]:
+    """Every asking price found on websites, one line each with its link, and the middle one."""
+    out = [dict(x) for x in (area or {}).get("listings") or []]
+    for l in layouts:
+        p = _advertised(l) if l.enabled and l.role != "subject" else None
+        if p:
+            url = ((l.provenance or {}).get("current_bsp") or {}).get("url") or ""
+            out.append({"ppsf": p, "sqft": None, "total": None, "place": l.project_name, "site": urlparse(url).netloc.removeprefix("www.") or "typed by you", "url": url})
+    v = [x["ppsf"] for x in out]
+    return {"median": round(statistics.median(v)) if v else None, "n": len(v), "low": min(v, default=None), "high": max(v, default=None),
+            "sites": sorted({x["site"] for x in out}), "listings": sorted(out, key=lambda x: x["ppsf"])[:60], "at": (area or {}).get("at")}
+
+
+def benchmark(layouts: list[Layout], s: dict[str, Any], today: date | None = None, area: dict[str, Any] | None = None, unfinished: int = 0) -> dict[str, Any]:
+    """Price and sales pace around a subject, from the finished analysis of its nearby layouts and from websites.
+    `unfinished` = EC searches that did not finish: then few sales may only mean missing data."""
     today = today or date.today()
     basis = str(s.get("excel.quarter_basis", "calendar"))
     n_q = max(1, int(s["leads.price_quarters"]))
@@ -62,8 +89,22 @@ def benchmark(layouts: list[Layout], s: dict[str, Any], today: date | None = Non
             if recent:
                 prices.append(row["price"])
         rows.append(row)
+    ec = round(statistics.median(prices)) if len(prices) >= int(s["leads.min_comparables"]) else None
+    web = web_price(peers, area)
+    usable = web["median"] if web["n"] >= int(s["leads.web_min_listings"]) else None
+    how = str(s["leads.price_source"])
+    if how == "ec":
+        source = "ec"
+    elif how == "higher":
+        source = "web" if (usable or 0) >= (ec or 0) and usable else "ec"
+    else:
+        source = "web" if usable else "ec"
     return {
-        "market_ppsf": round(statistics.median(prices)) if prices else None,
+        "market_ppsf": usable if source == "web" else ec,
+        "price_source": source,
+        "ec_ppsf": round(statistics.median(prices)) if prices else None,
+        "web": web,
+        "unfinished": unfinished,
         "comparables": len(prices),
         "layouts": len(peers),
         "with_sales": sum(1 for r in rows if r["price"]),
@@ -82,11 +123,20 @@ def rule(lead: dict[str, Any], bench: dict[str, Any], s: dict[str, Any]) -> dict
     facts: list[str] = []
     out: dict[str, Any] = {"cls": "", "ratio_pct": None, "facts": facts, "needs": ""}
     mp = bench.get("market_ppsf")
-    if bench.get("comparables", 0) < int(s["leads.min_comparables"]) or not mp:
-        out["needs"] = (f"Not enough nearby sales to compare: {bench.get('comparables', 0)} layouts with recent prices, "
-                        f"{int(s['leads.min_comparables'])} needed")
+    web, ec = bench.get("web") or {}, bench.get("ec_ppsf")
+    if not mp or (bench.get("price_source") != "web" and bench.get("comparables", 0) < int(s["leads.min_comparables"])):
+        out["needs"] = (f"Not enough nearby prices to compare: {web.get('n', 0)} on websites ({int(s['leads.web_min_listings'])} needed) and "
+                        f"{bench.get('comparables', 0)} layouts with recent registered sales ({int(s['leads.min_comparables'])} needed)")
         return out
-    facts.append(f"Nearby plots sell at about Rs {mp:,.0f} per sqft ({bench['comparables']} layouts)")
+    if bench.get("price_source") == "web":
+        facts.append(f"Websites ask about Rs {mp:,.0f} per sqft for plots nearby (middle of {web['n']} adverts, Rs {web['low']:,} to {web['high']:,}, "
+                     f"on {', '.join(web['sites'][:3])})")
+        if ec:
+            facts.append(f"Registered EC price: about Rs {ec:,.0f} per sqft. Not used, because deeds usually show the guideline value, not the real price")
+    else:
+        facts.append(f"Registered EC price of nearby plots: about Rs {mp:,.0f} per sqft ({bench['comparables']} layouts)"
+                     + (". Too few website prices were found; EC prices are usually lower than the market, so this class may be too strict"
+                        if str(s["leads.price_source"]) != "ec" else ""))
     deal = lead.get("deal_type") or ""
     if deal == "JV":
         share = lead.get("landowner_share_pct")
@@ -110,7 +160,9 @@ def rule(lead: dict[str, Any], bench: dict[str, Any], s: dict[str, Any]) -> dict
     facts.append(f"{ratio:.0f}% against limits of {good:g}% (Good) and {mid:g}% (Mid) gives {LABEL[cls]}")
     if s["leads.slow_check"]:
         need, got = int(s["leads.slow_min_units"]), int(bench.get("units_recent", 0))
-        if got < need:
+        if got < need and bench.get("unfinished"):
+            facts.append(f"Sales pace not judged: {bench['unfinished']} EC search(es) did not finish, so the {got} plots counted may be too few")
+        elif got < need:
             lowered = _down(cls)
             facts.append(f"Slow nearby sales: {got} plots sold in the last {bench.get('window_quarters')} quarters, fewer than {need}"
                          + (f", so lowered to {LABEL[lowered]}" if lowered != cls else ""))
@@ -157,7 +209,8 @@ def classify_lead(db: Session, L: Lead, explain: Callable[[str, str], str] | Non
         L.class_metrics = {}
         return ""
     lays = db.query(Layout).filter_by(analysis_id=a.id).all()
-    bench = benchmark(lays, s, today)
+    unfinished = db.query(ECTask).filter(ECTask.analysis_id == a.id, ECTask.status.in_(("failed", "skipped", "pending"))).count()
+    bench = benchmark(lays, s, today, a.area_price, unfinished)
     lv = lead_values(L)
     dec = rule(lv, bench, s)
     L.lead_class, L.class_by, L.classified_at = dec["cls"], "auto", now()

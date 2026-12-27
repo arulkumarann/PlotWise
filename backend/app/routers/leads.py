@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from ..config import env
 from ..db import get_db
-from ..models import Analysis, Layout, Lead, LeadLog, ReraProject, WaContact, WaMessage, now
+from ..models import Analysis, ECTask, Layout, Lead, LeadLog, ReraProject, WaContact, WaMessage, now
 from ..serialize import row, rows
 from ..services import lead_class, lead_ec, lead_extract, lead_fields as F, lead_worker, leads_excel, maplink, pipeline, wa_media
 from ..settings_schema import effective
@@ -50,6 +50,11 @@ class LeadPatch(BaseModel):
     archived: bool | None = None
 
 
+class DeleteIn(BaseModel):
+    ids: list[str]
+    with_analysis: bool = False
+
+
 class ClassIn(BaseModel):
     cls: str  # good | mid | bad | auto
     reason: str = ""
@@ -62,8 +67,18 @@ def _get(db: Session, lid: str) -> Lead:
     return L
 
 
-def _out(L: Lead, s: dict[str, Any], a: Analysis | None = None) -> dict[str, Any]:
+def _unfinished(db: Session, aids: list[str]) -> dict[str, int]:
+    """How many EC searches of each analysis did not finish (what Retry would repeat)."""
+    if not aids:
+        return {}
+    q = db.query(ECTask.analysis_id, func.count(ECTask.id)).filter(ECTask.analysis_id.in_(aids), ECTask.status.in_(("failed", "skipped")))
+    return dict(q.group_by(ECTask.analysis_id).all())
+
+
+def _out(L: Lead, s: dict[str, Any], a: Analysis | None = None, unfinished: int = 0) -> dict[str, Any]:
     d = row(L, exclude=("evidence", "class_metrics"))
+    d["unfinished_searches"] = unfinished
+    d["price_source"] = ((L.class_metrics or {}).get("bench") or {}).get("price_source", "")
     d["class_label"] = lead_class.LABEL.get(L.lead_class, "")
     d["repeat"] = (L.offer_count or 1) >= int(s["leads.repeat_min"])
     d["pin_link"] = leads_excel.pin_link(L)
@@ -102,7 +117,8 @@ def list_leads(cls: str | None = None, status: str | None = None, deal: str | No
     s = effective(db)
     leads = _query(db, cls, status, deal, q, archived).all()
     an = _analyses(db, leads)
-    return [_out(L, s, an.get(L.analysis_id)) for L in leads]
+    bad = _unfinished(db, list(an))
+    return [_out(L, s, an.get(L.analysis_id), bad.get(L.analysis_id, 0)) for L in leads]
 
 
 @router.get("/summary")
@@ -205,7 +221,7 @@ def detail(lid: str, db: Session = Depends(get_db)):
             "series": _series([l for l in lays if l.role != "subject"]),
         }
     return {
-        "lead": _out(L, s, a), "bench": (L.class_metrics or {}).get("bench"), "facts": (L.class_metrics or {}).get("facts") or [],
+        "lead": _out(L, s, a, _unfinished(db, [a.id]).get(a.id, 0) if a else 0), "bench": (L.class_metrics or {}).get("bench"), "facts": (L.class_metrics or {}).get("facts") or [],
         "analysis": analysis,
         "contact": {"wa_id": L.contact, "profile_name": contact.profile_name if contact else "", "book_name": contact.book_name if contact else ""},
         "messages": [{"id": m.id, "direction": m.direction, "ts": m.ts.isoformat(), "type": m.type, "text": m.text, "lat": m.lat, "lon": m.lon,
@@ -288,11 +304,25 @@ def patch(lid: str, body: LeadPatch, db: Session = Depends(get_db)):
     return {"lead": _out(L, s, a), "warnings": warnings}
 
 
-@router.post("/{lid}/ec")
-def run_ec(lid: str, db: Session = Depends(get_db)):
+@router.post("/delete")
+def delete_many(body: DeleteIn):
+    """Delete several leads for good. The WhatsApp chats stay; the EC analyses go only with with_analysis."""
+    return lead_ec.delete_leads(body.ids, body.with_analysis)
+
+
+@router.delete("/{lid}")
+def delete_one(lid: str, with_analysis: bool = False, db: Session = Depends(get_db)):
     _get(db, lid)
     db.close()
-    ok, msg = lead_ec.start_ec(lid)
+    return lead_ec.delete_leads([lid], with_analysis)
+
+
+@router.post("/{lid}/ec")
+def run_ec(lid: str, fresh: bool = False, db: Session = Depends(get_db)):
+    """Start the lead's EC analysis, or run it again: only failed searches repeat, unless fresh=true."""
+    _get(db, lid)
+    db.close()
+    ok, msg = lead_ec.start_ec(lid, fresh=fresh)
     if not ok:
         raise HTTPException(409 if "already" in msg else 400, msg)
     return {"ok": True, "message": msg}

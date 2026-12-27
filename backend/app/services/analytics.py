@@ -111,6 +111,38 @@ def classify_first_sales(entries: list[Any], s: dict[str, Any]) -> int:
     return count
 
 
+_ROMAN = {"i": 1, "v": 5, "x": 10, "l": 50}
+_PHASE = re.compile(r"\b(?:phase|ph)\b[\s.:\-\u2013]*([ivxl]{1,7}|\d{1,3})\b", re.I)
+
+
+def phase_of(name: str) -> int | None:
+    """'... EXTENSION, PHASE IX' -> 9, 'Phase 2' -> 2, no phase named -> None."""
+    m = None
+    for m in _PHASE.finditer(name or ""):
+        pass
+    if m is None:
+        return None
+    t = m.group(1).lower()
+    if t.isdigit():
+        return int(t)
+    vals = [_ROMAN[c] for c in t]
+    return sum(-v if i + 1 < len(vals) and v < vals[i + 1] else v for i, v in enumerate(vals))
+
+
+def drop_other_phases(entries: list[Any], project_name: str) -> int:
+    """Phases of one development often share a survey number, so one EC carries all of them: a deed that names another phase is not a
+    sale of this layout. A person's own tick is never changed. Returns how many were left out."""
+    mine, n = phase_of(project_name), 0
+    if mine is None:
+        return 0
+    for e in entries:
+        other = phase_of(getattr(e, "layout_name", "") or "")
+        if e.is_first_sale and not getattr(e, "overridden", False) and other is not None and other != mine:
+            e.is_first_sale = False
+            n += 1
+    return n
+
+
 def fill_prices(entries: Iterable[Any], s: dict[str, Any]) -> None:
     basis = str(s.get("analysis.price_basis", "consideration"))
     for e in entries:
@@ -194,7 +226,12 @@ def apply_metrics(layout: Any, m: dict[str, Any]) -> None:
     put("launch_bsp", m.get("launch_bsp"))
     put("current_bsp", m.get("current_bsp"))
     sold = m.get("total_sold") or 0
-    if layout.launched_units:
+    if m.get("no_data"):
+        for field in ("unsold_units", "absorbed_pct"):  # an earlier run may have derived them from nothing
+            if (prov.get(field) or {}).get("source") == "derived":
+                setattr(layout, field, None)
+                prov.pop(field)
+    elif layout.launched_units:
         if can_set("unsold_units"):
             put("unsold_units", max(0, layout.launched_units - sold))
         if can_set("absorbed_pct"):

@@ -159,13 +159,13 @@ def test_excel_one_has_the_clients_columns_and_colours_each_row(client):
     assert head[:13] == ["MEDIATOR NAME", "MOBILE NUMBER", "MEDIATOR / OWNER", "MODE / SOURCE", "OR/JV", "LAND EXTENT",
                          "LAND DETAILS [INCLUDING LAND MARK, NAME OF THE ROAD]", "ROAD WIDTH", "FRONTAGE",
                          "IF OUTRIGHT WHATS THE PRICE ? AND IF J.V RATIO/ADVANCE ?", "PIN LOCATION", "VC REMARKS", "MEETING SCHEDULE"]
-    assert head[13:] == ["LEAD CLASS", "WHY", "ASKING / IMPLIED (INR PER SQFT)", "NEARBY PLOT PRICE (INR PER SQFT)", "EC ANALYSIS", "REPEAT OFFER"]
+    assert head[13:] == ["LEAD CLASS", "WHY", "ASKING / IMPLIED (INR PER SQFT)", "NEARBY PLOT PRICE (INR PER SQFT)", "PRICE FROM", "EC ANALYSIS", "REPEAT OFFER"]
     by = {ws.cell(row=r_, column=1).value: r_ for r_ in range(2, ws.max_row + 1)}
     fills = {n: ws.cell(row=by[n], column=3).fill.fgColor.rgb[-6:] for n in by}
     assert fills == {"Test Kumar": "A8E6A1", "Second": "F4A6A6", "Third": "E3E3E3"}  # green, red, grey
     kumar, second = by["Test Kumar"], by["Second"]
     assert ws.cell(row=kumar, column=14).value == "Good" and ws.cell(row=kumar, column=16).value == 5833 and ws.cell(row=kumar, column=17).value == 20000
-    assert ws.cell(row=kumar, column=19).value == "Yes, 2 times" and ws.cell(row=kumar, column=18).value == "Done"
+    assert ws.cell(row=kumar, column=20).value == "Yes, 2 times" and ws.cell(row=kumar, column=19).value == "Done" and ws.cell(row=kumar, column=18).value == "Registered (EC)"
     assert ws.cell(row=kumar, column=11).value.startswith("https://www.google.com/maps?q=12.9")  # a pin without a link still opens on the map
     assert ws.cell(row=second, column=16).value == 3600  # JV: the implied price (36% of 10,000)
     assert ws.cell(row=by["Third"], column=14).value == "Not classified"
@@ -176,7 +176,7 @@ def test_the_website_shows_the_same_rows_as_the_download(client):
     mk(lead_class="mid")
     mk(contact="919000000032", mediator_name="Second", lead_class="good")
     p = client.get("/api/leads/preview").json()
-    assert [c["label"] for c in p["columns"]][:2] == ["MEDIATOR NAME", "MOBILE NUMBER"] and len(p["columns"]) == 19
+    assert [c["label"] for c in p["columns"]][:2] == ["MEDIATOR NAME", "MOBILE NUMBER"] and len(p["columns"]) == 20
     assert {r["cells"][0]: (r["cls"], r["fill"]) for r in p["rows"]} == {"Test Kumar": ("mid", "FFE699"), "Second": ("good", "A8E6A1")}
     assert [x["label"] for x in p["legend"]] == ["Good", "Mid", "Bad", "Not classified"]
     only = client.get("/api/leads/preview", params={"cls": "good"}).json()

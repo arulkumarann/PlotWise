@@ -10,7 +10,7 @@ from typing import Any, Callable
 from sqlalchemy import func
 
 from ..db import session_scope
-from ..models import Analysis, Layout, Lead, ReraProject
+from ..models import Analysis, Layout, Lead, LeadDeleted, ReraProject
 from ..progress import emit
 from ..settings_schema import effective
 import time
@@ -52,9 +52,10 @@ def _prepare_then_run(aid: str, cancel) -> None:
 _QUIET = ("Lead not found", "An analysis is already running for this lead", "This analysis is already running")
 
 
-def start_ec(lead_id: str, start_job: Callable[[str, Callable], bool] | None = None) -> tuple[bool, str]:
-    """Create the analysis for a lead and start it. Returns (started, message). A refusal is written to the Activity log."""
-    ok, msg = _start_ec(lead_id, start_job)
+def start_ec(lead_id: str, start_job: Callable[[str, Callable], bool] | None = None, fresh: bool = False) -> tuple[bool, str]:
+    """Create the analysis for a lead and start it, or run its analysis again (only the failed searches; fresh = all of them).
+    Returns (started, message). A refusal is written to the Activity log."""
+    ok, msg = _start_ec(lead_id, start_job, fresh)
     if not ok and msg not in _QUIET:
         with session_scope() as db:
             L = db.get(Lead, lead_id)
@@ -63,7 +64,7 @@ def start_ec(lead_id: str, start_job: Callable[[str, Callable], bool] | None = N
     return ok, msg
 
 
-def _start_ec(lead_id: str, start_job: Callable[[str, Callable], bool] | None = None) -> tuple[bool, str]:
+def _start_ec(lead_id: str, start_job: Callable[[str, Callable], bool] | None = None, fresh: bool = False) -> tuple[bool, str]:
     start_job = start_job or (lambda aid, fn: pipeline.jobs.start(aid, fn))
     with session_scope() as db:
         L = db.get(Lead, lead_id)
@@ -91,6 +92,8 @@ def _start_ec(lead_id: str, start_job: Callable[[str, Callable], bool] | None = 
         else:
             again, again_who = False, ""
     if again:
+        if fresh:
+            pipeline.forget_searches(aid)
         if not start_job(aid, lambda ev: _prepare_then_run(aid, ev)):
             return False, "This analysis is already running"
         lead_log.log("ec", f"{again_who}: EC analysis started again with {n} layouts (finished searches are reused)", "ok", lead_id)
@@ -132,6 +135,31 @@ def _start_ec(lead_id: str, start_job: Callable[[str, Callable], bool] | None = 
         return False, "This analysis is already running"
     lead_log.log("ec", f"{who}: EC analysis started with {n} nearby layouts. Open the lead to type its CAPTCHAs", "ok", lead_id)
     return True, f"Started: {n} nearby layouts"
+
+
+def delete_leads(ids: list[str], with_analysis: bool = False) -> dict[str, int]:
+    """Delete leads for good (the WhatsApp chat itself stays). Their EC analyses stay too unless with_analysis=True."""
+    n = done = 0
+    with session_scope() as db:
+        leads = db.query(Lead).filter(Lead.id.in_(ids)).all() if ids else []
+        aids = {L.analysis_id for L in leads if L.analysis_id}
+        for L in leads:
+            db.add(LeadDeleted(contact=L.contact, evidence=list(L.evidence or []), edited=list(L.edited or []), land_details=L.land_details,
+                               deal_type=L.deal_type, extent_sqft=L.extent_sqft, lat=L.lat, lon=L.lon))
+            db.delete(L)
+            n += 1
+        db.flush()
+        shared = {a for (a,) in db.query(Lead.analysis_id).filter(Lead.analysis_id.in_(aids)).all()} if aids else set()
+    if with_analysis:
+        for aid in aids - shared:
+            with session_scope() as db:
+                a = db.get(Analysis, aid)
+                if a is not None:
+                    pipeline.delete_analysis(db, a)
+                    done += 1
+    if n:
+        lead_log.log("system", f"{n} lead(s) deleted" + (f" with {done} EC analysis(es)" if done else ""))
+    return {"deleted": n, "analyses": done}
 
 
 def _who(L: Lead) -> str:
