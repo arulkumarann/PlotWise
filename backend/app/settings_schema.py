@@ -85,6 +85,8 @@ SCHEMA: list[dict[str, Any]] = [
      "default": 10, "min": 1, "max": 50, "help": "Nearest first. Each layout costs at least one CAPTCHA."},
     {"key": "nearby.one_per_location", "group": "Nearby layouts", "label": "One layout per location", "type": "bool", "default": True,
      "help": "Phases and sectors of one development share a spot; only the biggest is picked, so CAPTCHAs are not spent twice on one place."},
+    {"key": "nearby.skip_wrong_location", "group": "Nearby layouts", "label": "Skip layouts with a wrong map location", "type": "bool", "default": True,
+     "help": "TNRERA has a wrong location for some layouts (outside Tamil Nadu, a rough number, or far from their own village). They are left out and the next nearest is used."},
     # --- Leads (WhatsApp messages -> lead sheet) ---
     {"key": "leads.auto_extract", "group": "Leads", "label": "Read new WhatsApp messages automatically", "type": "bool", "default": True,
      "help": "Off = leads are only built when you press 'Read new messages' on the Leads page."},

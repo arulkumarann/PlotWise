@@ -30,6 +30,8 @@ It only reads chat and returns what the sender wrote (place, extent and unit, pr
 
 **Which layouts are "nearby"**: every layout in the downloaded TNRERA list with coordinates within the radius (10 km) of the pin, then only those registered at least 20 months ago (newer ones have no sales yet) with at least 8 plots, one per location, nearest first, at most 10. All of it is in Settings > Nearby layouts.
 
+**Wrong locations on TNRERA**: some layouts have a map location that cannot be right. They are skipped and the next nearest is used: outside Tamil Nadu, a rough number such as 11.0, 77.0, or more than 10 km from the other layouts of the same village (30 km from its taluk's middle, 80 km from its district's, when the closer place has too few layouts, or most of them do not agree). A layout with no village, taluk or district on TNRERA cannot be checked and is kept.
+
 **More than 200 entries**: the portal does not show such an EC, it only offers to email it. The search is split into shorter periods instead (sales since about the launch first, old land history last), one CAPTCHA each. Settings > EC search can switch the old history off.
 
 **Retry** repeats only the searches that failed; finished ones are kept for 30 days. **Start over** searches everything again.

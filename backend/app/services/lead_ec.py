@@ -105,7 +105,7 @@ def _start_ec(lead_id: str, start_job: Callable[[str, Callable], bool] | None = 
             L.ec_status, L.ec_note = "failed", "The TNRERA list is not downloaded yet: open the Data page and sync it"
             return False, L.ec_note
         radius = float(s["layouts.default_radius_km"])
-        rows = tnrera.nearby(db, L.lat, L.lon, radius)
+        rows = tnrera.nearby(db, L.lat, L.lon, radius, skip=tnrera.wrong_locations(db) if s["nearby.skip_wrong_location"] else ())
         picks = tnrera.suggest(rows, min_age_months=int(s["nearby.min_age_months"]), min_plots=int(s["nearby.min_plots"]),
                                max_layouts=int(s["nearby.max_layouts"]), one_per_location=bool(s["nearby.one_per_location"]))
         chosen = [(d, p) for d, p in rows if p.reg_no in picks]

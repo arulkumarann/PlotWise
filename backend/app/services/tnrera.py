@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import math
 import re
+import statistics
 from datetime import date, datetime
 from difflib import SequenceMatcher
-from typing import Any, Callable
+from typing import Any, Callable, Collection
 
 from sqlalchemy.orm import Session
 
@@ -261,7 +262,53 @@ def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return 2 * r * math.asin(math.sqrt(a))
 
 
-def nearby(db: Session, lat: float, lon: float, radius_km: float, limit: int = 200) -> list[tuple[float, ReraProject]]:
+def _place_key(name: str) -> str:
+    return re.sub(r"[^a-z]", "", re.sub(r"\b(?:village|panchayat|taluk|district|town)\b", "", (name or "").lower()))
+
+
+# How far a layout may be from the middle of the other layouts of its own place, and how many of them are needed to say so.
+# Measured on the real list: 90% of layouts are within 4 km (village), 17 km (taluk) and 45 km (district) of that middle.
+_PLACE_LIMITS = (("village", 4, 10.0), ("taluk", 8, 30.0), ("district", 8, 80.0))
+
+
+def wrong_locations(db: Session) -> set[str]:
+    """Registrations whose map location on TNRERA cannot be right: outside Tamil Nadu, a rough number such as 11.0, 77.0, or far from the
+    other layouts of the same village (else taluk, else district). A layout with nothing to compare it with is not called wrong."""
+    rows = (db.query(ReraProject.reg_no, ReraProject.lat, ReraProject.lon, ReraProject.village, ReraProject.taluk, ReraProject.district)
+            .filter(ReraProject.lat.isnot(None), ReraProject.lon.isnot(None)).all())
+    wrong: set[str] = set()
+    good: list[tuple[str, float, float, dict[str, tuple[str, ...]]]] = []
+    for reg, lat, lon, village, taluk, district in rows:
+        rough = all(abs(v * 10 - round(v * 10)) < 1e-6 for v in (lat, lon))
+        if rough or not (8.0 <= lat <= 13.7 and 76.0 <= lon <= 80.5):
+            wrong.add(reg)
+            continue
+        v, t, d = _place_key(village), _place_key(taluk), _place_key(district)
+        good.append((reg, lat, lon, {"village": (v, t) if v and t else (), "taluk": (t, d) if t else (), "district": (d,) if d else ()}))
+    middle: dict[tuple[str, tuple[str, ...]], tuple[float, float]] = {}
+    for level, least, limit in _PLACE_LIMITS:
+        groups: dict[tuple[str, ...], list[tuple[float, float]]] = {}
+        for _, lat, lon, keys in good:
+            if keys[level]:
+                groups.setdefault(keys[level], []).append((lat, lon))
+        for k, pts in groups.items():
+            if len(pts) < least:
+                continue
+            m = (statistics.median(p[0] for p in pts), statistics.median(p[1] for p in pts))
+            if sum(haversine_km(*p, *m) <= limit for p in pts) * 2 > len(pts):  # most of them must agree on where the place is
+                middle[(level, k)] = m
+    for reg, lat, lon, keys in good:
+        for level, _, limit in _PLACE_LIMITS:  # the closest place that can be compared decides
+            m = middle.get((level, keys[level]))
+            if m:
+                if haversine_km(lat, lon, *m) > limit:
+                    wrong.add(reg)
+                break
+    return wrong
+
+
+def nearby(db: Session, lat: float, lon: float, radius_km: float, limit: int = 200, skip: Collection[str] = ()) -> list[tuple[float, ReraProject]]:
+    """Registered layouts within the radius, nearest first. `skip`: registrations to leave out (see wrong_locations)."""
     dlat = radius_km / 110.574
     dlon = radius_km / (111.320 * max(0.1, math.cos(math.radians(lat))))
     rows = (
@@ -273,7 +320,7 @@ def nearby(db: Session, lat: float, lon: float, radius_km: float, limit: int = 2
     out = []
     for p in rows:
         d = haversine_km(lat, lon, p.lat, p.lon)
-        if d <= radius_km:
+        if d <= radius_km and p.reg_no not in skip:
             out.append((round(d, 2), p))
     out.sort(key=lambda x: x[0])
     return out[:limit]

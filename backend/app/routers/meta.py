@@ -114,7 +114,7 @@ def rera_search(q: str = Query(min_length=2), db: Session = Depends(get_db)):
 def rera_nearby(lat: float, lon: float, radius: float = 10, db: Session = Depends(get_db)):
     """Registered layouts within `radius` km, nearest first. `suggested` marks the ones the Settings rules pick."""
     s = effective(db)
-    rows = tnrera.nearby(db, lat, lon, radius)
+    rows = tnrera.nearby(db, lat, lon, radius, skip=tnrera.wrong_locations(db) if s["nearby.skip_wrong_location"] else ())
     picks = tnrera.suggest(rows, min_age_months=int(s["nearby.min_age_months"]), min_plots=int(s["nearby.min_plots"]),
                            max_layouts=int(s["nearby.max_layouts"]), one_per_location=bool(s["nearby.one_per_location"]))
     return [{**_rera_item(p, dist=d), "suggested": p.reg_no in picks} for d, p in rows]
