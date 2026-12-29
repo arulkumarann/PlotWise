@@ -1,8 +1,11 @@
+import { useState } from 'react'
 import { motion } from 'framer-motion'
 import { Download } from 'lucide-react'
 import { api, type Detail, type Layout } from '../../lib/api'
 import { date, num } from '../../lib/format'
+import { marksOf } from '../../lib/map'
 import { EditableCell } from '../editors'
+import { LocationLink, Mark, NearbyMap } from '../NearbyMap'
 import { Empty } from '../ui'
 import { useLayoutPatch } from './useLayoutPatch'
 
@@ -26,7 +29,9 @@ const DOT: Record<string, string> = { user: 'bg-brand', rera: 'bg-ok', web: 'bg-
 
 export function FinalList({ detail }: { detail: Detail }) {
   const patch = useLayoutPatch(detail.analysis.id)
+  const [spot, setSpot] = useState<string | null>(null)
   const rows = detail.layouts.filter((l) => l.enabled)
+  const marks = marksOf(detail.layouts)
   const a = detail.analysis
   if (!rows.length) return <Empty icon={<Download size={24} />} title="No layouts included">Tick “Include” on a layout in the Plan tab.</Empty>
 
@@ -41,17 +46,21 @@ export function FinalList({ detail }: { detail: Detail }) {
         </div>
         <a href={api.exportUrl(a.id)} className="btn btn-primary" download><Download size={15} /> Download Excel</a>
       </div>
+      <NearbyMap lead={{ lat: a.subject_lat, lon: a.subject_lon, name: a.subject_name || a.name }} leadWord="The land" active={spot} onPick={setSpot}
+        points={rows.filter((l) => l.role !== 'subject').map((l) => ({ id: l.id, mark: marks[l.id], name: l.project_name, lat: l.lat, lon: l.lon, distance_km: l.distance_km }))} />
       <div className="card overflow-x-auto">
         <table className="w-full border-separate border-spacing-0 text-left">
           <thead>
             <tr>
+              <th className="th">Map</th>
               {COLS.map((c, i) => <th key={c.key} className={`th ${i === 1 ? 'sticky left-0 z-20 !bg-brand-soft shadow-[1px_0_0_rgb(var(--line))]' : ''}`} style={{ minWidth: c.w }}>{c.label}</th>)}
               <th className="th">Plots sold</th><th className="th">Avg ₹/sqft</th><th className="th">Last sale</th>
             </tr>
           </thead>
           <tbody>
             {rows.map((l, ri) => (
-              <motion.tr key={l.id} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: ri * 0.03 }} className="group">
+              <motion.tr key={l.id} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: ri * 0.03 }} className="group" onMouseEnter={() => setSpot(l.id)} onMouseLeave={() => setSpot(null)}>
+                <td className="td bg-card/40 group-hover:bg-brand/5"><span className="flex items-center gap-2">{marks[l.id] && <Mark on={spot === l.id}>{marks[l.id]}</Mark>}<LocationLink lat={l.lat} lon={l.lon} name={l.project_name} children="Open" /></span></td>
                 {COLS.map((c, i) => {
                   const v = l[c.key] as string | number | null
                   const src = l.provenance[c.key as string]?.source

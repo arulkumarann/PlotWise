@@ -385,3 +385,14 @@ class LeadDeleted(Base):
     extent_sqft: Mapped[float | None] = mapped_column(Float, nullable=True)
     lat: Mapped[float | None] = mapped_column(Float, nullable=True)
     lon: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+
+class ShareLink(Base):
+    """A public link to one of the two Excels: a long random address that opens without signing in, until it is renewed or turned off."""
+
+    __tablename__ = "share_links"
+
+    kind: Mapped[str] = mapped_column(String(16), primary_key=True)  # leads | final
+    token: Mapped[str] = mapped_column(String(64), default="", index=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)

@@ -91,7 +91,7 @@ def test_workbook_matches_sample_layout():
     assert ws.cell(3, price_col).value == round((1040000 + 634800) / (1300 + 1058))
     assert ws["T3"].value == "-"
     assert ws["C3"].value == "Proj" and ws["Q3"].value.year == 2024
-    assert wb.sheetnames[1:] == ["EC entries", "Sources"]
+    assert wb.sheetnames[1:] == ["Locations", "EC entries", "Sources"]
     assert wb["EC entries"].max_row == 1 + len(es)
 
 

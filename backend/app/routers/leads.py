@@ -15,7 +15,7 @@ from ..config import env
 from ..db import get_db
 from ..models import Analysis, ECTask, Layout, Lead, LeadLog, ReraProject, WaContact, WaMessage, now
 from ..serialize import row, rows
-from ..services import lead_class, lead_ec, lead_extract, lead_fields as F, lead_worker, leads_excel, maplink, pipeline, wa_media
+from ..services import final_excel, lead_class, lead_ec, lead_extract, lead_fields as F, lead_worker, leads_excel, maplink, pipeline, wa_media
 from ..settings_schema import effective
 
 router = APIRouter(prefix="/api/leads", tags=["leads"])
@@ -186,6 +186,13 @@ def export(cls: str | None = None, status: str | None = None, deal: str | None =
     return Response(data, media_type=SHEET_MIME, headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
+@router.get("/final.xlsx")
+def final():
+    """Excel 2: every analysed lead with its nearby layouts, in one file."""
+    name = f"PlotWise-final-{datetime.now():%Y-%m-%d}.xlsx"
+    return Response(final_excel.build(), media_type=SHEET_MIME, headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
 # ------------------------------------------------------------------ one lead
 def _series(layouts: list[Layout]) -> list[dict[str, Any]]:
     units: dict[str, int] = {}
@@ -217,7 +224,7 @@ def detail(lid: str, db: Session = Depends(get_db)):
             "radius_km": a.radius_km, "running": pipeline.jobs.running(a.id),
             "layouts": [{"id": l.id, "name": l.project_name, "developer": l.developer, "distance_km": l.distance_km, "units": l.launched_units,
                          "sold": (l.metrics or {}).get("total_sold"), "avg_ppsf": (l.metrics or {}).get("avg_ppsf"), "current_bsp": l.current_bsp,
-                         "last_sale": (l.metrics or {}).get("last_sale"), "role": l.role} for l in lays],
+                         "last_sale": (l.metrics or {}).get("last_sale"), "role": l.role, "lat": l.lat, "lon": l.lon} for l in lays],
             "series": _series([l for l in lays if l.role != "subject"]),
         }
     return {

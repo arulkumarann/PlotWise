@@ -5,7 +5,9 @@ import { AlertTriangle, ChevronDown, ExternalLink, FileText, FileUp, Plus, Save,
 import clsx from 'clsx'
 import { api, type Detail, type ECTask, type Layout, type PlanEntry } from '../../lib/api'
 import { date as fdate, num } from '../../lib/format'
+import { marksOf } from '../../lib/map'
 import { ChipInput } from '../editors'
+import { LocationLink, Mark, NearbyMap } from '../NearbyMap'
 import { Spinner, useToast } from '../ui'
 import { useLayoutPatch } from './useLayoutPatch'
 
@@ -135,7 +137,7 @@ function ViewEC({ tasks }: { tasks: ECTask[] }) {
   )
 }
 
-function LayoutCard({ layout, analysisId, locked, ecs }: { layout: Layout; analysisId: string; locked: boolean; ecs: ECTask[] }) {
+function LayoutCard({ layout, analysisId, locked, ecs, mark }: { layout: Layout; analysisId: string; locked: boolean; ecs: ECTask[]; mark?: string }) {
   const qc = useQueryClient()
   const toast = useToast()
   const patch = useLayoutPatch(analysisId)
@@ -169,11 +171,13 @@ function LayoutCard({ layout, analysisId, locked, ecs }: { layout: Layout; analy
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
+            {mark && <Mark>{mark}</Mark>}
             <h3 className="display text-3xl leading-none">{layout.project_name}</h3>
             {layout.role === 'subject' && <span className="chip !border-brand/40 !bg-brand/10 text-brand">subject</span>}
             <span className="chip font-mono text-[10px] uppercase">{layout.source}</span>
           </div>
           <p className="mt-1 truncate text-xs text-muted">{layout.developer || 'Developer unknown'}{layout.rera_no ? ` · ${layout.rera_no}` : ''}</p>
+          {layout.lat != null && layout.lon != null && <p className="mt-1.5"><LocationLink lat={layout.lat} lon={layout.lon} name={layout.project_name}>{layout.distance_km != null ? `${layout.distance_km} km away, open location` : 'Open location'}</LocationLink></p>}
         </div>
         <div className="flex items-center gap-2">
           <input ref={file} type="file" accept="application/pdf" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) upload.mutate(f); e.target.value = '' }} />
@@ -209,10 +213,14 @@ function LayoutCard({ layout, analysisId, locked, ecs }: { layout: Layout; analy
 
 export function PlanTab({ detail }: { detail: Detail }) {
   const locked = detail.running
+  const a = detail.analysis
+  const marks = marksOf(detail.layouts)
   return (
     <div className="grid gap-5">
       {locked && <p className="rounded-2xl bg-warn/10 px-4 py-3 text-sm text-warn">The analysis is running. Edits apply to the next run.</p>}
-      {detail.layouts.map((l) => <LayoutCard key={l.id} layout={l} analysisId={detail.analysis.id} locked={false} ecs={detail.tasks.filter((t) => t.layout_id === l.id && t.has_pdf)} />)}
+      <NearbyMap lead={{ lat: a.subject_lat, lon: a.subject_lon, name: a.subject_name || a.name }} leadWord="The land"
+        points={detail.layouts.filter((l) => marks[l.id]).map((l) => ({ id: l.id, mark: marks[l.id], name: l.project_name, lat: l.lat, lon: l.lon, distance_km: l.distance_km }))} />
+      {detail.layouts.map((l) => <LayoutCard key={l.id} mark={marks[l.id]} layout={l} analysisId={detail.analysis.id} locked={false} ecs={detail.tasks.filter((t) => t.layout_id === l.id && t.has_pdf)} />)}
     </div>
   )
 }

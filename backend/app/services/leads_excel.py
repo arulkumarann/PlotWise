@@ -113,6 +113,8 @@ def build(leads: list[Lead], repeat_min: int = 2) -> bytes:
         fill = PatternFill("solid", fgColor=row["fill"])
         for i, v in enumerate(row["cells"], 1):
             cell = ws.cell(row=r, column=i, value=v if v != "" else None)
+            if isinstance(v, str) and v.startswith("="):
+                cell.data_type = "s"  # chat text such as "=> 2 acres" is text, never a formula
             cell.font, cell.fill, cell.border = font, fill, border
             cell.alignment = Alignment(horizontal="left" if data["columns"][i - 1]["key"] in ("land_details", "class_reason", "pin_url") else "center",
                                        vertical="center", wrap_text=True)

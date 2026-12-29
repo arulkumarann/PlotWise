@@ -11,6 +11,7 @@ import { useDebounced } from '../lib/hooks'
 import { ActivityFeed, LiveStatus } from '../components/leads/Activity'
 import { ClassPill, EcPill, SheetGrid } from '../components/leads/bits'
 import { DeleteLeads } from '../components/leads/dialogs'
+import { ExcelFiles } from '../components/leads/ExcelFiles'
 import { Empty, ProgressBar, Spinner, useToast } from '../components/ui'
 
 type View = 'dashboard' | 'sheet'
@@ -94,7 +95,7 @@ export default function Leads() {
           <button className="btn btn-ghost" onClick={() => extract.mutate()} disabled={reading || !s?.extract.gemini} title={s?.extract.gemini ? 'Read the senders who have new messages' : 'GEMINI_API_KEY is not set on the server'}>
             {reading ? <Spinner /> : <Wand2 size={14} />} Read new messages{(s?.pending_senders ?? 0) > 0 && <span className="grid h-5 min-w-5 place-items-center rounded-full bg-brand px-1 text-[10px] text-white">{s?.pending_senders}</span>}
           </button>
-          <a className="btn btn-primary" href={api.leadsExportUrl({ cls, status, deal, q })} download><Download size={14} /> Excel</a>
+          {filtered && <a className="btn btn-ghost" href={api.leadsExportUrl({ cls, status, deal, q })} download title="Only the leads that match the filters"><Download size={14} /> Excel of this filter</a>}
         </div>
       </div>
 
@@ -109,6 +110,8 @@ export default function Leads() {
         <div className="flex items-start gap-3 rounded-2xl border border-warn/40 bg-warn/10 p-4 text-sm"><AlertTriangle size={18} className="mt-0.5 shrink-0 text-warn" />
           <p><strong>{s.media.pending} {s.media.pending === 1 ? 'photo, voice note or PDF is' : 'photos, voice notes or PDFs are'} waiting to be saved</strong>, but media storage is not set up. They expire 7 days after they arrive. Add the R2 and Dualhook keys to the server's <code>.env</code>.</p></div>
       )}
+
+      <ExcelFiles />
 
       {s && <div className="grid items-start gap-4 lg:grid-cols-2"><LiveStatus s={s} /><ActivityFeed /></div>}
 

@@ -11,6 +11,8 @@ import { useCaptchas } from '../lib/hooks'
 import { CaptchaCard } from '../components/Captcha'
 import { ClassPill, EcPill, WorkbookView } from '../components/leads/bits'
 import { DeleteLeads, WebPriceList } from '../components/leads/dialogs'
+import { LocationLink, Mark, NearbyMap } from '../components/NearbyMap'
+import { marksOf } from '../lib/map'
 import { ProgressBar, Spinner, useToast } from '../components/ui'
 
 // ------------------------------------------------------------------ editable fields: saved when you leave the box
@@ -88,6 +90,7 @@ export default function LeadDetail() {
   const { data: caps = [] } = useCaptchas()
   const [showXl, setShowXl] = useState(false)
   const [asking, setAsking] = useState(false)
+  const [spot, setSpot] = useState<string | null>(null)  // the layout under the mouse, on the map or in the table
   const settings = useQuery({ queryKey: ['settings'], queryFn: api.settings })
   const d = useQuery({
     queryKey: ['lead', id], queryFn: () => api.lead(id),
@@ -127,6 +130,7 @@ export default function LeadDetail() {
   const canRun = !busy && L.lat != null && L.lon != null
   const c = CLASS[L.lead_class]
   const nearest = A?.layouts.filter((l) => l.role !== 'subject') ?? []
+  const marks = marksOf(nearest)
 
   return (
     <div className="grid gap-6">
@@ -204,15 +208,17 @@ export default function LeadDetail() {
                 {mine.length > 0 && (
                   <div className="mt-4 rounded-2xl border border-warn/30 bg-warn/[0.07] p-4"><p className="mb-3 text-sm font-semibold text-warn">{mine.length} CAPTCHA{mine.length > 1 ? 's' : ''} waiting for you</p><div className="max-w-[290px]"><CaptchaCard item={mine[0]} /></div></div>
                 )}
+                {nearest.length > 0 && <NearbyMap className="mt-5" lead={{ lat: L.lat, lon: L.lon, name: L.mediator_name || L.mobile || 'this lead' }} points={nearest.map((l) => ({ ...l, mark: marks[l.id] }))} active={spot} onPick={setSpot} />}
                 {nearest.length > 0 && (
                   <div className="mt-5 overflow-x-auto">
                     <table className="w-full min-w-[520px] border-collapse">
-                      <thead><tr>{['Nearby layout', 'Km', 'Plots', 'Sold', 'Avg ₹/sqft', 'Last sale'].map((h) => <th key={h} className="th">{h}</th>)}</tr></thead>
+                      <thead><tr>{['Nearby layout', 'Location', 'Plots', 'Sold', 'Avg ₹/sqft', 'Last sale'].map((h) => <th key={h} className="th">{h}</th>)}</tr></thead>
                       <tbody>
                         {nearest.map((l) => (
-                          <tr key={l.id}><td className="td"><p className="font-semibold">{l.name}</p><p className="text-[11px] text-muted">{l.developer}</p></td>
-                            <td className="td font-mono">{l.distance_km ?? '–'}</td><td className="td font-mono">{num(l.units)}</td><td className="td font-mono">{num(l.sold)}</td>
-                            <td className="td font-mono">{inr(l.avg_ppsf)}</td><td className="td font-mono text-xs">{l.last_sale ?? '–'}</td></tr>
+                          <tr key={l.id} onMouseEnter={() => setSpot(l.id)} onMouseLeave={() => setSpot(null)} className={clsx('transition', spot === l.id && 'bg-brand/10')}>
+                            <td className="td"><div className="flex items-start gap-2.5"><Mark on={spot === l.id}>{marks[l.id]}</Mark><div className="min-w-0"><p className="font-semibold">{l.name}</p><p className="text-[11px] text-muted">{l.developer}</p></div></div></td>
+                            <td className="td whitespace-nowrap">{l.distance_km != null && <p className="font-mono">{l.distance_km} km</p>}<LocationLink lat={l.lat} lon={l.lon} name={l.name} children="Map" /></td><td className="td font-mono">{num(l.units)}</td><td className="td font-mono">{num(l.sold)}</td>
+                            <td className="td font-mono">{inr(l.avg_ppsf)}</td><td className="td whitespace-nowrap font-mono text-xs">{l.last_sale ?? '–'}</td></tr>
                         ))}
                       </tbody>
                     </table>
@@ -236,8 +242,8 @@ export default function LeadDetail() {
                 )}
                 <div className="mt-5 flex flex-wrap gap-2">
                   {['review', 'done'].includes(A.status) && <button className="btn btn-ghost btn-sm" onClick={() => websites.mutate()} disabled={websites.isPending || A.running} title="No CAPTCHA needed">{A.running ? <Spinner /> : <Globe size={13} />} {A.running ? 'Reading websites' : 'Refresh website prices'}</button>}
-                  {['review', 'done'].includes(A.status) && <a className="btn btn-primary btn-sm" href={api.exportUrl(A.id)} download><Download size={13} /> Excel 2</a>}
-                  {['review', 'done'].includes(A.status) && <button className="btn btn-ghost btn-sm" onClick={() => setShowXl(!showXl)}><Sheet size={13} /> {showXl ? 'Hide' : 'View'} Excel 2</button>}
+                  {['review', 'done'].includes(A.status) && <a className="btn btn-primary btn-sm" href={api.exportUrl(A.id)} download><Download size={13} /> This lead's Excel</a>}
+                  {['review', 'done'].includes(A.status) && <button className="btn btn-ghost btn-sm" onClick={() => setShowXl(!showXl)}><Sheet size={13} /> {showXl ? 'Hide' : 'View'} Excel</button>}
                 </div>
               </>
             )}
@@ -304,7 +310,7 @@ export default function LeadDetail() {
 
       {showXl && A && (
         <section className="card p-6">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><p className="label">Excel 2 · {A.name}</p><a className="btn btn-primary btn-sm" href={api.exportUrl(A.id)} download><Download size={13} /> Download Excel 2</a></div>
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><p className="label">This lead's Excel · {A.name}</p><a className="btn btn-primary btn-sm" href={api.exportUrl(A.id)} download><Download size={13} /> Download</a></div>
           {xl.isLoading ? <div className="grid h-24 place-items-center text-brand"><Spinner className="!h-5 !w-5" /></div> : xl.data ? <WorkbookView data={xl.data} /> : <p className="text-sm text-muted">Nothing to show yet.</p>}
         </section>
       )}

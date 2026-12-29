@@ -148,7 +148,7 @@ export interface LeadDetail {
   facts: string[]
   analysis: null | {
     id: string; name: string; status: string; stage: string; progress: number; error: string; radius_km: number; running: boolean
-    layouts: { id: string; name: string; developer: string; distance_km: number | null; units: number | null; sold: number | null; avg_ppsf: number | null; current_bsp: string; last_sale: string | null; role: string }[]
+    layouts: { id: string; name: string; developer: string; distance_km: number | null; units: number | null; sold: number | null; avg_ppsf: number | null; current_bsp: string; last_sale: string | null; role: string; lat: number | null; lon: number | null }[]
     series: { q: string; units: number; ppsf: number | null }[]
   }
   contact: { wa_id: string; profile_name: string; book_name: string }
@@ -164,6 +164,8 @@ export interface WorkbookCell { v: string | number; bg: string | null; b: boolea
 export interface WorkbookPreview {
   sheets: { name: string; rows: WorkbookCell[][]; merges: { r: number; c: number; rs: number; cs: number }[]; truncated: boolean; total_rows: number; total_cols: number }[]
 }
+export interface ShareLink { kind: 'leads' | 'final'; enabled: boolean; path: string; created_at: string }
+export interface Shares { links: ShareLink[]; leads: number; analysed: number }
 export interface LeadFilters { cls?: string; status?: string; deal?: string; q?: string; archived?: boolean }
 const qs = (f: LeadFilters) => {
   const p = new URLSearchParams()
@@ -213,6 +215,12 @@ export const api = {
   leadsSummary: () => req<LeadsSummary>('/api/leads/summary'),
   leadsSheet: (f: LeadFilters = {}) => req<SheetData>(`/api/leads/preview${qs(f)}`),
   leadsExportUrl: (f: LeadFilters = {}) => withToken(`${API}/api/leads/export.xlsx${qs(f)}`),
+  finalExportUrl: () => withToken(`${API}/api/leads/final.xlsx`),
+  shares: () => req<Shares>('/api/share'),
+  renewShare: (kind: string) => req<ShareLink>(`/api/share/${kind}`, { method: 'POST' }),
+  turnOffShare: (kind: string) => req<ShareLink>(`/api/share/${kind}`, { method: 'DELETE' }),
+  /** The full public address of a shared Excel. It carries no login: the address itself is the key. */
+  publicUrl: (path: string) => `${API || window.location.origin}${path}`,
   extractLeads: () => req<{ ok: boolean; pending: number }>('/api/leads/extract', { method: 'POST' }),
   leadLog: (f: { kind?: string; level?: string; limit?: number } = {}) => req<LogLine[]>(`/api/leads/log${qs(f as LeadFilters)}`),
   lead: (id: string) => req<LeadDetail>(`/api/leads/${id}`),

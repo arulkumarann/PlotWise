@@ -7,6 +7,8 @@ import clsx from 'clsx'
 import { api, type LayoutInput, type ReraItem } from '../lib/api'
 import { parseLatLon } from '../lib/geo'
 import { useDebounced, useMeta } from '../lib/hooks'
+import { LocationLink, Mark, NearbyMap } from '../components/NearbyMap'
+import { letter } from '../lib/map'
 import { Spinner, useToast } from '../components/ui'
 
 const STEPS = ['Subject land', 'Layouts', 'Review']
@@ -253,7 +255,8 @@ export default function NewAnalysis() {
                                   <label className="flex cursor-pointer items-center gap-3 px-4 py-2.5 hover:bg-brand/5">
                                     <input type="checkbox" className="h-4 w-4 accent-[rgb(var(--brand))]" checked={picked(r)} onChange={(e) => toggle(r, e.target.checked)} />
                                     <span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium">{r.project_name || r.reg_no}</span><span className="block truncate text-xs text-muted">{r.village || '—'} · {r.plots ?? '?'} plots · registered {r.reg_date ? r.reg_date.slice(0, 7) : '?'}</span></span>
-                                    <span className="font-mono text-xs text-brand">{r.distance_km} km</span>
+                                    <span className="font-mono text-xs text-muted">{r.distance_km} km</span>
+                                    <LocationLink lat={r.lat} lon={r.lon} name={r.project_name || r.reg_no} children="Map" />
                                   </label>
                                 </li>
                               ))}
@@ -276,12 +279,16 @@ export default function NewAnalysis() {
                 <div className="card h-fit p-6">
                   <p className="label mb-3">Selected · {layouts.length}</p>
                   {layouts.length === 0 && <p className="text-sm text-muted">{auto ? 'Nothing yet. Nearby layouts are added as soon as they are found.' : 'Nothing yet. Add layouts on the left.'}</p>}
+                  {ll && layouts.some((l) => l.lat != null) && <NearbyMap className="mb-4" lead={{ lat: ll[0], lon: ll[1], name: subject || 'your land' }} leadWord="Your land"
+                    points={layouts.map((l, i) => ({ id: l.rera_no || l.project_name, mark: letter(i), name: l.project_name, lat: l.lat ?? null, lon: l.lon ?? null }))} />}
                   <ul className="grid gap-2">
                     <AnimatePresence initial={false}>
-                      {layouts.map((l) => (
+                      {layouts.map((l, i) => (
                         <motion.li key={l.rera_no || l.project_name} layout initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, x: 20 }} className="flex items-center justify-between gap-2 rounded-xl border border-line bg-card/60 px-3.5 py-2.5">
-                          <span className="min-w-0"><span className="block truncate text-sm font-semibold">{l.project_name}</span>
+                          <Mark>{letter(i)}</Mark>
+                          <span className="min-w-0 flex-1"><span className="block truncate text-sm font-semibold">{l.project_name}</span>
                             <span className="block truncate text-xs text-muted">{l.source === 'rera' ? `TNRERA · ${l.village || ''}` : l.source === 'gemini' ? 'Gemini suggestion' : `Typed by you${l.lat != null && l.lon != null ? ` · ${l.lat.toFixed(4)}, ${l.lon.toFixed(4)}` : ''}`}</span></span>
+                          {l.lat != null && <LocationLink lat={l.lat} lon={l.lon} name={l.project_name} children="Map" />}
                           <button aria-label={`Remove ${l.project_name}`} className="text-muted hover:text-bad" onClick={() => setLayouts((p) => p.filter((x) => x !== l))}><Trash2 size={15} /></button>
                         </motion.li>
                       ))}

@@ -38,5 +38,13 @@ It only reads chat and returns what the sender wrote (place, extent and unit, pr
 
 **Deleting a lead** is permanent. The WhatsApp chat stays, and the lead returns only if the sender offers that land again in a new message. Its EC analysis is deleted only if you tick the box.
 
+## Map and locations
+The lead page, the analysis page (Plan and Final list) and New Analysis show a small map: the lead is the red pin, nearby layouts are A, B, C in list order (`components/NearbyMap.tsx`, Leaflet with OpenStreetMap tiles, no key needed). The same letter is in the table and in column A of the Excel. Every layout has a link that opens its spot in Google Maps. Letters that would cover each other move apart, with a thin line back to the exact spot.
+
+## The two Excels and their public links
+- **1, Leads** (`leads_excel.py`): every lead in the client's sheet.
+- **2, Final analysis** (`final_excel.py`): every analysed lead in one file, best class first: one coloured band per lead, then its nearby layouts with prices and plots sold per quarter. Extra sheets: Locations (map links), Plots sold (EC) and Sources. One lead alone, with all its EC rows, is still on that lead's page.
+- **Public links** are on the Leads page. They open without a login and show everything, phone numbers and buyer/seller names included, so send them only to people who may see that. The address is long and random. "New link" stops the old address at once; a link can also be turned off. The file is rebuilt at most once a minute.
+
 ## Rows you can change
 Everything on a lead page is editable and saved when you leave the box. A field you changed is locked (a lock icon): later messages never overwrite it. VC remarks and meeting schedule are only ever typed by you.

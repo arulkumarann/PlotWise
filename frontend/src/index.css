@@ -85,3 +85,18 @@
   background-image: linear-gradient(90deg, transparent 0%, rgb(255 255 255 / 0.45) 50%, transparent 100%);
   background-size: 200% 100%;
 }
+
+/* ---- the small map (Leaflet) ---- */
+.pw-map { font-family: inherit; background: rgb(var(--brand-soft)); }
+.pw-mark {
+  position: relative; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 99px; border: 2px solid #fff; background: #2f5bff; color: #fff;
+  font: 700 11px/1 'Inter Variable', sans-serif; box-shadow: 0 2px 6px rgb(11 16 48 / 0.45); transition: transform 0.15s, background 0.15s;
+}
+.pw-line { position: absolute; left: 13px; top: 12px; height: 2px; width: 0; border-radius: 2px; background: #2f5bff; transform-origin: 0 50%; }
+.pw-mark-on { background: #0b1030; transform: scale(1.3); }
+.pw-lead { position: relative; width: 30px; height: 38px; filter: drop-shadow(0 2px 4px rgb(11 16 48 / 0.5)); }
+.pw-lead::before { content: ''; position: absolute; left: 2px; top: 1px; width: 26px; height: 26px; border-radius: 50% 50% 50% 0; background: #e11d48; border: 2px solid #fff; transform: rotate(-45deg); }
+.pw-lead::after { content: ''; position: absolute; left: 10px; top: 9px; width: 10px; height: 10px; border-radius: 99px; background: #fff; }
+[data-theme='dark'] .pw-map .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(0.95) contrast(0.88); }
+[data-theme='dark'] .pw-map .leaflet-control-attribution { background: rgb(var(--card) / 0.85); color: rgb(var(--muted)); }
+[data-theme='dark'] .pw-map .leaflet-bar a { background: rgb(var(--card)); color: rgb(var(--ink)); border-color: rgb(var(--line)); }
