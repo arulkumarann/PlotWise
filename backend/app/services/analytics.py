@@ -61,7 +61,7 @@ def month_from(i: int) -> str:
 
 
 # ------------------------------------------------------------------ classification
-COUNT_VERSION = 2  # how plots sold are counted; layouts counted the older way are counted again when the server starts
+COUNT_VERSION = 3  # how an EC is read into a layout; layouts done the older way are done again when the server starts
 
 
 def _price(e: Any, basis: str) -> float | None:
@@ -251,10 +251,6 @@ def fill_prices(entries: Iterable[Any], s: dict[str, Any]) -> None:
 
 
 # ------------------------------------------------------------------ metrics
-def _round_to(v: float, step: int) -> int:
-    return int(round(v / step) * step)
-
-
 def compute_metrics(entries: list[Any], s: dict[str, Any]) -> dict[str, Any]:
     basis = str(s.get("excel.quarter_basis", "calendar"))
     price_basis = str(s.get("analysis.price_basis", "consideration"))
@@ -280,16 +276,6 @@ def compute_metrics(entries: list[Any], s: dict[str, Any]) -> dict[str, Any]:
     ppsf = {k: round(val[k] / area[k], 2) for k in area if area[k] > 0}
     sizes = [e.area_sqft for e in sold if e.area_sqft]
     dates = sorted(e.reg_date for e in sold)
-    quarters = sorted(units)
-    early = [e for e in sorted(sold, key=lambda x: x.reg_date) if _price(e, price_basis) and e.area_sqft and e.area_sqft > 0][:3]
-    launch_bsp = None
-    if early:  # robust against one odd first deed: price of the first three deeds, area-weighted
-        launch_bsp = _round_to(sum(_price(e, price_basis) for e in early) / sum(e.area_sqft for e in early), 10)
-    recent = [ppsf[q] for q in sorted(ppsf)[-2:]]
-    current = ""
-    if recent:
-        lo, hi = _round_to(min(recent), 50), _round_to(max(recent), 50)
-        current = str(lo) if lo == hi else f"{lo}-{hi}"
     total_units = sum(units.values())
     tot_val = sum(val.values())
     tot_area = sum(area.values())
@@ -308,8 +294,6 @@ def compute_metrics(entries: list[Any], s: dict[str, Any]) -> dict[str, Any]:
         "max_size": round(max(sizes)) if sizes else None,
         "avg_size": round(sum(sizes) / len(sizes)) if sizes else None,
         "size_range": f"{round(min(sizes))} - {round(max(sizes))}" if sizes else "",
-        "launch_bsp": launch_bsp,
-        "current_bsp": current,
         "total_value": round(tot_val) if tot_val else 0,
         "sold_sqft": round(tot_area) if tot_area else 0,
     }
@@ -334,8 +318,10 @@ def apply_metrics(layout: Any, m: dict[str, Any]) -> None:
         y, mo, _ = (int(x) for x in first.split("-"))
         put("launch_date", date(y, mo, 1))
     put("unit_size_range", m.get("size_range"))
-    put("launch_bsp", m.get("launch_bsp"))
-    put("current_bsp", m.get("current_bsp"))
+    for field, empty in (("launch_bsp", None), ("current_bsp", "")):  # a deed's price is not a selling price: one taken from an EC earlier goes
+        if (prov.get(field) or {}).get("source") == "derived":
+            setattr(layout, field, empty)
+            prov.pop(field)
     sold = m.get("total_sold") or 0
     if m.get("no_data"):
         for field in ("unsold_units", "absorbed_pct"):  # an earlier run may have derived them from nothing

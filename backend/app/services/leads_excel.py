@@ -13,7 +13,7 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 from ..models import Lead
-from .lead_class import ACRE, LABEL
+from .lead_class import ACRE, LABEL, label
 
 FILL = {"good": "A8E6A1", "mid": "FFE699", "avg": "F8CBAD", "bad": "F4A6A6", "": "E3E3E3"}  # green, yellow, orange, red, grey (not classified)
 CLASSES = ("good", "mid", "avg", "bad", "")
@@ -76,7 +76,7 @@ def _price_from(bench: dict[str, Any]) -> str:
         return ""
     if bench.get("price_source") == "web":
         return f"Websites ({(bench.get('web') or {}).get('n', 0)} adverts)"
-    return "Registered (EC)"
+    return ""
 
 
 def values(L: Lead, repeat_min: int = 2) -> dict[str, Any]:
@@ -89,7 +89,7 @@ def values(L: Lead, repeat_min: int = 2) -> dict[str, Any]:
     v["pin_url"] = pin_link(L)
     v["party_type"] = (L.party_type or "").upper()
     v["mode"] = (L.mode or "").upper()
-    v.update(class_label=LABEL.get(L.lead_class, ""), class_reason=L.class_reason or "", asking=asking or "",
+    v.update(class_label=label(L), class_reason=L.class_reason or "", asking=asking or "",
              profit_pct=p.get("pct", ""), total_cost=p.get("total_cost", ""), ask_cr=round(asking * ACRE / 1e7, 2) if asking and L.deal_type != "JV" else "",
              max_cr=round(best / 1e7, 2) if best else "",
              plots=speed.get("plots") or "", sold_month=round(speed["each"], 1) if speed.get("each") else "", sell_months=speed.get("months") or "", profit_month=speed.get("per_month") or "",

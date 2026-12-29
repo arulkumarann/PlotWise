@@ -7,7 +7,7 @@ import pytest
 
 from app.config import env
 from app.db import SessionLocal
-from app.models import Analysis, ECEntry, ECTask, Layout, Lead, LeadDeleted, WaMessage, now
+from app.models import Analysis, ECEntry, ECTask, Layout, Lead, LeadDeleted, ReraProject, WaMessage, now
 from app.services import analytics, area_prices as P, lead_class as C, lead_ec as E, lead_extract as X, pipeline
 from app.services.websearch import Hit, SearchError
 from app.settings_schema import DEFAULTS, effective
@@ -76,6 +76,9 @@ def test_research_reads_pages_and_finds_the_middle_price():
 def test_places_are_the_nearest_villages_each_once():
     ls = [SimpleNamespace(village=v, taluk="T", district="D", distance_km=k) for v, k in (("Kayar", 5.0), ("Venpedu", 0.4), ("VENPEDU", 1.0), ("Illalur", 2.0), ("", 0.1), ("Far", 9.0))]
     assert [p["village"] for p in P.places_near(ls)] == ["Venpedu", "Illalur", "Kayar"]
+    parts = [SimpleNamespace(village=v, taluk="T", district="D", distance_km=k) for k, v in enumerate(("Pondur", "Pondur ‘C’", 'Nemili "B" Karanthangal', "Pondur 'A'", "Kayar"))]
+    assert [p["village"] for p in P.places_near(parts)] == ["Pondur", 'Nemili "B" Karanthangal', "Kayar"]  # part C of a village is the same place
+    assert [p["village"] for p in P.places_near(ls, skip=P.places_near(ls))] == ["Far"]
 
 
 # ------------------------------------------------------------------ the benchmark
@@ -88,16 +91,14 @@ def ec_lay(name, price):
     return l
 
 
-def test_website_prices_are_used_first_and_ec_prices_are_the_fallback():
+def test_only_website_prices_set_the_price():
     ls = [ec_lay("A", 1000), ec_lay("B", 1100)]
     b = C.benchmark(ls, S(), TODAY, AREA)
-    assert (b["market_ppsf"], b["price_source"], b["ec_ppsf"], b["web"]["n"]) == (2700, "web", 1050, 3)
+    assert (b["market_ppsf"], b["price_source"], b["web"]["n"]) == (2700, "web", 3) and "ec_ppsf" not in b
     two = {"listings": AREA["listings"][:2]}
     b = C.benchmark(ls, S(), TODAY, two)
-    assert (b["market_ppsf"], b["price_source"]) == (1050, "ec")  # two adverts are too few by default
-    assert C.benchmark(ls, S(**{"leads.web_min_listings": 2}), TODAY, two)["price_source"] == "web"
-    assert C.benchmark(ls, S(**{"leads.price_source": "ec"}), TODAY, AREA)["market_ppsf"] == 1050
-    assert C.benchmark([ec_lay("A", 9000)], S(**{"leads.price_source": "higher"}), TODAY, AREA)["market_ppsf"] == 9000
+    assert (b["market_ppsf"], b["price_source"], b["web"]["n"]) == (None, "", 2)  # two adverts are too few by default
+    assert C.benchmark(ls, S(**{"leads.web_min_listings": 2}), TODAY, two)["market_ppsf"] == 2350
     assert C.benchmark([], S(), TODAY, AREA)["market_ppsf"] == 2700 and C.benchmark([], S(), TODAY, None)["market_ppsf"] is None
 
 
@@ -111,9 +112,10 @@ def test_a_layouts_own_advertised_price_counts_but_not_one_taken_from_its_deeds(
 def test_the_facts_say_where_the_price_is_from():
     lead = {"deal_type": "OR", "ask_per_sqft": 2250}
     r = C.rule(lead, C.benchmark([ec_lay("A", 1060)], S(), TODAY, AREA), S())
-    assert "Websites ask about Rs 2,700" in r["facts"][0] and "magicbricks.com" in r["facts"][0] and "guideline value" in r["facts"][1] and r["profit"]["sell"] == 2700 and r["cls"] == "bad"
-    r = C.rule(lead, C.benchmark([ec_lay("A", 1060)], S(), TODAY, None), S())
-    assert "Registered EC price" in r["facts"][0] and "too strict" in r["facts"][0]
+    assert "Websites ask about Rs 2,700" in r["facts"][0] and "magicbricks.com" in r["facts"][0] and r["profit"]["sell"] == 2700 and r["cls"] == "bad"
+    assert "1,060" not in " ".join(r["facts"]) and "read too" not in r["facts"][0]
+    r = C.rule(lead, C.benchmark([], S(), TODAY, {**AREA, "wider": [{"village": "Kayar", "km": 6.2}, {"village": "Far", "km": None}]}), S())
+    assert "The nearest villages had too few adverts, so Kayar (6.2 km), Far were read too" in r["facts"][0]
 
 
 def test_missing_ec_data_is_not_read_as_slow_sales():
@@ -155,6 +157,107 @@ def test_the_analysis_keeps_the_prices_and_does_not_ask_again_for_a_week(db, mon
     from app.models import Event
     msgs = [e.message for e in db.query(Event).order_by(Event.id).all()]
     assert "HTTP 402" in msgs[-2] and "add JINA_API_KEY" in msgs[-1]
+    db.expire_all()
+    assert db.get(Analysis, "a1").area_price == {"error": "no search key is set on the server"}
+
+
+# ------------------------------------------------------------------ a search that failed, and villages further out
+def test_why_the_websites_could_not_be_read_in_plain_words():
+    why = P.websearch.plain_reason
+    assert why(SearchError('Jina search failed: HTTP 402 {"name":"InsufficientBalanceError"}')) == "the search account has run out of credit"
+    assert why(SearchError("Jina search failed: HTTP 401 x")) == "the search key is not accepted" and why(SearchError("HTTP 429")) == "too many searches at once"
+    assert why(SearchError("timed out")) == "the websites did not answer" and why(ValueError("no JSON")) == "Gemini could not read the pages"
+
+
+def test_searches_that_partly_failed_are_told_apart_from_nothing_for_sale(monkeypatch):
+    def search(provider, q, d, n):
+        if "DTCP" in q:
+            return []
+        raise SearchError("Jina search failed: HTTP 402 x")
+
+    monkeypatch.setattr(P.websearch, "search", search)
+    r = P.research(PLACES, "jina", "m", ask=lambda p, m: [])
+    assert r["n"] == 0 and r["error"] == "the search account has run out of credit"
+    monkeypatch.setattr(P.websearch, "search", lambda *a: [])
+    assert "error" not in P.research(PLACES, "jina", "m", ask=lambda p, m: [])  # searched properly: nothing is for sale
+    monkeypatch.setattr(P.websearch, "search", lambda *a: [Hit("Plots", "https://www.nobroker.in/2", "y")])
+    monkeypatch.setattr(P.websearch, "read_jina", lambda url: (_ for _ in ()).throw(SearchError("Jina Reader failed: HTTP 402 x")))
+    assert P.research(PLACES, "jina", "m", ask=lambda p, m: [])["error"] == "the search account has run out of credit"
+
+
+def one_ad(p, place="Illalur"):
+    return {"ppsf": p, "sqft": 1000, "total": None, "place": place, "site": "olx.in", "url": "u"}
+
+
+def wide_land(db):
+    """One layout in the analysis, and registered layouts in five villages around it: the last one is beyond 10 km."""
+    db.add(Analysis(id="a1", name="x", subject_lat=12.9, subject_lon=80.2, status="review"))
+    db.add(lay("A", village="Illalur", taluk="T", distance_km=1.0))
+    for i, (v, dlat) in enumerate((("ILLALUR", 0.009), ("Kayar", 0.03), ("Venbedu", 0.045), ("Mambakkam", 0.06), ("Kelambakkam", 0.07), ("Faraway", 0.12))):
+        db.add(ReraProject(reg_no=f"R{i}", reg_date=date(2022, 1, 1), year=2022, project_name=f"P{i}", plots=20, village=v, taluk="T", district="D", lat=12.9 + dlat, lon=80.2))
+    db.commit()
+
+
+def test_too_few_adverts_nearby_reads_the_next_three_villages(db, monkeypatch):
+    wide_land(db)
+    monkeypatch.setattr(env(), "jina_api_key", "k"), monkeypatch.setattr(env(), "gemini_api_key", "k")
+    calls = []
+
+    def research(places, provider, model):
+        calls.append([p["village"] for p in places])
+        ads = [one_ad(2000)] if len(calls) == 1 else [one_ad(2000), one_ad(2600, "Kayar"), one_ad(3000, "Venbedu")]
+        return {**P.summarise(ads), "places": calls[-1]}
+
+    monkeypatch.setattr(P, "research", research)
+    pipeline.area_research("a1", S(), fresh=True)
+    db.expire_all()
+    got = db.get(Analysis, "a1").area_price
+    assert calls == [["Illalur"], ["Kayar", "Venbedu", "Mambakkam"]]
+    assert (got["n"], got["median"]) == (3, 2600) and got["places"] == ["Illalur", "Kayar", "Venbedu", "Mambakkam"]  # the same advert counts once
+    assert [(w["village"], round(w["km"])) for w in got["wider"]] == [("Kayar", 3), ("Venbedu", 5), ("Mambakkam", 7)]
+    calls.clear()
+    monkeypatch.setattr(P, "research", lambda places, *a: calls.append(1) or {**P.summarise([one_ad(x) for x in (2000, 2100, 2200)]), "places": ["Illalur"]})
+    pipeline.area_research("a1", S(), fresh=True)
+    db.expire_all()
+    assert calls == [1] and "wider" not in db.get(Analysis, "a1").area_price  # enough nearby: nothing further is read
+
+
+def test_a_failure_is_kept_on_the_analysis_and_cleared_by_the_next_good_search(db, monkeypatch):
+    wide_land(db)
+    monkeypatch.setattr(env(), "jina_api_key", "k"), monkeypatch.setattr(env(), "gemini_api_key", "k")
+    good = lambda places, *a: {**P.summarise([dict(x) for x in AREA["listings"]]), "places": ["Illalur"]}  # noqa: E731
+
+    def down(*a):
+        raise SearchError("Jina search failed: HTTP 402 x")
+
+    def state():
+        db.expire_all()
+        x = db.get(Analysis, "a1").area_price
+        return x.get("n"), x.get("error")
+
+    monkeypatch.setattr(P, "research", down)
+    pipeline.area_research("a1", S())
+    assert state() == (None, "the search account has run out of credit")
+    monkeypatch.setattr(P, "research", good)
+    pipeline.area_research("a1", S())
+    assert state() == (3, None)
+    monkeypatch.setattr(P, "research", down)
+    pipeline.area_research("a1", S(), fresh=True)
+    assert state() == (3, "the search account has run out of credit")  # prices read before stay, with the warning
+    monkeypatch.setattr(P, "research", good)
+    pipeline.area_research("a1", S())  # not reused: the last search had failed
+    assert state() == (3, None)
+    pipeline.area_research("a1", S(), fresh=True, missed=["the websites did not answer"])  # only a layout's own search failed
+    assert state() == (3, "the websites did not answer")
+    n = {"i": 0}
+
+    def half(places, *a):
+        n["i"] += 1
+        return {**P.summarise([one_ad(2000)]), "places": ["Illalur"]} if n["i"] == 1 else down()
+
+    monkeypatch.setattr(P, "research", half)
+    pipeline.area_research("a1", S(), fresh=True)
+    assert state() == (1, "the search account has run out of credit")  # the nearest villages worked, the further ones did not
 
 
 # ------------------------------------------------------------------ phases that share a survey number
@@ -311,7 +414,7 @@ def test_website_prices_replace_what_the_deeds_suggest_and_a_refresh_needs_no_ca
     db.expire_all()
     l = db.get(Layout, "CASTLE GROVE PHASE VII")
     assert (l.current_bsp, l.unit_size_range, l.provenance["current_bsp"]["source"], l.provenance["current_bsp"]["url"]) == ("2900-3500", "600 - 2400", "web", "https://m.com/9")
-    assert l.launch_bsp == 1000.0 and l.provenance["launch_bsp"]["source"] == "derived"  # no website had it: the EC value stays
+    assert l.launch_bsp is None and "launch_bsp" not in l.provenance  # no website had it: a price from the EC is not used instead
     assert db.get(Layout, "TYPED").current_bsp == "7777"  # what you typed is never replaced
     assert db.get(Lead, "L1").classified_at is None and db.query(ECTask).count() == 0
     E.tick(explain=lambda p, m: "")

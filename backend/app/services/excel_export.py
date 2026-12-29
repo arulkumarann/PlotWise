@@ -250,14 +250,14 @@ MONTHS = 24
 
 
 def _months_sheet(wb: Workbook, shown: list[tuple[dict[str, Any], list[Any], dict[str, str]]], settings: dict[str, Any], fname: str, combined: bool, today: date) -> None:
-    """Plots sold and registered price of every nearby layout, month by month, the latest months first."""
+    """Plots sold in every nearby layout, month by month, the latest months first. EC prices are shown by quarter only, in the main sheet."""
     ws = wb.create_sheet("Sold by month")
     last = month_index(month_key(today))
     months = [last - i for i in range(MONTHS)]
     names = [date(x // 12, x % 12 + 1, 1).strftime("%b-%y") for x in months]
     window = int(settings.get("leads.pace_months", 12))
     head = (["Lead"] if combined else []) + ["On map", "Layout", "Km", "Registered on", "Plots", "Sold so far", f"Sold per month (first {window} months)"]
-    _sheet_header(ws, head + [f"{n}\nsold" for n in names] + [f"{n}\nINR/sqft" for n in names], fname)
+    _sheet_header(ws, head + [f"{n}\nsold" for n in names], fname)
     body, bold = Font(name=fname, size=9), Font(name=fname, size=9, bold=True)
     r = 2
     for g, rows, letter in shown:
@@ -266,11 +266,11 @@ def _months_sheet(wb: Workbook, shown: list[tuple[dict[str, Any], list[Any], dic
         for l in peers:
             m = l.metrics or {}
             known = bool(m) and not m.get("no_data")
-            units, price = m.get("months") or {}, m.get("month_ppsf") or {}
+            units = m.get("months") or {}
             sold = "No EC yet" if not known else f"{m.get('total_sold', 0)} (not sure)" if m.get("unsure") else m.get("total_sold", 0)
             vals = ([_lead_name(g)] if combined else []) + [letter.get(l.id, ""), l.project_name, getattr(l, "distance_km", None), date.fromisoformat(m["since"]) if m.get("since") else l.launch_date, l.launched_units,
                                                              sold, speed["per_layout"].get(l.id)]
-            vals += [units.get(month_from(x)) for x in months] + [round(p) if (p := price.get(month_from(x))) else None for x in months]
+            vals += [units.get(month_from(x)) for x in months]
             for i, v in enumerate(vals, start=1):
                 c = ws.cell(row=r, column=i, value=v)
                 c.font = body

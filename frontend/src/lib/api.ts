@@ -52,7 +52,7 @@ export interface PlanEntry {
   alternatives: { zone: string; district: string; sro: string; village: string; score: number }[]
 }
 export interface WebListing { ppsf: number; sqft: number | null; total: number | null; place: string; site: string; url: string }
-export interface WebPrices { median: number | null; low: number | null; high: number | null; n: number; sites: string[]; listings: WebListing[]; at?: string | null; places?: string[] }
+export interface WebPrices { median: number | null; low: number | null; high: number | null; n: number; sites: string[]; listings: WebListing[]; at?: string | null; places?: string[]; error?: string; wider?: { village: string; km: number | null }[] }
 /** Plot sales in the EC that are not counted for the layout. */
 export interface LeftOut { before?: number; other_layout?: number; resale?: number }
 export interface Metrics {
@@ -147,8 +147,8 @@ export interface Lead {
   lead_class: LeadClass; class_by: string; class_reason: string; classified_at: string | null
   archived: boolean; offer_count: number; msg_count: number; edited: string[]; confidence: number | null
   class_label: string; repeat: boolean; pin_link: string; analysis_status: string; analysis_progress: number
-  unfinished_searches: number; price_source: 'web' | 'ec' | ''
-  needs: string; ratio_pct: number | null; market_ppsf: number | null; profit: Profit | null; pace: Pace | null
+  unfinished_searches: number; price_source: 'web' | ''; price_error?: string
+  needs: string; ratio_pct: number | null; market_ppsf: number | null; profit: Profit | null; needed?: Needed | null; pace: Pace | null
 }
 export interface LeadsSummary {
   total: number; by_class: Record<string, number>; by_ec: Record<string, number>; by_deal: Record<string, number>
@@ -163,14 +163,15 @@ export interface LeadMessage {
   id: string; direction: 'in' | 'out'; ts: string; type: string; text: string; lat: number | null; lon: number | null
   media_status: string; media_mime: string; media_error: string; media_url: string; evidence: boolean
 }
-export interface BenchRow { layout: string; distance_km: number | null; price: number | null; last_sale: string | null; counted: boolean; units: number }
+/** The nearby plot price is not known: what plots would have to sell at for each level. */
+export interface Needed { land_cost: number; dev_cost: number; total_cost: number; ask_per_acre: number; saleable_per_acre: number; levels: { cls: LeadClass; label: string; profit: number; sell_at: number }[] }
 export interface LeadDetail {
   lead: Lead
-  bench: { market_ppsf: number | null; price_source?: 'web' | 'ec'; ec_ppsf?: number | null; web?: WebPrices; unfinished?: number; comparables: number; layouts: number; with_sales: number; units_recent: number; window_quarters: number; rows: BenchRow[] } | null
+  bench: { market_ppsf: number | null; price_source?: 'web' | ''; web?: WebPrices; unfinished?: number; layouts: number; units_recent: number; window_quarters: number } | null
   facts: string[]
   analysis: null | {
     id: string; name: string; status: string; stage: string; progress: number; error: string; radius_km: number; running: boolean
-    layouts: { id: string; name: string; developer: string; distance_km: number | null; units: number | null; registered: string | null; sold: number | null; unsure: boolean; left_out: LeftOut; per_month: number | null; avg_ppsf: number | null; current_bsp: string; last_sale: string | null; role: string; lat: number | null; lon: number | null }[]
+    layouts: { id: string; name: string; developer: string; distance_km: number | null; units: number | null; registered: string | null; sold: number | null; unsure: boolean; left_out: LeftOut; per_month: number | null; current_bsp: string; last_sale: string | null; role: string; lat: number | null; lon: number | null }[]
     monthly: Monthly
   }
   contact: { wa_id: string; profile_name: string; book_name: string }

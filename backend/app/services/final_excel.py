@@ -7,7 +7,7 @@ from ..db import session_scope
 from ..models import Analysis, ECEntry, Layout, Lead
 from ..settings_schema import effective
 from .excel_export import build_final
-from .lead_class import LABEL
+from . import lead_class
 from .leads_excel import FILL
 
 _ORDER = {"good": 0, "mid": 1, "avg": 2, "bad": 3}
@@ -44,7 +44,7 @@ def label(i: int, L: Lead) -> str:
     speed = (L.class_metrics or {}).get("pace") or {}
     if speed.get("months"):
         bits.append(f"{speed['plots']:,} plots, about {speed['months']} months to sell")
-    bits.append(LABEL.get(L.lead_class, ""))
+    bits.append(lead_class.label(L))
     return f"{i}. " + " | ".join(b for b in bits if b)
 
 

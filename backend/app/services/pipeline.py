@@ -14,6 +14,7 @@ import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable
 from urllib.parse import urlparse
 
@@ -25,7 +26,7 @@ from ..models import Analysis, AppSetting, CaptchaRequest, ECEntry, ECTask, Even
 from ..progress import emit, set_progress
 from ..settings_schema import effective
 from . import ec_dates as D
-from . import area_prices, gemini, geo, tngis, tnrera, websearch
+from . import area_prices, gemini, geo, lead_class, tngis, tnrera, websearch
 from .analytics import COUNT_VERSION, apply_metrics, classify_first_sales, compute_metrics, fill_prices
 from .captcha import broker
 from .ec_parser import ParsedEC, parse_ec_pdf
@@ -275,9 +276,9 @@ def prepare(analysis_id: str, cancel: threading.Event) -> None:
             layout_ids = [l.id for l in db.query(Layout).filter_by(analysis_id=analysis_id, enabled=True).order_by(Layout.sort).all()]
         set_progress(analysis_id, "layouts", 0.0, status="preparing", error="")
         emit(analysis_id, "layouts", f"Preparing {len(layout_ids)} layouts")
-        _stage_layouts(analysis_id, layout_ids, s, cancel)
+        missed = _stage_layouts(analysis_id, layout_ids, s, cancel)
         _check(cancel)
-        area_research(analysis_id, s)
+        area_research(analysis_id, s, missed=missed)
         _stage_surveys(analysis_id, layout_ids, s, cancel)
         _stage_plan(analysis_id, layout_ids, s, cancel)
         set_progress(analysis_id, "plan", 1.0, status="plan_ready")
@@ -337,8 +338,11 @@ def _clean_web_value(key: str, col: str, v: Any) -> Any:
     return str(v).strip()[:80] or None
 
 
-def web_research(analysis_id: str, lay: Layout, subject: str, s: dict[str, Any], announce: Callable[[str], None], fresh: float = 0.0) -> int:
-    """Search real-estate sites for this layout and fill plots / launch date / survey numbers / prices with source links."""
+def web_research(analysis_id: str, lay: Layout, subject: str, s: dict[str, Any], announce: Callable[[str], None], fresh: float = 0.0,
+                 missed: list[str] | None = None) -> int:
+    """Search real-estate sites for this layout and fill plots / launch date / survey numbers / prices with source links.
+    When its prices could not be read, the reason is added to `missed`."""
+    missed = missed if missed is not None else []
     if not s["sources.web_search"]:
         return 0
     provider = websearch.pick_provider(str(s["web.provider"]))
@@ -352,6 +356,7 @@ def web_research(analysis_id: str, lay: Layout, subject: str, s: dict[str, Any],
                                   domains=websearch.split_domains(str(s["web.domains"])), n=int(s["web.max_results"]),
                                   read_pages=int(s["web.read_pages"]), rera_no=lay.rera_no, taluk=lay.taluk, fresh=bool(fresh))
     except websearch.SearchError as e:
+        missed.append(websearch.plain_reason(e))
         emit(analysis_id, "layouts", f"{name}: web search failed ({str(e)[:110]})", level="warn")
         return 0
     if not (env().has_gemini and s["sources.gemini"]):
@@ -361,6 +366,7 @@ def web_research(analysis_id: str, lay: Layout, subject: str, s: dict[str, Any],
     try:
         prices = area_prices.development_prices(name, lay.village, lay.taluk, lay.developer, provider, str(s["gemini.model"]), int(s["web.read_pages"]), fresh)
     except Exception as e:  # noqa: BLE001 - the other facts are still worth having
+        missed.append(websearch.plain_reason(e))
         emit(analysis_id, "layouts", f"{name}: website prices could not be read ({str(e)[:110]})", level="warn")
     if not hits and not any(prices.get(k) for k in ("asking", "launch")):
         emit(analysis_id, "layouts", f"{name}: no real-estate pages found for it", level="info")
@@ -372,7 +378,7 @@ def web_research(analysis_id: str, lay: Layout, subject: str, s: dict[str, Any],
         emit(analysis_id, "layouts", f"{name}: could not read the pages ({str(e)[:110]})", level="warn")
         facts = {}
     set_: list[str] = []
-    # Prices: every advert of this development, worked out in code. They replace what the ECs suggest (deeds show the guideline value).
+    # Prices: every advert of this development, worked out in code. Never from its ECs (deeds show the guideline value).
     for kind, col, key in (("asking", "current_bsp", "current_price_per_sqft"), ("launch", "launch_bsp", "launch_price_per_sqft")):
         found = prices.get(kind)
         if found:
@@ -415,6 +421,7 @@ def refresh_websites(analysis_id: str, cancel: threading.Event) -> None:
             ids = [l.id for l in db.query(Layout).filter_by(analysis_id=analysis_id, enabled=True).order_by(Layout.sort).all() if l.role != "subject"]
         emit(analysis_id, "layouts", f"Reading the websites again for {len(ids)} layouts")
         said: set[str] = set()
+        missed: list[str] = []
         started = time.time()  # phases of one development share one lookup within this refresh
 
         def announce(m: str) -> None:
@@ -426,50 +433,79 @@ def refresh_websites(analysis_id: str, cancel: threading.Event) -> None:
             if cancel.is_set():
                 return
             with session_scope() as db:
-                web_research(analysis_id, db.get(Layout, lid), subject, s, announce, fresh=started)
+                web_research(analysis_id, db.get(Layout, lid), subject, s, announce, fresh=started, missed=missed)
 
         with ThreadPoolExecutor(max_workers=4) as pool:
             list(pool.map(one, ids))
         if cancel.is_set():
             return
-        area_research(analysis_id, s, fresh=True)
+        area_research(analysis_id, s, fresh=True, missed=missed)
         with session_scope() as db:
             for lay in db.query(Layout).filter_by(analysis_id=analysis_id, enabled=True).all():
                 recompute_layout(db, lay, s)
             for lead in db.query(Lead).filter_by(analysis_id=analysis_id).all():
                 if lead.class_by != "manual":
                     lead.classified_at = None  # the class is worked out again with the new prices
-        emit(analysis_id, "layouts", "Website prices and details are up to date", level="ok")
+        if not missed:
+            emit(analysis_id, "layouts", "Website prices and details are up to date", level="ok")
     except Exception as e:  # noqa: BLE001
         emit(analysis_id, "layouts", f"Reading the websites failed: {str(e)[:200]}", level="error")
 
 
-def area_research(analysis_id: str, s: dict[str, Any], fresh: bool = False) -> None:
-    """What websites ask for plots around the subject land (kept on the analysis). Never fails the run: without it, prices come from ECs."""
+def area_research(analysis_id: str, s: dict[str, Any], fresh: bool = False, missed: list[str] | None = None) -> None:
+    """What websites ask for plots around the subject land (kept on the analysis). It never fails the run, but a search that failed is
+    kept too ("error"), so the lead says that its price could not be checked. `missed`: failures of the layouts' own searches."""
     if not (s["sources.web_search"] and s["sources.area_prices"]):
         return
+
+    def failed(why: str, message: str) -> None:
+        with session_scope() as db:
+            a = db.get(Analysis, analysis_id)
+            a.area_price = {**(a.area_price or {}), "error": why}  # prices read earlier are kept
+        emit(analysis_id, "layouts", message, level="warn")
+
     provider = websearch.pick_provider(str(s["web.provider"]))
     if not provider:
-        emit(analysis_id, "layouts", "No website prices: add JINA_API_KEY to .env. Prices will come only from ECs, which usually show the guideline value", level="warn")
-        return
+        return failed("no search key is set on the server", "No website prices: add JINA_API_KEY to .env")
     if not (env().has_gemini and s["sources.gemini"]):
-        emit(analysis_id, "layouts", "No website prices: Gemini is needed to read the pages", level="warn")
-        return
+        return failed("Gemini is off, and it is needed to read the pages", "No website prices: Gemini is needed to read the pages")
+    need = int(s["leads.web_min_listings"])
     with session_scope() as db:
         a = db.get(Analysis, analysis_id)
         have = a.area_price or {}
-        lays = db.query(Layout).filter_by(analysis_id=analysis_id, enabled=True).all()
-        places = area_prices.places_near([l for l in lays if l.role != "subject"])
-    if not fresh and have.get("n") and have.get("at") and (now() - datetime.fromisoformat(have["at"])).days < AREA_FRESH_DAYS:
+        lays = [l for l in db.query(Layout).filter_by(analysis_id=analysis_id, enabled=True).all() if l.role != "subject"]
+        places = area_prices.places_near(lays)
+        own = lead_class.web_price(lays, None)["n"]
+        around: list[Any] = [l for l in lays if l.distance_km is not None and l.distance_km <= area_prices.WIDER_KM]
+        if a.subject_lat is not None and a.subject_lon is not None:
+            around += [SimpleNamespace(village=p.village, taluk=p.taluk, district=p.district, distance_km=d)
+                       for d, p in tnrera.pick(db, a.subject_lat, a.subject_lon, area_prices.WIDER_KM, s)[0]]
+        further = area_prices.places_near(around, skip=places)
+    enough = (have.get("n") or 0) + own >= need or have.get("wider")
+    if not fresh and not missed and not have.get("error") and have.get("n") and enough and have.get("at") and (now() - datetime.fromisoformat(have["at"])).days < AREA_FRESH_DAYS:
         emit(analysis_id, "layouts", f"Website prices: reusing the {have['n']} listings read on {have['at'][:10]}")
         return
     if not places:
+        places, further = further, []
+    if not places:
         return
+    model = str(s["gemini.model"])
     try:
-        r = area_prices.research(places, provider, str(s["gemini.model"]))
+        r = area_prices.research(places, provider, model)
     except Exception as e:  # noqa: BLE001
-        emit(analysis_id, "layouts", f"Website prices could not be read ({str(e)[:140]}). Prices will come from ECs", level="warn")
-        return
+        why = websearch.plain_reason(e)
+        return failed(why, f"Website prices could not be checked: {why} ({str(e)[:140]})")
+    if r["n"] + own < need and further:
+        names = ", ".join(p["village"] for p in further)
+        emit(analysis_id, "layouts", f"Only {r['n']} plot adverts in the nearest villages: looking further, in {names}")
+        try:
+            r = area_prices.widen(r, area_prices.research(further, provider, model), further)
+        except Exception as e:  # noqa: BLE001 - what the nearest villages gave is kept
+            r = {**r, "error": websearch.plain_reason(e)}
+    if missed and not r.get("error"):
+        r = {**r, "error": missed[0]}
+    if r.get("error"):
+        emit(analysis_id, "layouts", f"Some website prices could not be checked: {r['error']}", level="warn")
     dropped = []
     with session_scope() as db:
         db.get(Analysis, analysis_id).area_price = {**r, "at": now().isoformat()}
@@ -494,7 +530,9 @@ def area_research(analysis_id: str, s: dict[str, Any], fresh: bool = False) -> N
         emit(analysis_id, "layouts", f"No plot adverts with a price found around {', '.join(r['places'])}", level="info")
 
 
-def _stage_layouts(analysis_id: str, layout_ids: list[str], s: dict[str, Any], cancel: threading.Event) -> None:
+def _stage_layouts(analysis_id: str, layout_ids: list[str], s: dict[str, Any], cancel: threading.Event) -> list[str]:
+    """Returns why website prices of a layout could not be read, one line per failure."""
+    missed: list[str] = []
     use_rera = bool(s["sources.rera"])
     use_gemini = bool(s["sources.gemini"]) and env().has_gemini
     base = 0.0  # share of this stage's bar spent on the one-time TNRERA download
@@ -555,7 +593,7 @@ def _stage_layouts(analysis_id: str, layout_ids: list[str], s: dict[str, Any], c
                     emit(analysis_id, "layouts", f"{name}: no confident TNRERA match", level="info")
             is_subject = lay.role == "subject"  # your own land is not a marketed layout: nothing to look up on the web
             if not is_subject:
-                web_research(analysis_id, lay, a.subject_name, s, announce_once)
+                web_research(analysis_id, lay, a.subject_name, s, announce_once, missed=missed)
             missing = [k for k in ("developer", "survey_numbers", "village", "launched_units", "launch_date", "city", "micro_market") if not getattr(lay, k)]
             if use_gemini and missing and not is_subject:
                 try:
@@ -589,6 +627,7 @@ def _stage_layouts(analysis_id: str, layout_ids: list[str], s: dict[str, Any], c
             done += 1
             set_progress(analysis_id, "layouts", base + (1 - base) * done / max(1, len(layout_ids)))
     set_progress(analysis_id, "layouts", 1.0)
+    return missed
 
 
 def _stage_surveys(analysis_id: str, layout_ids: list[str], s: dict[str, Any], cancel: threading.Event) -> None:
@@ -1087,7 +1126,7 @@ def _stage_analyze(analysis_id: str, s: dict[str, Any], cancel: threading.Event)
         for lay in db.query(Layout).filter_by(analysis_id=analysis_id, enabled=True).all():
             m = recompute_layout(db, lay, s)
             lay.status = "done"
-            notes.append(f"{lay.project_name}: {m['total_sold']} plots sold, avg ₹{m['avg_ppsf'] or '–'}/sqft")
+            notes.append(f"{lay.project_name}: {m['total_sold']} plots sold")
     # Log only after the transaction is committed: writing events from a second connection while this one holds
     # SQLite's single write lock makes the two wait on each other ("database is locked").
     for n in notes:

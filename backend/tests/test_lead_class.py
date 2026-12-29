@@ -34,24 +34,34 @@ def S(**over):
     return {**{k: v for k, v in __import__("app.settings_schema", fromlist=["DEFAULTS"]).DEFAULTS.items()}, "gemini.model": "m", **over}
 
 
-def test_benchmark_takes_the_middle_price_and_counts_recent_sales():
-    b = C.benchmark(nearby3(), S(), TODAY)
-    assert b["market_ppsf"] == 10000 and b["comparables"] == 3 and b["layouts"] == 3
-    assert b["units_recent"] == 12 and b["window_quarters"] == 4
-    prices = {r["layout"]: r["price"] for r in b["rows"]}
-    assert prices == {"A": 10000, "B": 12000, "C": 9000}  # latest two quarters with sales, averaged per layout
+ADVERTS = {"listings": [{"ppsf": p, "sqft": 1000, "total": None, "place": "X", "site": "magicbricks.com", "url": "u"} for p in (9000, 10000, 12000)], "at": "2026-12-27"}
 
 
-def test_a_layout_that_stopped_selling_or_is_off_does_not_set_the_price():
-    ls = nearby3() + [lay("Old", {"2019-Q1": 99999}, {"2019-Q1": 9}, last_sale="2019-03-01"),
-                      lay("Off", {"2026-Q3": 1}, {"2026-Q3": 1}, enabled=False), lay("Mine", {"2026-Q3": 1}, {"2026-Q3": 1}, role="subject")]
-    b = C.benchmark(ls, S(), TODAY)
-    assert b["market_ppsf"] == 10000 and b["comparables"] == 3
-    old = next(r for r in b["rows"] if r["layout"] == "Old")
-    assert old["price"] == 99999 and old["counted"] is False
+def test_benchmark_takes_the_price_from_websites_and_the_sales_from_the_ecs():
+    b = C.benchmark(nearby3(), S(), TODAY, ADVERTS)
+    assert (b["market_ppsf"], b["price_source"], b["layouts"], b["units_recent"], b["window_quarters"]) == (10000, "web", 3, 12, 4)
 
 
-BENCH = {"market_ppsf": 10000, "comparables": 3, "units_recent": 12, "window_quarters": 4}
+def test_a_layout_that_is_off_or_the_land_itself_does_not_count():
+    off = [lay("Off", {"2026-Q3": 1}, {"2026-Q3": 5}, enabled=False), lay("Mine", {"2026-Q3": 1}, {"2026-Q3": 5}, role="subject")]
+    b = C.benchmark(nearby3() + off, S(), TODAY, ADVERTS)
+    assert b["units_recent"] == 12 and b["layouts"] == 3
+
+
+def test_the_price_in_an_ec_never_decides_anything():
+    """Whatever the deeds say, without website prices there is no price, no profit and no class."""
+    lead = {"deal_type": "OR", "ask_per_sqft": 2500}
+    b = C.benchmark(nearby3(), S(), TODAY, None)
+    r = C.rule(lead, b, S())
+    assert b["market_ppsf"] is None and r["cls"] == "" and r["profit"] is None and r["unsure"]
+    for deeds in (1, 99999):
+        other = [lay("A", {"2026-Q3": deeds}, {"2026-Q3": 12})]
+        assert C.benchmark(other, S(), TODAY, ADVERTS)["market_ppsf"] == 10000
+    assert not any("EC price" in f or "Registered" in f for f in C.rule(lead, C.benchmark(nearby3(), S(), TODAY, ADVERTS), S())["facts"])
+
+
+WEB = {"n": 3, "low": 9000, "high": 12000, "sites": ["magicbricks.com"]}
+BENCH = {"market_ppsf": 10000, "web": WEB, "units_recent": 12, "window_quarters": 4}
 
 
 CR = 10_000_000
@@ -121,11 +131,35 @@ def test_plots_from_this_land_next_to_plots_sold_nearby():
 def test_what_is_missing_is_said_not_guessed():
     assert "landowner" in C.rule({"deal_type": "JV"}, BENCH, S())["needs"]
     assert "asking price" in C.rule({"deal_type": "OR"}, BENCH, S())["needs"]
-    few = {**BENCH, "comparables": 0, "market_ppsf": None}
-    r = C.rule({"deal_type": "OR", "ask_per_sqft": 100}, few, S())
-    assert r["cls"] == "" and "Not enough nearby prices" in r["needs"]
-    two = C.rule({"deal_type": "OR", "ask_per_sqft": 100}, {**BENCH, "comparables": 1}, S(**{"leads.min_comparables": 2}))
-    assert two["cls"] == ""
+    assert not C.rule({"deal_type": "OR"}, {**BENCH, "market_ppsf": None}, S())["unsure"]  # the asking price is missing, not the plot price
+
+
+def no_price(**web):
+    return {**BENCH, "market_ppsf": None, "web": {"n": 0, "at": "2026-12-29", "error": "", **web}}
+
+
+def test_too_few_website_prices_is_not_sure_and_says_what_the_plots_must_sell_at():
+    lead = {"deal_type": "OR", "ask_per_sqft": 803.5}  # land 1,346 + 500 = 1,846 per sqft of plot
+    r = C.rule(lead, no_price(n=2), S())
+    assert r["cls"] == "" and r["unsure"] and r["profit"] is None and r["needed"]["total_cost"] == 1846
+    assert [(x["cls"], x["sell_at"]) for x in r["needed"]["levels"]] == [("avg", 2215), ("mid", 2400), ("good", 2769)]
+    assert r["needs"].startswith("Not sure: only 2 website prices found nearby, 3 needed.") and "Rs 2,215 for Average, Rs 2,400 for Economical, Rs 2,769 for Best" in r["needs"]
+    for x in r["needed"]["levels"]:  # the price it asks for really gives that class
+        assert C.rule(lead, {**BENCH, "market_ppsf": x["sell_at"] + 1}, S())["cls"] == x["cls"] and C.rule(lead, {**BENCH, "market_ppsf": x["sell_at"] - 3}, S())["cls"] != x["cls"]
+    careful = C.rule(lead, no_price(), S(**{"leads.sell_pct": 90}))["needed"]["levels"][0]["sell_at"]
+    assert C.rule(lead, {**BENCH, "market_ppsf": careful + 1}, S(**{"leads.sell_pct": 90}))["cls"] == "avg"
+
+
+def test_a_failed_search_is_not_reported_as_no_adverts():
+    lead = {"deal_type": "OR", "ask_per_sqft": 100}
+    assert "could not be checked" in C.rule(lead, no_price(error="the search account has run out of credit"), S())["needs"]
+    assert "not been read yet" in C.rule(lead, no_price(at=None), S())["needs"]
+    assert "only 1 website price found" in C.rule(lead, no_price(n=1), S())["needs"]
+
+
+def test_jv_needs_no_plot_price_because_its_rule_is_the_share():
+    r = C.rule({"deal_type": "JV", "landowner_share_pct": 60}, no_price(error="x"), S())
+    assert r["cls"] == "mid" and not r["unsure"] and not any("Rs" in f for f in r["facts"])
 
 
 def test_slow_sales_and_a_narrow_road_each_lower_the_class_one_step():
@@ -156,7 +190,7 @@ def mk_lead(db, **kw):
 
 
 def mk_analysis(db, status="review"):
-    a = Analysis(id="a1", name="Lead: Test", status=status, subject_lat=12.9, subject_lon=80.2)
+    a = Analysis(id="a1", name="Lead: Test", status=status, subject_lat=12.9, subject_lon=80.2, area_price=ADVERTS)
     db.add(a)
     for l in nearby3():
         db.add(l)
@@ -182,6 +216,18 @@ def test_the_reason_falls_back_to_the_rule_text_when_gemini_fails(db):
 
     C.classify_lead(db, L, explain=boom, today=TODAY)
     assert L.lead_class == "good" and L.class_reason == "Total cost Rs 4,688 per sqft of plot, plots nearby sell at about Rs 10,000: 113.3% profit."
+
+
+def test_not_sure_is_shown_as_such_and_becomes_a_class_when_prices_arrive(db):
+    a = mk_analysis(db)
+    a.area_price = {"error": "the search account has run out of credit"}
+    L = mk_lead(db, analysis_id="a1")
+    assert C.classify_lead(db, L, explain=lambda p, m: "never asked", today=TODAY) == "" and C.label(L) == "Not sure"
+    assert L.class_reason.startswith("Not sure: website prices could not be checked") and "credit" not in L.class_reason  # the reason is for the lead page
+    assert L.class_metrics["bench"]["web"]["error"] and L.class_metrics["needed"]["levels"]
+    a.area_price = ADVERTS
+    assert C.classify_lead(db, L, explain=lambda p, m: "", today=TODAY) == "good" and C.label(L) == "Best" and L.class_metrics["needed"] is None
+    assert C.label(mk_lead(db, contact="919000000022")) == "Not classified"  # never analysed
 
 
 def test_gemini_cannot_change_the_class(db):

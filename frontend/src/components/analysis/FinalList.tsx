@@ -41,7 +41,7 @@ export function FinalList({ detail }: { detail: Detail }) {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3 text-xs text-muted">
           <span className="label">Final list · click any cell to edit</span>
-          {Object.entries({ user: 'you', rera: 'TNRERA', web: 'website (click dot)', gemini: 'Gemini', derived: 'from EC, when no website has it', tngis: 'TNGIS' }).map(([k, l]) => (
+          {Object.entries({ user: 'you', rera: 'TNRERA', web: 'website (click dot)', gemini: 'Gemini', derived: 'counted from the EC', tngis: 'TNGIS' }).map(([k, l]) => (
             <span key={k} className="flex items-center gap-1.5"><span className={`h-2 w-2 rounded-full ${DOT[k]}`} />{l}</span>
           ))}
         </div>
@@ -55,7 +55,7 @@ export function FinalList({ detail }: { detail: Detail }) {
             <tr>
               <th className="th">Map</th>
               {COLS.map((c, i) => <th key={c.key} className={`th ${i === 1 ? 'sticky left-0 z-20 !bg-brand-soft shadow-[1px_0_0_rgb(var(--line))]' : ''}`} style={{ minWidth: c.w }}>{c.label}</th>)}
-              <th className="th">Plots sold</th><th className="th">Avg ₹/sqft</th><th className="th">Last sale</th>
+              <th className="th">Plots sold</th><th className="th">Last sale</th>
             </tr>
           </thead>
           <tbody>
@@ -80,7 +80,6 @@ export function FinalList({ detail }: { detail: Detail }) {
                 })}
                 <td className="td text-center font-semibold" title={leftOut(l.metrics.left_out) || undefined}>
                   {l.metrics.no_data ? <span className="font-normal text-warn">no EC yet</span> : <>{l.metrics.total_sold ?? 0}{l.metrics.unsure && <span className="block text-[10px] font-normal text-warn">not sure</span>}</>}</td>
-                <td className="td text-center">{l.metrics.avg_ppsf ? num(l.metrics.avg_ppsf) : '–'}</td>
                 <td className="td text-center">{l.metrics.last_sale ? date(l.metrics.last_sale) : '–'}</td>
               </motion.tr>
             ))}

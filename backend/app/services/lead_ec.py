@@ -204,7 +204,7 @@ def sync_lead(db, L: Lead, explain=None, notes: list | None = None) -> bool:
     changed = _sync(db, L, explain)
     if notes is not None and L.ec_status != status0:
         if L.ec_status == "review":
-            notes.append(("ec", f"{_who(L)}: EC analysis finished, class {lead_class.LABEL.get(L.lead_class, '')}" + (f" ({L.class_reason[:120]})" if L.class_reason else ""), "ok", L.id))
+            notes.append(("ec", f"{_who(L)}: EC analysis finished, class {lead_class.label(L)}" + (f" ({L.class_reason[:120]})" if L.class_reason else ""), "ok", L.id))
         elif L.ec_status == "failed":
             notes.append(("ec", f"{_who(L)}: EC analysis needs attention: {(L.ec_note or '')[:160]}", "warn", L.id))
     return changed

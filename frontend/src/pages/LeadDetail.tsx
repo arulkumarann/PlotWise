@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, ArrowLeft, Archive, Download, ExternalLink, FileSpreadsheet, FileText, Globe, Lock, MapPin, Mic, Play, Repeat, RotateCcw, Sheet, Trash2 } from 'lucide-react'
 import clsx from 'clsx'
-import { api, type Lead, type LeadMessage, type Profit } from '../lib/api'
+import { api, type Lead, type LeadMessage, type Needed, type Profit } from '../lib/api'
 import { crore, date, dayOf, dtime, gain, inr, num } from '../lib/format'
 import { CLASS, LEVELS, leftOut, mapsUrl } from '../lib/leads'
 import { useCaptchas } from '../lib/hooks'
@@ -56,7 +56,7 @@ function Gauge({ ratio, good, mid }: { ratio: number; good: number; mid: number 
 }
 
 /** Subham's sum: land + development = cost, against what plots nearby sell at, and the most the land is worth. */
-function ProfitSum({ p, web }: { p: Profit; web: boolean }) {
+function ProfitSum({ p }: { p: Profit }) {
   const lim = Object.fromEntries(p.levels.map((l) => [l.cls, l.profit])) as Record<string, number>
   const top = Math.max(lim.good * 1.5, p.pct * 1.12, 30)
   const at = (v: number) => `${Math.max(0, Math.min(100, (v / top) * 100))}%`
@@ -78,7 +78,7 @@ function ProfitSum({ p, web }: { p: Profit; web: boolean }) {
         {row('Land', inr(p.land_cost), `${crore(p.ask_per_acre)} per acre ÷ ${num(p.saleable_per_acre)} sqft of plots`)}
         {row('Development', `+ ${inr(p.dev_cost)}`, 'everything included')}
         {row('Total cost', inr(p.total_cost), '', true)}
-        {row('Plots nearby sell at', inr(p.sell), web ? 'middle of the website prices' : 'registered in sale deeds, too few website prices')}
+        {row('Plots nearby sell at', inr(p.sell), 'middle of the website prices')}
       </tbody></table>
 
       <p className="label mt-5">Highest price to pay for this land</p>
@@ -90,6 +90,22 @@ function ProfitSum({ p, web }: { p: Profit; web: boolean }) {
         <tr><td className="py-1.5 pr-3 text-muted">They ask</td><td className="whitespace-nowrap py-1.5 text-right font-mono text-muted">{crore(p.ask_per_acre)} per acre</td></tr>
       </tbody></table>
 
+    </div>
+  )
+}
+
+/** The nearby plot price is not known: the cost, and what plots here must sell at for each level. */
+function NeededSum({ n }: { n: Needed }) {
+  return (
+    <div className="mt-5">
+      <p className="label">Plots here must sell at</p>
+      <table className="mt-1 w-full text-sm"><tbody className="divide-y divide-line/50">
+        {n.levels.map((l) => (
+          <tr key={l.cls}><td className="py-1.5 pr-3"><span className="mr-2 inline-block h-2.5 w-2.5 rounded-full" style={{ background: CLASS[l.cls].ring }} />{l.label} <span className="text-muted">({l.profit}% profit)</span></td>
+            <td className="whitespace-nowrap py-1.5 text-right font-mono">{inr(l.sell_at)} per sqft</td></tr>
+        ))}
+        <tr><td className="py-1.5 pr-3 text-muted">Total cost<span className="block text-[11px]">land {inr(n.land_cost)} + development {inr(n.dev_cost)}</span></td><td className="whitespace-nowrap py-1.5 text-right font-mono text-muted">{inr(n.total_cost)} per sqft</td></tr>
+      </tbody></table>
     </div>
   )
 }
@@ -177,6 +193,12 @@ export default function LeadDetail() {
   const fresh = A && !busy ? around.data?.new ?? 0 : 0  // layouts that running the analysis again would add
   const dots = (around.data?.rows ?? []).filter((r) => r.state !== 'in' && r.lat != null && r.lon != null).map((r) => ({ id: r.reg_no, name: `${r.name} · ${r.distance_km} km`, lat: r.lat!, lon: r.lon! }))
 
+  const webError = bench?.web?.error ?? ''
+  const unsure = L.needed && !L.lead_class ? L.needs.split('. ')[0].replace(/^Not sure: (.)/, (_m, x: string) => x.toUpperCase()) + '.' : ''  // the numbers are in the table below it
+  const refreshWebsites = A && ['review', 'done'].includes(A.status) && (
+    <button className="btn btn-ghost btn-sm" onClick={() => websites.mutate()} disabled={websites.isPending || A.running} title="No CAPTCHA needed">{A.running ? <Spinner /> : <Globe size={13} />} {A.running ? 'Reading websites' : 'Refresh website prices'}</button>
+  )
+
   return (
     <div className="grid gap-6">
       {asking && <DeleteLeads names={[L.mediator_name || L.mobile || 'this lead']} analyses={A ? 1 : 0} busy={del.isPending} onCancel={() => setAsking(false)} onDelete={(w) => del.mutate(w)} />}
@@ -184,7 +206,7 @@ export default function LeadDetail() {
         <Link to="/app" className="mb-4 inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.2em] text-muted hover:text-brand"><ArrowLeft size={13} /> All leads</Link>
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0">
-            <div className="mb-3 flex flex-wrap items-center gap-2"><ClassPill cls={L.lead_class} /><EcPill status={L.ec_status} />
+            <div className="mb-3 flex flex-wrap items-center gap-2"><ClassPill cls={L.lead_class} label={L.class_label} /><EcPill status={L.ec_status} />
               {L.repeat && <span className="chip !border-warn/40 !bg-warn/10 text-warn"><Repeat size={12} /> Sent {L.offer_count} times</span>}
               {L.archived && <span className="chip">Archived</span>}</div>
             <h1 className="display text-5xl leading-[0.95] sm:text-6xl">{L.mediator_name || L.mobile || 'Lead'}</h1>
@@ -216,28 +238,34 @@ export default function LeadDetail() {
                   <button onClick={() => setClass.mutate('auto')} disabled={setClass.isPending || !A} title={A ? 'Work it out again from the EC analysis' : 'Needs an EC analysis first'} className="rounded-full border border-line px-3 py-1 font-mono text-[10px] uppercase tracking-[0.12em] text-muted transition hover:border-brand/50 hover:text-ink disabled:opacity-40">Auto</button>
                 </div>
               </div>
-              <div className="mt-4 flex items-center gap-3"><span className="display text-5xl leading-none">{c.label}</span>{L.class_by === 'manual' && <span className="chip">set by hand</span>}</div>
-              <p className="mt-3 text-sm">{L.class_reason || (A ? 'Will be worked out when the EC analysis finishes.' : L.lat == null ? 'Add the pin location. The EC analysis starts from it, and the class comes from the analysis.' : 'Run the EC analysis to classify this lead.')}</p>
-              {L.profit && <ProfitSum p={L.profit} web={L.price_source === 'web'} />}
+              <div className="mt-4 flex items-center gap-3"><span className="display text-5xl leading-none">{L.class_label || c.label}</span>{L.class_by === 'manual' && <span className="chip">set by hand</span>}</div>
+              <p className="mt-3 text-sm">{unsure || L.class_reason || (A ? 'Will be worked out when the EC analysis finishes.' : L.lat == null ? 'Add the pin location. The EC analysis starts from it, and the class comes from the analysis.' : 'Run the EC analysis to classify this lead.')}</p>
+              {L.profit && <ProfitSum p={L.profit} />}
               {!L.profit && L.ratio_pct != null && (
-                <div className="mt-5"><p className="mb-2 text-xs text-muted">Landowner's share works out to <strong className="text-ink">{L.ratio_pct.toFixed(0)}%</strong> of the {inr(L.market_ppsf)} per sqft {L.price_source === 'web' ? 'websites ask for plots nearby' : 'registered in nearby sale deeds'}</p><Gauge ratio={L.ratio_pct} good={good} mid={mid} /></div>
+                <div className="mt-5"><p className="mb-2 text-xs text-muted">Landowner's share works out to <strong className="text-ink">{L.ratio_pct.toFixed(0)}%</strong> of {L.market_ppsf ? `the ${inr(L.market_ppsf)} per sqft websites ask for plots nearby` : 'the plot price'}</p><Gauge ratio={L.ratio_pct} good={good} mid={mid} /></div>
               )}
-              {L.needs && !L.lead_class && <p className="mt-4 flex items-start gap-2 rounded-xl border border-warn/40 bg-warn/10 p-3 text-xs"><AlertTriangle size={14} className="mt-0.5 shrink-0 text-warn" />{L.needs}</p>}
+              {L.needed && !L.lead_class && <NeededSum n={L.needed} />}
+              {L.needs && !L.lead_class && !L.needed && <p className="mt-4 flex items-start gap-2 rounded-xl border border-warn/40 bg-warn/10 p-3 text-xs"><AlertTriangle size={14} className="mt-0.5 shrink-0 text-warn" />{L.needs}</p>}
               {facts.length > 0 && <details className="mt-4 text-xs text-muted"><summary className="cursor-pointer font-semibold hover:text-ink">How this was worked out</summary><ul className="mt-2 grid gap-1.5">{facts.map((f) => <li key={f} className="flex gap-2"><span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-muted" />{f}</li>)}</ul></details>}
             </div>
           </section>
 
           {A && <LandMonths pace={L.pace} monthly={A.monthly} />}
 
-          {bench && (bench.web?.n ?? 0) > 0 && bench.web && (
+          {bench?.web && (bench.web.n > 0 || webError) && (
             <section className="card p-6">
-              <p className="label">Nearby plot prices</p>
-              <div className="mt-3 grid grid-cols-2 gap-3">
-                <div className={clsx('rounded-2xl border p-4', bench.price_source === 'web' ? 'border-brand bg-brand/5' : 'border-line')}><p className="text-xs text-muted">On websites · {bench.web.n} adverts</p><p className="display mt-1 text-3xl">{inr(bench.web.median)}</p><p className="font-mono text-[11px] text-muted">{inr(bench.web.low)} to {inr(bench.web.high)}</p></div>
-                <div className={clsx('rounded-2xl border p-4', bench.price_source === 'ec' ? 'border-brand bg-brand/5' : 'border-line')}><p className="text-xs text-muted">Registered in ECs · {bench.comparables} layouts</p><p className="display mt-1 text-3xl">{inr(bench.ec_ppsf)}</p><p className="text-[11px] text-muted">Usually the guideline value</p></div>
-              </div>
-              <p className="mb-3 mt-3 text-xs text-muted">The outlined price is the selling price in the profit sum (Settings, Profit rule). Both are per sqft of plot.</p>
-              <WebPriceList web={bench.web} />
+              <div className="flex flex-wrap items-center justify-between gap-3"><p className="label">Nearby plot price</p>{refreshWebsites}</div>
+              {webError && (
+                <p className="mt-3 flex items-start gap-2 rounded-xl border border-bad/40 bg-bad/10 p-3 text-xs"><AlertTriangle size={14} className="mt-0.5 shrink-0 text-bad" /><span><strong>{bench.market_ppsf ? 'Some website prices' : 'Website prices'} could not be checked:</strong> {webError}. {bench.market_ppsf ? 'The price below may miss some adverts.' : 'So this lead has no selling price yet.'} Press “Refresh website prices” to try again.</span></p>
+              )}
+              {bench.web.n > 0 && (
+                <>
+                  <p className={clsx('display mt-3 text-4xl', !bench.market_ppsf && 'text-muted')}>{inr(bench.web.median)}<span className="ml-1.5 text-base text-muted">per sqft</span></p>
+                  <p className="mb-3 mt-1 text-xs text-muted">{!bench.market_ppsf && 'Too few to use: '}{bench.web.n === 1 ? 'the only website price found.' : `${bench.market_ppsf ? 'Middle' : 'middle'} of ${bench.web.n} website prices, ${inr(bench.web.low)} to ${inr(bench.web.high)}.`}
+                    {(bench.web.wider?.length ?? 0) > 0 && ` The nearest villages had too few adverts, so these were read too: ${bench.web.wider!.map((w) => (w.km != null ? `${w.village} (${w.km} km)` : w.village)).join(', ')}.`}</p>
+                  <WebPriceList web={bench.web} />
+                </>
+              )}
             </section>
           )}
 
@@ -261,14 +289,14 @@ export default function LeadDetail() {
                 {nearest.length > 0 && (
                   <div className="mt-5 overflow-x-auto">
                     <table className="w-full min-w-[680px] border-collapse">
-                      <thead><tr>{['Nearby layout', 'Location', 'Registered', 'Plots', 'Sold', 'Sold a month', 'Avg ₹/sqft', 'Last sale'].map((h) => <th key={h} className="th">{h}</th>)}</tr></thead>
+                      <thead><tr>{['Nearby layout', 'Location', 'Registered', 'Plots', 'Sold', 'Sold a month', 'Website ₹/sqft', 'Last sale'].map((h) => <th key={h} className="th">{h}</th>)}</tr></thead>
                       <tbody>
                         {nearest.map((l) => (
                           <tr key={l.id} onMouseEnter={() => setSpot(l.id)} onMouseLeave={() => setSpot(null)} className={clsx('transition', spot === l.id && 'bg-brand/10')}>
                             <td className="td"><div className="flex items-start gap-2.5"><Mark on={spot === l.id}>{marks[l.id]}</Mark><div className="min-w-0"><p className="font-semibold">{l.name}</p><p className="text-[11px] text-muted">{l.developer}</p></div></div></td>
                             <td className="td whitespace-nowrap">{l.distance_km != null && <p className="font-mono">{l.distance_km} km</p>}<LocationLink lat={l.lat} lon={l.lon} name={l.name} children="Map" /></td><td className="td whitespace-nowrap font-mono text-xs">{date(l.registered)}</td><td className="td font-mono">{num(l.units)}</td>
                             <td className="td font-mono" title={leftOut(l.left_out) || undefined}>{l.sold == null ? <span className="font-sans text-xs text-warn">No EC yet</span> : num(l.sold)}{l.unsure && <span className="block font-sans text-[10px] text-warn">not sure</span>}</td><td className="td font-mono">{num(l.per_month, 1)}</td>
-                            <td className="td font-mono">{inr(l.avg_ppsf)}</td><td className="td whitespace-nowrap font-mono text-xs">{l.last_sale ?? '–'}</td></tr>
+                            <td className="td whitespace-nowrap font-mono">{l.current_bsp || '–'}</td><td className="td whitespace-nowrap font-mono text-xs">{l.last_sale ?? '–'}</td></tr>
                         ))}
                       </tbody>
                     </table>
@@ -276,7 +304,7 @@ export default function LeadDetail() {
                 )}
                 <NearbyMonths monthly={A.monthly} />
                 <div className="mt-5 flex flex-wrap gap-2">
-                  {['review', 'done'].includes(A.status) && <button className="btn btn-ghost btn-sm" onClick={() => websites.mutate()} disabled={websites.isPending || A.running} title="No CAPTCHA needed">{A.running ? <Spinner /> : <Globe size={13} />} {A.running ? 'Reading websites' : 'Refresh website prices'}</button>}
+                  {!(bench?.web && (bench.web.n > 0 || webError)) && refreshWebsites}
                   {['review', 'done'].includes(A.status) && <a className="btn btn-primary btn-sm" href={api.exportUrl(A.id)} download><Download size={13} /> This lead's Excel</a>}
                   {['review', 'done'].includes(A.status) && <button className="btn btn-ghost btn-sm" onClick={() => setShowXl(!showXl)}><Sheet size={13} /> {showXl ? 'Hide' : 'View'} Excel</button>}
                 </div>

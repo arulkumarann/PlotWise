@@ -3,12 +3,13 @@ import clsx from 'clsx'
 import type { EcStatus, LeadClass, SheetData } from '../../lib/api'
 import { CLASS, EC_STATUS } from '../../lib/leads'
 
-export function ClassPill({ cls, className }: { cls: LeadClass; className?: string }) {
+/** `label`: the class as the server names it ("Not sure" when too few website prices were found). */
+export function ClassPill({ cls, label, className }: { cls: LeadClass; label?: string; className?: string }) {
   const c = CLASS[cls]
   return (
     <span className={clsx('inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.14em]', className)}
       style={{ background: c.tint, borderColor: c.ring + '66' }}>
-      <span className="h-2 w-2 rounded-full" style={{ background: c.ring }} />{c.label}
+      <span className="h-2 w-2 rounded-full" style={{ background: c.ring }} />{label || c.label}
     </span>
   )
 }

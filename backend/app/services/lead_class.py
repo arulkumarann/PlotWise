@@ -15,10 +15,9 @@ the one-line reason afterwards and can never change the class.
   The selling speed of the nearby layouts (pace.py) turns the profit into profit per month. It is shown and mentioned, not part of the class.
   Then, if switched on: slow nearby sales and a narrow road each lower the class one step.
 
-  website price      = the middle asking price of plots advertised around the land, plus the nearby layouts' own advertised prices
-  registered price   = per nearby layout, the average price per sqft in its sale deeds (latest quarters with sales, only layouts that
-                       sold recently); then the middle value across those layouts. Usually close to the government guideline value.
-  nearby plot price  = the website price, or the registered price when too few adverts are found (Settings can change this)
+  nearby plot price  = the middle asking price of plots advertised on websites around the land, with the nearby layouts' own advertised
+                       prices. Never the price in an EC: a sale deed usually shows the government guideline value, not what buyers pay.
+  Too few adverts    = no class: the lead says "Not sure" and at what price its plots would have to sell for each level.
 
 The keys stored in the database are older than the names shown: good = Best, mid = Economical, avg = Average, bad = Not feasible.
 """
@@ -41,8 +40,14 @@ from .analytics import from_qindex, qindex, qkey, quarter_of
 
 ORDER = ["bad", "avg", "mid", "good"]
 LABEL = {"good": "Best", "mid": "Economical", "avg": "Average", "bad": "Not feasible", "": "Not classified"}
-RULE = "profit-2"  # stored with every class; a lead classed under an older rule is worked out again when the server starts
+RULE = "profit-3"  # stored with every class; a lead classed under an older rule is worked out again when the server starts
 ACRE = 43560.0
+NOT_SURE = "Not sure"
+
+
+def label(L: Lead) -> str:
+    """The class as shown. "Not sure" = analysed, but too few website prices to judge it."""
+    return NOT_SURE if not L.lead_class and (L.class_metrics or {}).get("unsure") else LABEL.get(L.lead_class, "")
 
 
 def _window(today: date, n: int, basis: str) -> set[str]:
@@ -51,7 +56,7 @@ def _window(today: date, n: int, basis: str) -> set[str]:
 
 
 def _advertised(l: Layout) -> int | None:
-    """A layout's own current price when it came from a web page or was typed in ('4500-5000' -> 4750). EC-derived prices do not count."""
+    """A layout's own current price when it came from a web page or was typed in ('4500-5000' -> 4750). A price from anywhere else does not count."""
     if ((l.provenance or {}).get("current_bsp") or {}).get("source") not in ("web", "user"):
         return None
     v = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", (l.current_bsp or "").replace(",", ""))][:2]
@@ -71,66 +76,30 @@ def web_price(layouts: list[Layout], area: dict[str, Any] | None) -> dict[str, A
             out.append({"ppsf": p, "sqft": None, "total": None, "place": l.project_name, "site": urlparse(url).netloc.removeprefix("www.") or "typed by you", "url": url})
     v = [x["ppsf"] for x in out]
     return {"median": round(statistics.median(v)) if v else None, "n": len(v), "low": min(v, default=None), "high": max(v, default=None),
-            "sites": sorted({x["site"] for x in out}), "listings": sorted(out, key=lambda x: x["ppsf"])[:60], "at": (area or {}).get("at")}
+            "sites": sorted({x["site"] for x in out}), "listings": sorted(out, key=lambda x: x["ppsf"])[:60], "at": (area or {}).get("at"),
+            "error": (area or {}).get("error") or "", "wider": (area or {}).get("wider") or []}
 
 
 def benchmark(layouts: list[Layout], s: dict[str, Any], today: date | None = None, area: dict[str, Any] | None = None, unfinished: int = 0) -> dict[str, Any]:
-    """Price and sales pace around a subject, from the finished analysis of its nearby layouts and from websites.
+    """The plot price around a land (from websites only) and how fast plots sell there (plots counted in the ECs of its nearby layouts).
     `unfinished` = EC searches that did not finish: then few sales may only mean missing data."""
     today = today or date.today()
-    basis = str(s.get("excel.quarter_basis", "calendar"))
-    n_q = max(1, int(s["leads.price_quarters"]))
-    cutoff_months = int(s["leads.recent_months"])
     peers = [l for l in layouts if l.enabled and l.role != "subject"]
-    win = _window(today, max(1, int(s["leads.slow_window_quarters"])), basis)
-    prices: list[float] = []
+    win = _window(today, max(1, int(s["leads.slow_window_quarters"])), str(s.get("excel.quarter_basis", "calendar")))
     sold_n = sum((l.metrics or {}).get("total_sold") or 0 for l in peers if (l.metrics or {}).get("sold_sqft"))
     sold_sqft = sum((l.metrics or {}).get("sold_sqft") or 0 for l in peers)
-    rows: list[dict[str, Any]] = []
-    units_recent = 0
-    for l in peers:
-        m = l.metrics or {}
-        ppsf = {k: v for k, v in (m.get("ppsf") or {}).items() if v}
-        units_recent += sum(n for k, n in (m.get("units") or {}).items() if k in win)
-        row = {"layout": l.project_name, "distance_km": l.distance_km, "price": None, "last_sale": m.get("last_sale"), "counted": False,
-               "units": m.get("total_sold") or 0}
-        if ppsf:
-            latest = sorted(ppsf)[-n_q:]
-            row["price"] = round(sum(ppsf[k] for k in latest) / len(latest))
-            ls = m.get("last_sale")
-            recent = False
-            if ls:
-                y, mo, d = (int(x) for x in ls.split("-"))
-                age = (today.year - y) * 12 + (today.month - mo)
-                recent = age <= cutoff_months
-            row["counted"] = recent
-            if recent:
-                prices.append(row["price"])
-        rows.append(row)
-    ec = round(statistics.median(prices)) if len(prices) >= int(s["leads.min_comparables"]) else None
     web = web_price(peers, area)
     usable = web["median"] if web["n"] >= int(s["leads.web_min_listings"]) else None
-    how = str(s["leads.price_source"])
-    if how == "ec":
-        source = "ec"
-    elif how == "higher":
-        source = "web" if (usable or 0) >= (ec or 0) and usable else "ec"
-    else:
-        source = "web" if usable else "ec"
     return {
-        "market_ppsf": usable if source == "web" else ec,
-        "price_source": source,
-        "ec_ppsf": round(statistics.median(prices)) if prices else None,
+        "market_ppsf": usable,
+        "price_source": "web" if usable else "",
         "web": web,
         "unfinished": unfinished,
-        "comparables": len(prices),
         "layouts": len(peers),
-        "with_sales": sum(1 for r in rows if r["price"]),
-        "units_recent": units_recent,
+        "units_recent": sum(n for l in peers for k, n in ((l.metrics or {}).get("units") or {}).items() if k in win),
         "window_quarters": len(win),
         "monthly": pace.nearby(peers, today, int(s["leads.pace_months"])),
         "plot_sqft": round(sold_sqft / sold_n) if sold_n else None,  # the usual plot size nearby, from the sale deeds
-        "rows": rows,
     }
 
 
@@ -139,22 +108,46 @@ def saleable_share(s: dict[str, Any]) -> float:
     return float(s["leads.saleable_per_acre"]) / ACRE
 
 
+def _cost(ask_per_sqft: float, s: dict[str, Any]) -> tuple[float, dict[str, int]]:
+    """What a sqft of plot costs us (exact), and the same in whole rupees to show."""
+    per_acre, dev = float(s["leads.saleable_per_acre"]), float(s["leads.dev_cost"])
+    land = ask_per_sqft * ACRE / per_acre
+    return land + dev, {"land_cost": round(land), "dev_cost": round(dev), "total_cost": round(land + dev),
+                        "ask_per_acre": round(ask_per_sqft * ACRE), "saleable_per_acre": round(per_acre)}
+
+
+def _levels(s: dict[str, Any]) -> list[tuple[str, float]]:
+    return [("good", float(s["leads.profit_best"])), ("mid", float(s["leads.profit_economical"])), ("avg", float(s["leads.profit_average"]))]
+
+
 def profit(ask_per_sqft: float, plot_price: float, s: dict[str, Any]) -> dict[str, Any]:
     """The client's sum for an outright land. All prices are per sqft of plot, except the land prices per acre."""
     per_acre, dev = float(s["leads.saleable_per_acre"]), float(s["leads.dev_cost"])
     sell = plot_price * float(s["leads.sell_pct"]) / 100.0
-    land = ask_per_sqft * ACRE / per_acre
-    cost = land + dev
-    levels = [("good", float(s["leads.profit_best"])), ("mid", float(s["leads.profit_economical"])), ("avg", float(s["leads.profit_average"]))]
+    cost, shown = _cost(ask_per_sqft, s)
     pct = round((sell / cost - 1) * 100, 1)
     return {
-        "pct": pct, "cls": next((c for c, least in levels if pct >= least), "bad"),
-        "land_cost": round(land), "dev_cost": round(dev), "total_cost": round(cost), "sell": round(sell),
-        "ask_per_acre": round(ask_per_sqft * ACRE), "saleable_per_acre": round(per_acre),
+        "pct": pct, "cls": next((c for c, least in _levels(s) if pct >= least), "bad"), **shown, "sell": round(sell),
         # the highest land price that still gives each level its profit (None: not possible at this selling price)
         "levels": [{"cls": c, "label": LABEL[c], "profit": least, "sell_at": round(cost * (1 + least / 100)),
-                    "max_per_acre": round(m) if (m := (sell / (1 + least / 100) - dev) * per_acre) > 0 else None} for c, least in levels],
+                    "max_per_acre": round(m) if (m := (sell / (1 + least / 100) - dev) * per_acre) > 0 else None} for c, least in _levels(s)],
     }
+
+
+def needed(ask_per_sqft: float, s: dict[str, Any]) -> dict[str, Any]:
+    """Without a known plot price: what plots nearby would have to sell at for each level."""
+    cost, shown = _cost(ask_per_sqft, s)
+    return {**shown, "levels": [{"cls": c, "label": LABEL[c], "profit": least, "sell_at": round(cost * (1 + least / 100) * 100 / float(s["leads.sell_pct"]))}
+                                for c, least in reversed(_levels(s))]}
+
+
+def _why_no_price(web: dict[str, Any], s: dict[str, Any]) -> str:
+    if web.get("error"):
+        return "Not sure: website prices could not be checked"
+    if not web.get("n") and not web.get("at"):
+        return "Not sure: website prices have not been read yet"
+    n = web.get("n", 0)
+    return f"Not sure: only {n} website price{'' if n == 1 else 's'} found nearby, {int(s['leads.web_min_listings'])} needed"
 
 
 def _pace(lead: dict[str, Any], bench: dict[str, Any], s: dict[str, Any], p: dict[str, Any] | None = None) -> dict[str, Any] | None:
@@ -175,25 +168,17 @@ def _down(c: str) -> str:
 
 
 def rule(lead: dict[str, Any], bench: dict[str, Any], s: dict[str, Any]) -> dict[str, Any]:
-    """The decision. Returns {cls, profit, ratio_pct (JV only), pace, summary, facts[], needs}. cls is '' when it cannot be decided,
-    and `needs` says what is missing."""
+    """The decision. Returns {cls, profit, ratio_pct (JV only), pace, summary, facts[], needs, unsure, needed}. cls is '' when it cannot be
+    decided: `needs` says what is missing, and `unsure` that it is the nearby plot price (`needed` = the prices that would be enough)."""
     facts: list[str] = []
-    out: dict[str, Any] = {"cls": "", "ratio_pct": None, "profit": None, "pace": _pace(lead, bench, s), "summary": "", "facts": facts, "needs": ""}
+    out: dict[str, Any] = {"cls": "", "ratio_pct": None, "profit": None, "pace": _pace(lead, bench, s), "summary": "", "facts": facts, "needs": "",
+                           "unsure": False, "needed": None}
     mp = bench.get("market_ppsf")
-    web, ec = bench.get("web") or {}, bench.get("ec_ppsf")
-    if not mp or (bench.get("price_source") != "web" and bench.get("comparables", 0) < int(s["leads.min_comparables"])):
-        out["needs"] = (f"Not enough nearby prices to compare: {web.get('n', 0)} on websites ({int(s['leads.web_min_listings'])} needed) and "
-                        f"{bench.get('comparables', 0)} layouts with recent registered sales ({int(s['leads.min_comparables'])} needed)")
-        return out
-    if bench.get("price_source") == "web":
+    web = bench.get("web") or {}
+    if mp and web.get("n"):
+        far = ", ".join(f"{x['village']} ({x['km']:g} km)" if x.get("km") is not None else x["village"] for x in web.get("wider") or [])
         facts.append(f"Websites ask about Rs {mp:,.0f} per sqft for plots nearby (middle of {web['n']} adverts, Rs {web['low']:,} to {web['high']:,}, "
-                     f"on {', '.join(web['sites'][:3])})")
-        if ec:
-            facts.append(f"Registered EC price: about Rs {ec:,.0f} per sqft. Not used, because deeds usually show the guideline value, not the real price")
-    else:
-        facts.append(f"Registered EC price of nearby plots: about Rs {mp:,.0f} per sqft ({bench['comparables']} layouts)"
-                     + (". Too few website prices were found; EC prices are usually lower than the market, so this class may be too strict"
-                        if str(s["leads.price_source"]) != "ec" else ""))
+                     f"on {', '.join(web['sites'][:3])})" + (f". The nearest villages had too few adverts, so {far} were read too" if far else ""))
     deal = lead.get("deal_type") or ""
     if deal == "JV":
         share = lead.get("landowner_share_pct")
@@ -201,17 +186,23 @@ def rule(lead: dict[str, Any], bench: dict[str, Any], s: dict[str, Any]) -> dict
             out["needs"] = "JV: type the landowner's share on the lead page (the chat does not say which side of the ratio is whose)"
             return out
         ratio = share * saleable_share(s)
-        implied = mp * ratio / 100.0
         good, mid = float(s["leads.good_max_pct"]), float(s["leads.mid_max_pct"])
         cls = "good" if ratio <= good else "mid" if ratio <= mid else "bad"
         out["ratio_pct"] = round(ratio, 1)
-        facts.append(f"JV: landowner share {share:g}% of about {saleable_share(s) * 100:.0f}% saleable land = about Rs {implied:,.0f} per sqft of land, {ratio:.0f}% of the plot price")
+        worth = f"about Rs {mp * ratio / 100:,.0f} per sqft of land, " if mp else ""  # the class goes by the share alone, so it needs no price
+        facts.append(f"JV: landowner share {share:g}% of about {saleable_share(s) * 100:.0f}% saleable land = {worth}{ratio:.0f}% of the plot price")
         facts.append(f"{ratio:.0f}% against the JV limits of {good:g}% and {mid:g}% gives {LABEL[cls]}. This is the older share rule: there is no profit rule for JV yet")
         out["summary"] = f"JV: the landowner's {share:g}% share works out to {ratio:.0f}% of the nearby plot price (older share rule, no profit rule for JV yet)"
     else:
         ask = lead.get("ask_per_sqft")
         if not ask:
             out["needs"] = "No asking price per sqft: add the price (or the extent for a total price)"
+            return out
+        if not mp:
+            n = out["needed"] = needed(ask, s)
+            out["unsure"] = True
+            at = ", ".join(f"Rs {x['sell_at']:,} for {x['label']}" for x in n["levels"])
+            out["needs"] = f"{_why_no_price(web, s)}. The total cost is Rs {n['total_cost']:,} per sqft of plot, so plots here must sell at {at}"
             return out
         p = out["profit"] = profit(ask, mp, s)
         out["pace"] = _pace(lead, bench, s, p)
@@ -292,7 +283,7 @@ def classify_lead(db: Session, L: Lead, explain: Callable[[str, str], str] | Non
     bench = benchmark(lays, s, today, a.area_price, unfinished)
     lv = lead_values(L)
     dec = rule(lv, bench, s)
-    L.class_metrics = {"rule": RULE, "bench": bench, **{k: dec[k] for k in ("profit", "ratio_pct", "pace", "facts", "needs")}}
+    L.class_metrics = {"rule": RULE, "bench": bench, **{k: dec[k] for k in ("profit", "ratio_pct", "pace", "facts", "needs", "unsure", "needed")}}
     if by_hand:
         return L.lead_class
     L.lead_class, L.class_by, L.classified_at = dec["cls"], "auto", now()

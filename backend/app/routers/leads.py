@@ -79,7 +79,8 @@ def _out(L: Lead, s: dict[str, Any], a: Analysis | None = None, unfinished: int 
     d = row(L, exclude=("evidence", "class_metrics"))
     d["unfinished_searches"] = unfinished
     d["price_source"] = ((L.class_metrics or {}).get("bench") or {}).get("price_source", "")
-    d["class_label"] = lead_class.LABEL.get(L.lead_class, "")
+    d["class_label"] = lead_class.label(L)
+    d["needed"] = (L.class_metrics or {}).get("needed")  # no known plot price: what plots would have to sell at for each level
     d["repeat"] = (L.offer_count or 1) >= int(s["leads.repeat_min"])
     d["pin_link"] = leads_excel.pin_link(L)
     d["analysis_status"] = a.status if a else ""
@@ -90,6 +91,7 @@ def _out(L: Lead, s: dict[str, Any], a: Analysis | None = None, unfinished: int 
     d["ratio_pct"] = (L.class_metrics or {}).get("ratio_pct")  # JV only
     d["profit"] = (L.class_metrics or {}).get("profit")  # outright only: cost, selling price, profit %, highest land price per level
     d["pace"] = (L.class_metrics or {}).get("pace")
+    d["price_error"] = (((L.class_metrics or {}).get("bench") or {}).get("web") or {}).get("error", "")  # why websites could not be read
     d["market_ppsf"] = ((L.class_metrics or {}).get("bench") or {}).get("market_ppsf")
     return d
 
@@ -203,7 +205,7 @@ def _layout(l: Layout, per_month: float | None) -> dict[str, Any]:
     known = bool(m) and not m.get("no_data")
     return {"id": l.id, "name": l.project_name, "developer": l.developer, "distance_km": l.distance_km, "units": l.launched_units, "registered": m.get("since") or (l.launch_date.isoformat() if l.launch_date else None),
             "sold": m.get("total_sold") if known else None, "unsure": bool(m.get("unsure") or (known and m.get("partial"))), "left_out": m.get("left_out") or {}, "per_month": per_month,
-            "avg_ppsf": m.get("avg_ppsf"), "current_bsp": l.current_bsp, "last_sale": m.get("last_sale"), "role": l.role, "lat": l.lat, "lon": l.lon}
+            "current_bsp": l.current_bsp, "last_sale": m.get("last_sale"), "role": l.role, "lat": l.lat, "lon": l.lon}
 
 
 NEARBY_ROWS = 60

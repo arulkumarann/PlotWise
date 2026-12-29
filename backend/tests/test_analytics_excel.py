@@ -63,6 +63,12 @@ def test_metrics_and_derived_fields():
               absorbed_pct=None, launched_sqft=None, unit_size_range="", launch_bsp=999, current_bsp="", metrics={})
     apply_metrics(lay2, m)
     assert lay2.launch_bsp == 999
+    # the price in a deed is never shown as a selling price, and one stored by an older version goes
+    assert "launch_bsp" not in m and "current_bsp" not in m and m["ppsf"] and lay.launch_bsp is None and lay.current_bsp == ""
+    old = NS(provenance={"launch_bsp": {"source": "derived"}, "current_bsp": {"source": "derived"}}, launch_date=None, launched_units=None, unsold_units=None,
+             absorbed_pct=None, launched_sqft=None, unit_size_range="", launch_bsp=1000.0, current_bsp="1000-1100", metrics={})
+    apply_metrics(old, m)
+    assert (old.launch_bsp, old.current_bsp) == (None, "") and "current_bsp" not in old.provenance
 
 
 def test_workbook_matches_sample_layout():

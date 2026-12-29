@@ -74,21 +74,21 @@ export function NearbyMonths({ monthly }: { monthly: Monthly }) {
           <YAxis yAxisId="p" orientation="right" tick={{ fontSize: 10, fill: 'rgb(var(--muted))' }} tickLine={false} axisLine={false} tickFormatter={(v) => `₹${v}`} />
           <Tooltip contentStyle={{ borderRadius: 14, border: '1px solid rgb(var(--line))', background: 'rgb(var(--card))', fontSize: 12 }} />
           <Bar yAxisId="u" dataKey="sold" name="Plots sold" fill="rgb(47 91 255)" radius={[4, 4, 0, 0]} maxBarSize={22} />
-          <Line yAxisId="p" type="monotone" dataKey="ppsf" name="Registered price / sqft" stroke="rgb(217 119 6)" strokeWidth={2} dot={{ r: 2 }} connectNulls />
+          <Line yAxisId="p" type="monotone" dataKey="ppsf" name="Average EC price / sqft" stroke="rgb(217 119 6)" strokeWidth={2} dot={{ r: 2 }} connectNulls />
         </ComposedChart>
       </ResponsiveContainer>
       <div className="mt-3 overflow-x-auto">
         <table className="w-full min-w-[420px] border-collapse">
-          <thead><tr>{['Month', 'Plots sold', 'Layouts', 'Per layout', 'Registered ₹/sqft'].map((h) => <th key={h} className="th">{h}</th>)}</tr></thead>
+          <thead><tr>{['Month', 'Plots sold', 'Layouts', 'Per layout'].map((h) => <th key={h} className="th">{h}</th>)}</tr></thead>
           <tbody>
             {(all ? rows : rows.slice(0, FIRST)).map((r) => (
-              <tr key={r.month}><td className="td whitespace-nowrap font-mono">{month(r.month)}</td><td className="td font-mono">{r.sold}</td><td className="td font-mono">{r.layouts}</td><td className="td font-mono">{num(r.each, 1)}</td><td className="td font-mono">{inr(r.ppsf)}</td></tr>
+              <tr key={r.month}><td className="td whitespace-nowrap font-mono">{month(r.month)}</td><td className="td font-mono">{r.sold}</td><td className="td font-mono">{r.layouts}</td><td className="td font-mono">{num(r.each, 1)}</td></tr>
             ))}
           </tbody>
         </table>
       </div>
       {rows.length > FIRST && <button className={more} onClick={() => setAll(!all)}>{all ? 'Show the last 12 months' : `Show ${rows.length} months`}</button>}
-      <p className="mt-3 text-xs text-muted">From sale deeds, so the price is usually the guideline value. {left && `Left out: ${left}. `}Altogether {plots(monthly.sold)} sold in the layouts' first {monthly.window} months.</p>
+      <p className="mt-3 text-xs text-muted">From the ECs. The orange line is the average price in the deeds. It is not used for the profit or the class. {left && `Left out: ${left}. `}Altogether {plots(monthly.sold)} sold in the layouts' first {monthly.window} months.</p>
     </div>
   )
 }

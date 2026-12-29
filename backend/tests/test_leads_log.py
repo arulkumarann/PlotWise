@@ -235,7 +235,7 @@ def test_media_pins_and_ec_steps_write_lines(db):
     assert got[0].startswith("Pin Test: map link could not be read: Could not open the link (ConnectError). Will try again in 20 min")
     assert got[1] == "Pin Test: map link opened, pin saved (12.9000, 80.2000)"
 
-    db.add(Analysis(id="a77", name="x", status="review"))
+    db.add(Analysis(id="a77", name="x", status="review", area_price={"listings": [{"ppsf": 20000, "sqft": s, "total": None, "place": "X", "site": "olx.in", "url": "u"} for s in (1000, 1100, 1200)], "at": "2026-12-27"}))
     db.add(Layout(analysis_id="a77", project_name="N", role="peer", metrics={"ppsf": {"2026-Q3": 20000}, "units": {"2026-Q3": 9}, "last_sale": "2026-11-01", "total_sold": 9}))
     L = db.query(Lead).one()
     L.analysis_id, L.ec_status, L.deal_type, L.ask_per_sqft = "a77", "running", "OR", 2000
@@ -255,7 +255,7 @@ def test_a_later_message_that_changes_the_price_makes_the_class_be_worked_out_ag
     from app.services.analytics import qkey, quarter_of
 
     q = qkey(*quarter_of(date.today()))
-    db.add(Analysis(id="a5", name="x", status="review"))
+    db.add(Analysis(id="a5", name="x", status="review", area_price={"listings": [{"ppsf": 10000, "sqft": s, "total": None, "place": "X", "site": "olx.in", "url": "u"} for s in (1000, 1100, 1200)], "at": "2026-12-27"}))
     db.add(Layout(analysis_id="a5", project_name="N", role="peer", metrics={"ppsf": {q: 10000}, "units": {q: 9}, "total_sold": 9,
                                                                              "last_sale": (date.today() - timedelta(days=20)).isoformat()}))
     msg(db, "919000000401", text="1.25 acres Pallikaranai per ground 60 lakhs")

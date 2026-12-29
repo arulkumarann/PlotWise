@@ -77,6 +77,21 @@ def _raise(r: httpx.Response, name: str) -> None:
         raise SearchError(f"{name} failed: HTTP {r.status_code} {r.text[:100]}")
 
 
+def plain_reason(e: Exception | str) -> str:
+    """Why the websites could not be read, in words for the lead page."""
+    t = str(e)
+    if isinstance(e, Exception) and not isinstance(e, (SearchError, httpx.HTTPError)):
+        return "Gemini could not read the pages"
+    code = m.group(1) if (m := re.search(r"HTTP (\d{3})", t)) else ""
+    if code == "402" or "InsufficientBalance" in t:
+        return "the search account has run out of credit"
+    if code in ("401", "403"):
+        return "the search key is not accepted"
+    if code == "429":
+        return "too many searches at once"
+    return "the websites did not answer"
+
+
 # ------------------------------------------------------------------ providers
 def search_jina(query: str, domains: list[str], n: int, transport: httpx.BaseTransport | None = None) -> list[Hit]:
     """SERP only (no page content): cheap and about 1 s. `domains[0]` limits the search to that site."""
@@ -98,6 +113,8 @@ def read_jina(url: str, transport: httpx.BaseTransport | None = None) -> str:
                "X-Respond-Timing": "html", "X-Timeout": "18"}
     with _client(transport, READ_TIMEOUT) as c:
         r = c.get("https://r.jina.ai/" + url, headers=headers)
+    if r.status_code in (401, 402, 429):  # our account, not the page
+        _raise(r, "Jina Reader")
     if r.status_code >= 400:
         return ""
     return ((r.json().get("data") or {}).get("content") or "").strip()

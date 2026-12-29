@@ -13,6 +13,9 @@ from app.settings_schema import DEFAULTS
 T0 = datetime(2026, 12, 1, 10, 0)
 
 
+ADVERTS = {"listings": [{"ppsf": 20000, "sqft": s, "total": None, "place": "X", "site": "magicbricks.com", "url": "u"} for s in (1000, 1100, 1200)], "at": "2026-12-27"}
+
+
 def mk(**kw):
     base = dict(contact="919000000031", mediator_name="Test Kumar", mobile="9000000031", party_type="Mediator", mode="Inbound", deal_type="OR",
                 land_extent="1.25 Acres", extent_sqft=54450, land_details="Pallikaranai near test colony", price_terms="Per ground 1.40 crores",
@@ -122,8 +125,8 @@ def test_class_by_hand_then_back_to_automatic(client):
     none = mk(contact="919000000035")
     assert client.post(f"/api/leads/{none}/class", json={"cls": "auto"}).status_code == 400  # nothing to classify from yet
     with SessionLocal() as db:
-        db.add(Analysis(id="a1", name="x", status="review"))
-        db.add(Layout(analysis_id="a1", project_name="N", role="peer", metrics={"ppsf": {"2026-Q3": 20000}, "units": {"2026-Q3": 9}, "last_sale": "2026-11-01", "total_sold": 9}))
+        db.add(Analysis(id="a1", name="x", status="review", area_price=ADVERTS))
+        db.add(Layout(analysis_id="a1", project_name="N", role="peer", metrics={"ppsf": {"2026-Q3": 5000}, "units": {"2026-Q3": 9}, "last_sale": "2026-11-01", "total_sold": 9}))
         db.commit()
     auto = client.post(f"/api/leads/{lid}/class", json={"cls": "auto"}).json()["lead"]
     assert auto["class_by"] == "auto" and auto["lead_class"] == "good" and auto["market_ppsf"] == 20000 and auto["profit"]["pct"] == 94.7
@@ -150,7 +153,7 @@ def test_extract_needs_gemini_and_never_runs_twice_at_once(client):
 
 # ------------------------------------------------------------------ Excel 1
 def test_excel_one_has_the_clients_columns_and_colours_each_row(client):
-    mk(lead_class="good", class_reason="Cheap.", ec_status="review", class_metrics={"bench": {"market_ppsf": 20000}, "profit": lead_class.profit(5833.33, 20000, DEFAULTS)}, lat=12.9, lon=80.2, offer_count=2)
+    mk(lead_class="good", class_reason="Cheap.", ec_status="review", class_metrics={"bench": {"market_ppsf": 20000, "price_source": "web", "web": {"n": 7}}, "profit": lead_class.profit(5833.33, 20000, DEFAULTS)}, lat=12.9, lon=80.2, offer_count=2)
     mk(contact="919000000032", mediator_name="Second", lead_class="bad", deal_type="JV", ask_per_sqft=None, class_metrics={"bench": {"market_ppsf": 10000}, "ratio_pct": 36.0})
     mk(contact="919000000033", mediator_name="Third", lead_class="")
     r = client.get("/api/leads/export.xlsx")
@@ -168,7 +171,7 @@ def test_excel_one_has_the_clients_columns_and_colours_each_row(client):
     assert fills == {"Test Kumar": "A8E6A1", "Second": "F4A6A6", "Third": "E3E3E3"}  # green, red, grey
     kumar, second = by["Test Kumar"], by["Second"]
     at = lambda r_, name: ws.cell(row=r_, column=head.index(name) + 1).value  # noqa: E731
-    assert [at(kumar, n) for n in head[13:]] == ["Best", "Cheap.", 94.7, None, None, None, None, 10273, 20000, "Registered (EC)", 5833, 25.41, 33.37, "Done", "Yes, 2 times"]
+    assert [at(kumar, n) for n in head[13:]] == ["Best", "Cheap.", 94.7, None, None, None, None, 10273, 20000, "Websites (7 adverts)", 5833, 25.41, 33.37, "Done", "Yes, 2 times"]
     assert ws.cell(row=kumar, column=11).value.startswith("https://www.google.com/maps?q=12.9")  # a pin without a link still opens on the map
     assert at(second, "LAND PRICE ASKED (INR PER SQFT)") == 3600  # JV: the implied price (36% of 10,000)
     assert at(second, "PROFIT %") is None and at(second, "LEAD CLASS") == "Not feasible" and at(by["Third"], "LEAD CLASS") == "Not classified"
@@ -217,8 +220,8 @@ def test_a_stored_photo_shows_in_the_lead_with_a_link_and_a_failed_one_says_why(
 
 def test_changing_a_number_in_settings_reclasses_analysed_leads_at_once(client):
     with SessionLocal() as db:
-        db.add(Analysis(id="a1", name="x", status="review"))
-        db.add(Layout(analysis_id="a1", project_name="N", role="peer", metrics={"ppsf": {"2026-Q3": 20000}, "units": {"2026-Q3": 9}, "last_sale": "2026-11-01", "total_sold": 9}))
+        db.add(Analysis(id="a1", name="x", status="review", area_price=ADVERTS))
+        db.add(Layout(analysis_id="a1", project_name="N", role="peer", metrics={"ppsf": {"2026-Q3": 5000}, "units": {"2026-Q3": 9}, "last_sale": "2026-11-01", "total_sold": 9}))
         db.commit()
     lid = mk(analysis_id="a1", ec_status="review")
     client.post(f"/api/leads/{lid}/class", json={"cls": "auto"})

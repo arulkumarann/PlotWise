@@ -303,7 +303,7 @@ def test_both_excels_show_the_months(db, client):
         rows = cells(wb["Sold by month"])
         k = len(lead)
         assert rows[1][: k + 7] == [*lead, "A", "KAILASH NAGAR", 2.6, rows[1][k + 3], 40, 24, 2] and rows[1][k + 3].date() == date(2025, 1, 6)
-        assert rows[0].index("Dec-25\nsold") and rows[1][rows[0].index("Dec-25\nsold")] == 2 and rows[1][rows[0].index("Dec-25\nINR/sqft")] == 2000
+        assert rows[0].index("Dec-25\nsold") and rows[1][rows[0].index("Dec-25\nsold")] == 2 and not any("INR" in str(h) for h in rows[0])  # EC prices only by quarter
         assert "2.0 plots a month" in rows[2][k + 1]
         land = cells(wb["This land by month"])
         assert "about 52 months" not in land[1][0] and "later than 1 year" in land[1][0] and land[2][k:k + 3] == [1, 2, 2] and land[-1][0] == "... and so on until month 52"
