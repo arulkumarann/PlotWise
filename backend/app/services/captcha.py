@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import os
 import threading
 import time
 from dataclasses import dataclass, field
@@ -11,6 +12,43 @@ from ..db import session_scope
 from ..models import CaptchaRequest, now
 from ..progress import emit
 from .tnreginet import CaptchaAnswer
+
+# ---- auto-solver (Gemini Helium OCR) ----
+_AUTO_PROMPT = "Extract all text exactly as written dont make any mistakes."
+_AUTO_MODEL = "gemini-helium"
+
+
+def _auto_enabled() -> bool:
+    """Read the toggle. False on any error so a bad setting never blocks searches."""
+    try:
+        from ..settings_schema import effective
+        with session_scope() as db:
+            return bool(effective(db).get("ec.captcha_auto_solve", False))
+    except Exception:
+        return False
+
+
+def _auto_solve(png: bytes) -> str:
+    """OCR the CAPTCHA with Gemini Helium. Returns '' on any failure."""
+    try:
+        api_key = os.getenv("GEMINI_API_KEY")
+        if not api_key:
+            return ""
+        from google import genai
+        from google.genai import types
+        client = genai.Client(api_key=api_key)
+        response = client.models.generate_content(
+            model=_AUTO_MODEL,
+            contents=[
+                types.Part.from_bytes(data=png, mime_type="image/png"),
+                _AUTO_PROMPT,
+            ],
+        )
+        text = (response.text or "").strip()
+        text = "".join(text.split())
+        return text[:12]
+    except Exception:
+        return ""
 
 
 @dataclass
@@ -45,6 +83,18 @@ class CaptchaBroker:
             db.add(row)
             db.flush()
             cid = row.id
+
+        # ---- auto-solver first (if enabled)
+        if _auto_enabled() and not cancelled():
+            auto_text = _auto_solve(png)
+            if auto_text:
+                self._finish(cid, "solved", auto_text)
+                emit(analysis_id, "ec_fetch", f"CAPTCHA auto-solved: {label}", captcha_id=cid, kind="captcha")
+                return CaptchaAnswer("answer", auto_text)
+            emit(analysis_id, "ec_fetch", f"CAPTCHA auto-solve failed, waiting for you: {label}",
+                 level="warn", captcha_id=cid, kind="captcha")
+
+        # ---- fallback: human wait (unchanged)
         slot = _Slot()
         with self._lock:
             self._slots[cid] = slot
@@ -71,7 +121,7 @@ class CaptchaBroker:
     def resolve(self, captcha_id: str, action: str, text: str = "") -> bool:
         with self._lock:
             slot = self._slots.get(captcha_id)
-            if slot is None or slot.event.is_set():  # unknown, or already answered (e.g. a double click)
+            if slot is None or slot.event.is_set():
                 return False
             slot.action, slot.text = action, text
             slot.event.set()

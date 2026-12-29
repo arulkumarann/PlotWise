@@ -26,6 +26,8 @@ SCHEMA: list[dict[str, Any]] = [
      "default": 3, "min": 1, "max": 8, "help": "New CAPTCHA is queued automatically after a wrong answer."},
     {"key": "ec.captcha_wait_min", "group": "EC search", "label": "CAPTCHA wait (minutes)", "type": "number",
      "default": 30, "min": 1, "max": 240, "help": "How long a search waits for you to type its CAPTCHA."},
+    {"key": "ec.captcha_auto_solve", "group": "EC search", "label": "Solve CAPTCHAs automatically", "type": "bool", "default": False,
+     "help": "On = Gemini Helium reads the CAPTCHA and types it for you (needs GEMINI_API_KEY in .env). If it fails, the CAPTCHA still waits for you. Off = manual only."},
     {"key": "ec.timeout_s", "group": "EC search", "label": "Page timeout (seconds)", "type": "number",
      "default": 90, "min": 20, "max": 300},
     {"key": "ec.max_parts", "group": "EC search", "label": "Most parts per big search", "type": "number", "default": 8, "min": 2, "max": 32,
