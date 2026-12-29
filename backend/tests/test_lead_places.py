@@ -200,6 +200,24 @@ def test_an_offer_without_its_message_number_is_not_stored_twice(db):
     assert [len(L.evidence) for L in again.values()] == [1, 1]  # traced to the same messages: not to '18 GROUND' or '300 acres available'
 
 
+def test_the_last_messages_of_an_old_land_do_not_make_a_new_one(db):
+    """A long chat is read from its latest messages only: the offer itself is no longer among them, its map link and a later remark are."""
+    from app.models import AppSetting
+    chat(db, (0, "Test Hill 45 acres. Per acre 5cr"), (3000, LINK), (9000, "Total area up to 40 acres"), (9500, "Test Town B 2.75acre"))
+    old = {**BIG, "land_details": "Test Hill near the lake", "extent_value": 45, "extent_text": "45 acres"}
+    first = read(db, {**old, "evidence": [1, 2, 3], "map_link": LINK}, {**SMALL, "evidence": [4]})
+    db.add(AppSetting(key="leads.context_messages", value=3))
+    db.commit()
+    rest = {**BIG, "land_details": "Another name", "extent_value": 40, "extent_text": "Total 40 acres", "price_text": "", "price_amount": None}
+    again = read(db, {**rest, "evidence": [1, 2], "map_link": LINK}, {**SMALL, "evidence": [3]})
+    assert set(again) == {"45 acres", "2.75acre"} and again["45 acres"].id == first["45 acres"].id
+    assert again["45 acres"].land_details == "Test Hill near the lake" and again["45 acres"].ask_per_sqft == first["45 acres"].ask_per_sqft
+    db.add(WaMessage(key="new", contact=A, direction="in", ts=T0 + timedelta(seconds=9900), type="text", text="Test Hill: price now 4cr per acre", extract_status="pending"))
+    db.commit()
+    now_4 = read(db, {**old, "price_text": "4cr per acre", "price_amount": 4, "evidence": [1, 3]}, {**SMALL, "evidence": [2]})
+    assert now_4["45 acres"].price_terms == "4cr per acre" and db.query(Lead).count() == 2  # a new message still updates it
+
+
 def test_one_land_listed_twice_in_one_answer_is_one_lead(db):
     chat(db, (0, "Sample property sketch"), (5000, "3 plots of 5 acres each, two places"))
     bare = {**SMALL, "land_details": "Sample property sketch", "extent_value": None, "extent_text": "", "price_amount": None, "price_text": "", "evidence": [1]}

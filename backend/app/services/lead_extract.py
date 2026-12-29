@@ -82,7 +82,7 @@ If nothing is offered, return {"sender": {"name": null, "is_owner": null}, "offe
 
 Rules:
 - Use only what the chat says. Never guess and never calculate: copy numbers as written and give the unit separately. Use null for anything not stated.
-- One offer per distinct land. A later message that corrects a price or adds details belongs to the same offer. Messages from SUBHAM are questions or negotiation, so do not read his numbers as an offer.
+- One offer per distinct land. A later message that corrects a price or size, or gives a total area, a location or details without naming another place, belongs to the same offer. Messages from SUBHAM are questions or negotiation, so do not read his numbers as an offer.
 - Copy any Google Maps link exactly. A line like "[map pin 12.9, 80.1]" is a pin the sender dropped: give its message number in pin_message.
 - One location (map pin or Maps link) belongs to one land. Messages with the same time can be listed in the wrong order, so when several lands are sent together never give one land two different locations.
 - "ground", "cent", "acre", "sq yard" (sqyd) are land units and "crore"/"lakh" are money scales: give the unit and scale as words, do not convert.
@@ -297,12 +297,16 @@ def _class_inputs(L: Lead) -> tuple:
 
 
 def upsert(db: Session, contact: str, n: dict[str, Any], settings: dict[str, Any], contact_row: WaContact | None,
-           first_dir: str, total_msgs: int, taken: set[str] | None = None) -> tuple[Lead | None, bool]:
-    """Store one offer. Returns (lead, created), or (None, False) for a lead you deleted that nobody has offered again since."""
+           first_dir: str, total_msgs: int, taken: set[str] | None = None, shown: set[str] | None = None) -> tuple[Lead | None, bool]:
+    """Store one offer. Returns (lead, created), or (None, False) when there is nothing to store: a lead you deleted that nobody has offered
+    again since, or the last few messages of a land stored long ago. `shown` = the messages Gemini saw (only the latest of a long chat)."""
     ev: list[WaMessage] = n.pop("evidence_msgs", [])
     leads = db.query(Lead).filter_by(contact=contact).order_by(Lead.created_at).all()
     ev_ids = [m.id for m in ev]
     L = find_match(leads, n, ev_ids, taken)
+    whole = lambda x: shown is None or set(x.evidence or []) <= shown  # noqa: E731
+    if ev_ids and not (L is not None and whole(L)) and any(set(ev_ids) <= set(x.evidence or []) and not whole(x) for x in leads):
+        return None, False  # nothing new, and its first message is too old to be shown: what is left would look like another, poorer offer
     created = L is None
     if created:
         gone = find_match(db.query(LeadDeleted).filter_by(contact=contact).all(), n, ev_ids)
@@ -400,7 +404,7 @@ def _read_one(contact: str, resolver, ask) -> dict[str, Any]:
     with session_scope() as db:
         taken: set[str] = set()
         for n in surest_first(db.query(Lead).filter_by(contact=contact).all(), ready):
-            L, created = upsert(db, contact, n, s, row, first_dir, total, taken)
+            L, created = upsert(db, contact, n, s, row, first_dir, total, taken, {m.id for m in by_no.values()})
             if L is None:
                 continue
             db.flush()

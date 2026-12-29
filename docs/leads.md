@@ -19,7 +19,7 @@ It only reads chat and returns what the sender wrote (place, extent and unit, pr
 
 **Map links** (`maplink.py`): the exact spot is read from the address the link opens. A link to a named place has no coordinates in its address, so it is opened in a browser, which shows them. A directions link counts as its destination. The map view inside a Google page is never used: it is only the middle of Chennai.
 
-**Same land or another one**: sizes more than 10% apart are two lands, even when a broker describes them in the same words. A lead keeps its analysis when its chat is read again.
+**Same land or another one**: sizes more than 10% apart are two lands, even when a broker describes them in the same words. A lead keeps its analysis when its chat is read again. Only the latest 80 messages of a chat are read (Settings), so when a land's first message is no longer among them, its remaining messages change nothing.
 
 ## The class rules (every number is in Settings, groups "Profit rule", "JV lands" and "Other checks")
 **Outright lands: the client's profit rule** (December 2026), per sqft of plot:

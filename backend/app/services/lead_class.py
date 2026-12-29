@@ -233,7 +233,7 @@ def rule(lead: dict[str, Any], bench: dict[str, Any], s: dict[str, Any]) -> dict
             facts.append(f"Slow nearby sales: {got} plots sold in the last {bench.get('window_quarters')} quarters, fewer than {need}"
                          + (f", so lowered to {LABEL[lowered]}" if lowered != cls else ""))
             if lowered != cls:
-                out["summary"] += f". Lowered to {LABEL[lowered]} because only {got} plots sold nearby in {bench.get('window_quarters')} quarters"
+                out["summary"] += f". Lowered to {LABEL[lowered]} because only {got} plot{'' if got == 1 else 's'} sold nearby in {bench.get('window_quarters')} quarters"
             cls = lowered
         else:
             facts.append(f"Nearby sales are healthy: {got} plots in the last {bench.get('window_quarters')} quarters")
