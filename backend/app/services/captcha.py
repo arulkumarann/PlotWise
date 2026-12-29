@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import base64
-import os
 import threading
 import time
 from dataclasses import dataclass, field
@@ -13,9 +12,8 @@ from ..models import CaptchaRequest, now
 from ..progress import emit
 from .tnreginet import CaptchaAnswer
 
-# ---- auto-solver (Gemini Helium OCR) ----
+# ---- auto-solver (Gemini Helium OCR, separate key from the main Gemini) ----
 _AUTO_PROMPT = "Extract all text exactly as written dont make any mistakes."
-_AUTO_MODEL = "gemini-helium"
 
 
 def _auto_enabled() -> bool:
@@ -31,14 +29,16 @@ def _auto_enabled() -> bool:
 def _auto_solve(png: bytes) -> str:
     """OCR the CAPTCHA with Gemini Helium. Returns '' on any failure."""
     try:
-        api_key = os.getenv("GEMINI_API_KEY")
+        from ..config import env
+        e = env()
+        api_key = e.captcha_gemini_api_key
         if not api_key:
             return ""
         from google import genai
         from google.genai import types
         client = genai.Client(api_key=api_key)
         response = client.models.generate_content(
-            model=_AUTO_MODEL,
+            model=e.captcha_gemini_model or "gemini-helium",
             contents=[
                 types.Part.from_bytes(data=png, mime_type="image/png"),
                 _AUTO_PROMPT,
