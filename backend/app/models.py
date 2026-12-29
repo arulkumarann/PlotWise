@@ -334,6 +334,7 @@ class Lead(Base):
     lat: Mapped[float | None] = mapped_column(Float, nullable=True)
     lon: Mapped[float | None] = mapped_column(Float, nullable=True)
     pin_source: Mapped[str] = mapped_column(String(16), default="")  # whatsapp_pin | link | text | manual
+    pin_options: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, default=list, nullable=True)  # several locations were sent together: [{lat, lon, url}] to choose from
 
     # --- EC analysis and class
     analysis_id: Mapped[str] = mapped_column(String(16), default="", index=True)

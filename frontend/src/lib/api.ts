@@ -141,6 +141,8 @@ export interface Lead {
   road_width: string; frontage: string; price_terms: string; pin_url: string; vc_remarks: string; meeting_schedule: string; notes: string
   extent_sqft: number | null; ask_per_sqft: number | null; landowner_share_pct: number | null; advance_inr: number | null
   lat: number | null; lon: number | null; pin_source: string
+  pin_options: { lat: number | null; lon: number | null; url: string }[]  // several locations came together: one has to be chosen
+  pin_moved: boolean  // the pin is not where the analysis was made
   analysis_id: string; ec_status: EcStatus; ec_note: string
   lead_class: LeadClass; class_by: string; class_reason: string; classified_at: string | null
   archived: boolean; offer_count: number; msg_count: number; edited: string[]; confidence: number | null

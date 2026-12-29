@@ -202,7 +202,7 @@ def test_the_button_says_so_when_it_is_already_reading_or_has_nothing_to_read(cl
 def test_a_failing_step_is_logged_and_the_loop_goes_on(client, monkeypatch):
     monkeypatch.setattr(env(), "gemini_api_key", "AIzaSyFAKEKEYFORTESTS1234")
 
-    def boom():
+    def boom(**_kw):
         raise RuntimeError("database is locked")
 
     monkeypatch.setattr(X, "run", boom)

@@ -246,6 +246,7 @@ export default function LeadDetail() {
               <p className="label">EC analysis</p>
               {A && <Link to={`/app/a/${A.id}`} className="inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.14em] text-brand hover:underline">Open full analysis <ExternalLink size={12} /></Link>}
             </div>
+            {L.pin_moved && !busy && <p className="mt-3 flex items-start gap-2 rounded-xl border border-warn/40 bg-warn/10 p-3 text-xs"><AlertTriangle size={14} className="mt-0.5 shrink-0 text-warn" /><span><strong>The pin is now somewhere else.</strong> This analysis is for the older place. Press the blue button at the top to analyse the new one.</span></p>}
             {!A && <p className="mt-3 text-sm text-muted">{L.lat == null ? (L.ec_note ? <span className="text-warn">{L.ec_note}</span> : 'No pin yet. Paste a Google Maps link or the coordinates below.') : L.ec_status === 'failed' ? <span className="text-bad">{L.ec_note}</span> : 'Not started. It will look at layouts registered near the pin and read their Encumbrance Certificates.'}</p>}
             {A && (
               <>
@@ -310,6 +311,20 @@ export default function LeadDetail() {
                 : <Field label="Asking price per sqft (₹)" value={L.ask_per_sqft} locked={lk('ask_per_sqft')} onSave={sv('ask_per_sqft')} mono />}
               <Field label="Advance (₹)" value={L.advance_inr} locked={lk('advance_inr')} onSave={sv('advance_inr')} mono />
             </div>
+
+            {L.pin_options.length > 0 && (
+              <div className="mt-5 rounded-2xl border border-warn/40 bg-warn/10 p-4">
+                <p className="text-sm font-semibold">{L.pin_options.length} locations were sent together. Which one is this land?</p>
+                <ul className="mt-3 grid gap-2">
+                  {L.pin_options.map((o, i) => (
+                    <li key={i} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-card px-3 py-2">
+                      <a className="inline-flex min-w-0 items-center gap-1.5 text-sm font-semibold text-brand underline" href={o.lat != null && o.lon != null ? mapsUrl(o.lat, o.lon) : o.url} target="_blank" rel="noreferrer"><MapPin size={13} />Location {i + 1}{o.lat != null && o.lon != null && <span className="font-mono text-xs font-normal">{o.lat.toFixed(5)}, {o.lon.toFixed(5)}</span>}<ExternalLink size={11} /></a>
+                      <button className="btn btn-primary btn-sm" disabled={save.isPending} onClick={() => save.mutate(o.lat != null ? { lat: o.lat, lon: o.lon, pin_url: o.url } : { pin_url: o.url })}>Use this one</button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
 
             <div className="mt-5 grid gap-4 rounded-2xl border border-line/70 p-4 sm:grid-cols-2">
               <Field className="sm:col-span-2" label="Pin location (Google Maps link)" value={L.pin_url} locked={lk('pin_url')} onSave={sv('pin_url')} placeholder="https://maps.app.goo.gl/..." help="Paste the link: the coordinates are read from it." />

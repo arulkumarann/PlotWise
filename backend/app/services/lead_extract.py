@@ -1,25 +1,27 @@
-"""WhatsApp messages -> leads. Gemini reads one sender's chat and lists the land offers in it; this module does everything
-else in plain code: units, prices, the JV share, the map pin, matching an offer to a lead already stored, and never touching a
-field a person edited by hand.
+"""WhatsApp messages -> leads. Gemini reads one sender's chat and lists the land offers in it; everything else is plain code: units,
+prices, the JV share, the map pin (lead_places.py decides which location is whose), matching an offer to a lead already stored, and
+never touching a field a person edited by hand.
 
 Nothing here sends a message. Only the stored copies of messages are read.
 """
 from __future__ import annotations
 
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timedelta
+from datetime import timedelta
 from difflib import SequenceMatcher
 from typing import Any, Callable
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from ..config import env
 from ..db import session_scope
 from ..models import Lead, LeadDeleted, WaContact, WaMessage, now
 from ..settings_schema import effective
-from . import gemini, lead_fields as F, lead_log, maplink
+from . import gemini, lead_fields as F, lead_log, lead_places, maplink
 
 _lock = threading.Lock()
 _FAIL: dict[str, float] = {}  # sender -> when the last attempt failed
@@ -82,6 +84,7 @@ Rules:
 - Use only what the chat says. Never guess and never calculate: copy numbers as written and give the unit separately. Use null for anything not stated.
 - One offer per distinct land. A later message that corrects a price or adds details belongs to the same offer. Messages from SUBHAM are questions or negotiation, so do not read his numbers as an offer.
 - Copy any Google Maps link exactly. A line like "[map pin 12.9, 80.1]" is a pin the sender dropped: give its message number in pin_message.
+- One location (map pin or Maps link) belongs to one land. Messages with the same time can be listed in the wrong order, so when several lands are sent together never give one land two different locations.
 - "ground", "cent", "acre", "sq yard" (sqyd) are land units and "crore"/"lakh" are money scales: give the unit and scale as words, do not convert.
 - A message like "60 builder, 40 land owner" states the landowner's share outright: then landowner_share_pct is 40. Many chats are broadcast listings: still extract each distinct land listed.
 - landowner_share_pct only if the chat says outright which side of a ratio belongs to the landowner. Otherwise null.
@@ -123,10 +126,24 @@ def _num(v: Any) -> float | None:
         return None
 
 
+def _trace(raw: dict[str, Any], by_no: dict[int, WaMessage]) -> list[WaMessage]:
+    """The message an offer was read from when Gemini did not name it: the sender's message holding most of the quoted words (the latest
+    of them). Without it the same land would be stored a second time on the next reading."""
+    quoted = [q for q in (_norm(_clean(raw.get(k))) for k in ("extent_text", "price_text", "land_details", "road_width_text", "frontage_text")) if len(q) > 2]
+    best: tuple[int, Any] = (0, None)
+    for m in by_no.values():
+        if m.direction == "in" and m.text:
+            text = _norm(m.text)
+            score = sum(1 for q in quoted if re.search(rf"(?<!\w){re.escape(q)}", text))
+            if score and score >= best[0]:
+                best = (score, m)
+    return [best[1]] if best[1] is not None else []
+
+
 def normalize(raw: dict[str, Any], by_no: dict[int, WaMessage], settings: dict[str, Any],
               resolver: Callable[[str], tuple[Any, str, str]] = maplink.pin_for) -> dict[str, Any]:
     ev_nos = [n for n in (raw.get("evidence") or []) if isinstance(n, int) and n in by_no]
-    ev = [by_no[n] for n in ev_nos]
+    ev = [by_no[n] for n in ev_nos] or _trace(raw, by_no)
     out: dict[str, Any] = {"evidence_msgs": ev}
 
     # extent
@@ -171,12 +188,14 @@ def normalize(raw: dict[str, Any], by_no: dict[int, WaMessage], settings: dict[s
     if pin_msg is not None and pin_msg.lat is not None and pin_msg.lon is not None:
         out.update(lat=round(pin_msg.lat, 6), lon=round(pin_msg.lon, 6), pin_source="whatsapp_pin", pin_url=link)
     else:
+        # its own link first; then coordinates or links in the messages its facts come from
         text = " ".join([link] + [m.text for m in ev if m.text] + [out["land_details"]])
         pin, used, _why = resolver(text)
         if pin is not None:
             out.update(lat=pin.lat, lon=pin.lon, pin_source="link" if pin.source == "link" else "text", pin_url=used or link)
         else:
             out["pin_url"] = link or used
+    out["map_link"], out["pin_options"] = link, []
     return out
 
 
@@ -192,8 +211,20 @@ def _km(a: Lead, b: dict[str, Any]) -> float | None:
     return haversine_km(a.lat, a.lon, b["lat"], b["lon"])
 
 
+def _alike(L: Any, n: dict[str, Any]) -> float:
+    a, b = _norm(L.land_details), _norm(n.get("land_details", ""))
+    return SequenceMatcher(None, a, b).ratio() if a and b else 0.0
+
+
+def _same_size(L: Any, n: dict[str, Any], within: float = 0.02) -> bool:
+    e1, e2 = L.extent_sqft, n.get("extent_sqft")
+    return bool(e1 and e2) and abs(e1 - e2) / max(e1, e2) <= within
+
+
 def _different(L: Any, n: dict[str, Any]) -> bool:
     """Clearly another land, even when both were read from the same message (one message often lists several lands)."""
+    if _same_size(L, n) and _alike(L, n) >= 0.6:
+        return False  # the same words and the same size: only its location was read differently this time
     d = _km(L, n)
     if d is not None:
         return d > 0.15
@@ -210,23 +241,32 @@ def find_match(leads: list[Any], n: dict[str, Any], ev_ids: list[str] | None = N
     `taken` = leads already matched in this reading: one reading lists every land once, so a second offer is never one of those."""
     leads = [L for L in leads if L.id not in (taken or ())]
     same = [L for L in leads if ev_ids and set(ev_ids) & set(L.evidence or []) and not _different(L, n)]
-    if same:
-        words = _norm(n.get("land_details", ""))
-        return max(same, key=lambda L: SequenceMatcher(None, _norm(L.land_details), words).ratio())
+    if same:  # one message can list two lands of the same size: the one at the same location is meant
+        return max(same, key=lambda L: (_same_size(L, n), (_km(L, n) or 0.0) <= 0.15, _alike(L, n)))
     for L in leads:
         d = _km(L, n)
         if d is not None:
-            if d <= 0.15:
+            if d <= 0.15 and (_same_size(L, n, 0.5) or not (L.extent_sqft and n.get("extent_sqft"))):
                 return L
-            continue  # both have a pin and they are far apart: a different land
-        a, b = _norm(L.land_details), _norm(n.get("land_details", ""))
-        sim = SequenceMatcher(None, a, b).ratio() if a and b else 0.0
+            continue  # far apart, or the same spot but a land of quite another size: a different land
+        if L.extent_sqft and n.get("extent_sqft") and "extent_sqft" not in (L.edited or []) and not _same_size(L, n, 0.1):
+            continue  # brokers describe several lands on one road in the same words: 11 acres and 3.5 acres are two lands
+        sim = _alike(L, n)
         if sim >= 0.75:
             return L
-        e1, e2 = L.extent_sqft, n.get("extent_sqft")
-        if e1 and e2 and abs(e1 - e2) / max(e1, e2) <= 0.02 and sim >= 0.45 and (not L.deal_type or not n.get("deal_type") or L.deal_type == n["deal_type"]):
+        nowhere = not (L.land_details and n.get("land_details")) and not (L.evidence and ev_ids)  # no place named, and one of them has no message
+        if _same_size(L, n) and (sim >= 0.45 or nowhere) and (not L.deal_type or not n.get("deal_type") or L.deal_type == n["deal_type"]):
             return L
     return None
+
+
+def surest_first(leads: list[Any], offers: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The offers of one reading in the order they should look for their lead: the one that fits a stored lead best goes first (its message,
+    then its size, then its words), so another land from the same message cannot take that lead, and with it the analysis and the class."""
+    def fit(n: dict[str, Any]) -> tuple:
+        ids = {m.id for m in n.get("evidence_msgs") or []}
+        return max(((_same_size(L, n), _alike(L, n)) for L in leads if ids & set(L.evidence or [])), default=(False, 0.0))
+    return sorted(offers, key=fit, reverse=True)
 
 
 def _apply(L: Lead, n: dict[str, Any]) -> None:
@@ -278,6 +318,8 @@ def upsert(db: Session, contact: str, n: dict[str, Any], settings: dict[str, Any
         L.mediator_name = names or n.get("mediator_name", "")
     n.pop("mediator_name", None)
     _apply(L, n)
+    if not {"lat", "pin_url"} & set(L.edited or []):
+        L.pin_options = n.get("pin_options") or []
     if inputs0 is not None and _class_inputs(L) != inputs0 and L.class_by != "manual":
         L.classified_at = None  # what the class is based on changed (say a new price): the next pass works the class out again
     L.evidence = sorted(set((L.evidence or []) + ev_ids))
@@ -294,9 +336,12 @@ def _meaningful(n: dict[str, Any]) -> bool:
     return bool(n.get("land_details") or n.get("land_extent") or n.get("pin_url") or n.get("lat") is not None or n.get("price_terms"))
 
 
-def pending_contacts(db: Session) -> list[str]:
-    rows = db.query(WaMessage.contact).filter(WaMessage.extract_status == "pending").distinct().all()
-    return [c for (c,) in rows]
+def pending_contacts(db: Session, quiet_s: float = 0) -> list[str]:
+    """Senders with unread messages. With `quiet_s`, one who is still sending (a message in the last seconds) waits for the next pass, so
+    lands forwarded together are read together; after five minutes the chat is read anyway."""
+    rows = db.query(WaMessage.contact, func.min(WaMessage.created_at), func.max(WaMessage.created_at)).filter(WaMessage.extract_status == "pending").group_by(WaMessage.contact).all()
+    t = now()
+    return [c for c, first, last in rows if not quiet_s or (t - last).total_seconds() >= quiet_s or (t - first).total_seconds() >= 300]
 
 
 def _label(row: WaContact | None, contact: str) -> str:
@@ -335,10 +380,11 @@ def _read_one(contact: str, resolver, ask) -> dict[str, Any]:
         if sender.get("is_owner") is True:
             n["party_type"] = "Owner"
         ready.append(n)
+    lead_places.settle(ready, by_no.values(), resolver)
     new = upd = 0
     with session_scope() as db:
         taken: set[str] = set()
-        for n in ready:
+        for n in surest_first(db.query(Lead).filter_by(contact=contact).all(), ready):
             L, created = upsert(db, contact, n, s, row, first_dir, total, taken)
             if L is None:
                 continue
@@ -352,7 +398,7 @@ def _read_one(contact: str, resolver, ask) -> dict[str, Any]:
 
 
 def run(limit_contacts: int | None = None, resolver: Callable[[str], tuple[Any, str, str]] = maplink.pin_for,
-        ask: Callable[[str, str], Any] | None = None, force: bool = False) -> dict[str, Any]:
+        ask: Callable[[str, str], Any] | None = None, force: bool = False, quiet_s: float = 0) -> dict[str, Any]:
     """Read every sender who has new messages (three at a time). Safe to call from the worker and from a button; one run at a time."""
     if not _lock.acquire(blocking=False):
         return {"busy": True}
@@ -368,7 +414,7 @@ def run(limit_contacts: int | None = None, resolver: Callable[[str], tuple[Any, 
             lead_log.log("read", "Cannot read messages: GEMINI_API_KEY is not set on the server", "error")
             return {**stats, "error": LAST["error"]}
         with session_scope() as db:
-            todo = pending_contacts(db)
+            todo = pending_contacts(db, quiet_s)
             s_ = effective(db)
         if limit_contacts:
             todo = todo[:limit_contacts]

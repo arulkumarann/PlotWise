@@ -96,11 +96,10 @@ def test_short_link_is_followed_but_only_inside_google():
     assert "evil.example" not in hit
 
 
-def test_a_page_that_carries_the_pin_in_its_body():
+def test_the_map_view_inside_a_page_is_not_a_pin():  # Google's page starts at its own default view (the middle of Chennai), not at the place
     c = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, text='<meta content="https://maps.google.com/maps/api/staticmap?center=12.7%2C80.2&zoom=15">')),
                      follow_redirects=False)
-    p, _ = M.resolve("https://maps.app.goo.gl/abc", c)
-    assert (p.lat, p.lon) == (12.7, 80.2)
+    assert M.resolve("https://maps.app.goo.gl/abc", c) == (None, "The link opened but showed no exact location")
 
 
 def test_square_yards_are_read():

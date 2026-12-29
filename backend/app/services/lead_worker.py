@@ -16,6 +16,7 @@ from . import lead_ec, lead_extract, lead_log, pipeline, wa_media
 
 log = logging.getLogger("plotwise.leads")
 INTERVAL = 30.0
+QUIET_S = 20.0  # a sender who is still sending is read on the next pass
 STATE: dict = {"started_at": None, "last_pass_at": None, "passes": 0, "last_error": ""}
 _stop = threading.Event()
 _thread: threading.Thread | None = None
@@ -41,7 +42,7 @@ def once() -> None:
         with session_scope() as db:
             auto = bool(effective(db)["leads.auto_extract"])
         if auto and env().has_gemini:
-            lead_extract.run()
+            lead_extract.run(quiet_s=QUIET_S)
 
     _step("Reading new messages", read)
     _step("Saving media", wa_media.download_pending)  # a received media id only lives for 7 days

@@ -84,6 +84,8 @@ def _out(L: Lead, s: dict[str, Any], a: Analysis | None = None, unfinished: int 
     d["pin_link"] = leads_excel.pin_link(L)
     d["analysis_status"] = a.status if a else ""
     d["analysis_progress"] = a.progress if a else 0.0
+    d["pin_options"] = L.pin_options or []
+    d["pin_moved"] = bool(a and None not in (a.subject_lat, a.subject_lon, L.lat, L.lon) and tnrera.haversine_km(a.subject_lat, a.subject_lon, L.lat, L.lon) > 0.15)
     d["needs"] = (L.class_metrics or {}).get("needs", "")
     d["ratio_pct"] = (L.class_metrics or {}).get("ratio_pct")  # JV only
     d["profit"] = (L.class_metrics or {}).get("profit")  # outright only: cost, selling price, profit %, highest land price per level
@@ -322,6 +324,8 @@ def patch(lid: str, body: LeadPatch, db: Session = Depends(get_db)):
                 warnings.append("That pin is outside Tamil Nadu: EC searches only cover Tamil Nadu")
         else:
             warnings.append(note or "Could not read coordinates from that link")
+    if L.lat is not None and {"lat", "lon", "pin_url"} & set(data):
+        L.pin_options = []  # a person chose
     L.edited = sorted(edited)
     if (L.lat, L.lon) != old_pin and L.analysis_id and L.ec_status not in lead_ec.ACTIVE:
         warnings.append("The pin changed: press Run EC to analyse the new place")

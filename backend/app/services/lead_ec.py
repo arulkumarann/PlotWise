@@ -219,6 +219,8 @@ def _sync(db, L: Lead, explain=None) -> bool:
             note = ""
         elif pinned:
             note = OUTSIDE
+        elif L.pin_options:
+            note = f"{len(L.pin_options)} locations were sent together: choose the right one"
         elif L.pin_url and (L.ec_note or "").startswith(NOTE_PIN):
             note = L.ec_note  # why the link could not be read (kept until it is)
         elif L.pin_url:

@@ -3,7 +3,7 @@
 ```
 Subham's phone -> Meta -> Dualhook -> /api/whatsapp/webhook/<key>   (stored raw, then parsed into messages)
    -> Gemini reads each sender's chat and lists the land offers in it            (services/lead_extract.py)
-   -> code works out sqft, price per sqft, JV share, the map pin and matches repeats   (lead_fields.py, maplink.py)
+   -> code works out sqft, price per sqft, JV share, the map pin and matches repeats   (lead_fields.py, lead_places.py, maplink.py)
    -> a lead row in the client's sheet layout                                    (table `leads`)
    -> pin -> coordinates -> nearby TNRERA layouts -> the usual EC pipeline        (lead_ec.py; you type the CAPTCHAs)
    -> expected profit, and from it Best / Economical / Average / Not feasible    (lead_class.py)
@@ -14,6 +14,12 @@ Nothing in this app sends a WhatsApp message.
 
 ## What Gemini does and does not do
 It only reads chat and returns what the sender wrote (place, extent and unit, price and unit, JV ratio, links). All arithmetic (acres/grounds/cents to sqft, crore/lakh to rupees, per-sqft prices, JV share) is plain code. After the class is decided by rules, Gemini writes the one-line reason; it cannot change the class.
+
+**Which location belongs to which land** is decided by fixed rules (`lead_places.py`), because messages forwarded together reach us in a mixed order. Messages at most 90 seconds apart are one burst. With as many lands as locations, the first land gets the first location, the second the second. A link inside a land's own message stays with it. When the order cannot be known, the lead gets no pin and shows the locations that were sent, for a person to choose. A sender who is still sending is read on the next pass.
+
+**Map links** (`maplink.py`): the exact spot is read from the address the link opens. A link to a named place has no coordinates in its address, so it is opened in a browser, which shows them. A directions link counts as its destination. The map view inside a Google page is never used: it is only the middle of Chennai.
+
+**Same land or another one**: sizes more than 10% apart are two lands, even when a broker describes them in the same words. A lead keeps its analysis when its chat is read again.
 
 ## The class rules (every number is in Settings, groups "Profit rule", "JV lands" and "Other checks")
 **Outright lands: the client's profit rule** (December 2026), per sqft of plot:

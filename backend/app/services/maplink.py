@@ -7,6 +7,7 @@ link cannot make the server fetch some other address.
 from __future__ import annotations
 
 import re
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -29,6 +30,7 @@ _PATTERNS = [  # most exact first: the dropped pin, then the map centre, then qu
     re.compile(r"@(-?\d{1,3}\.\d+),(-?\d{1,3}\.\d+)"),
     re.compile(r"[?&](?:q|ll|query|destination|daddr|center|sll)=(?:loc:)?(-?\d{1,3}\.\d+)(?:,|%2C|%2c|\+|%20)\s*(-?\d{1,3}\.\d+)"),
 ]
+_DIRECTIONS = re.compile(r"/maps/dir/([^?]*)")
 _PLAIN = re.compile(r"(?<![\d.])(-?\d{1,2}\.\d{3,})\s*[,;/ ]\s*(-?\d{2,3}\.\d{3,})(?![\d.])")
 
 
@@ -51,8 +53,13 @@ def _make(lat: float, lon: float, source: str) -> Pin | None:
 
 
 def coords_in(text: str, source: str = "link") -> Pin | None:
-    """Coordinates written inside a (long) Google Maps address or its page text."""
+    """Coordinates written inside a (long) Google Maps address."""
     t = unquote(text or "")
+    way = _DIRECTIONS.search(t)
+    if way:  # directions run from where the sender stood to the land: only the last stop counts
+        stops = [x for x in re.split(r"/(?:@|data=|am=)", way.group(1))[0].split("/") if x.strip()]
+        m = re.fullmatch(r"\s*(-?\d{1,3}\.\d+),[+\s]*(-?\d{1,3}\.\d+)\s*", stops[-1]) if stops else None
+        return _make(float(m.group(1)), float(m.group(2)), source) if m else None
     for pat in _PATTERNS:
         for m in pat.finditer(t):
             p = _make(float(m.group(1)), float(m.group(2)), source)
@@ -164,12 +171,40 @@ def resolve(url: str, client: httpx.Client | None = None, tries: int = 3, wait: 
                     return p, ""
                 cur = nxt
                 continue
-            p = coords_in(str(r.url) if hasattr(r, "url") else cur) or coords_in(r.text[:300000], "link")
-            return (p, "") if p else (None, "The link opened but showed no coordinates")
+            # The page itself must not be searched for coordinates: it only holds Google's own starting view (the middle of Chennai),
+            # which was once taken for the place. A link to a named place shows its spot only after the map has loaded.
+            p = coords_in(str(r.url) if hasattr(r, "url") else cur) or (in_browser(cur) if own else None)
+            return (p, "") if p else (None, "The link opened but showed no exact location")
         return None, "Too many redirects"
     finally:
         if own:
             c.close()
+
+
+_browser_lock = threading.Lock()  # one at a time: a browser is heavy
+BROWSER_WAIT_S = 20
+
+
+def in_browser(url: str) -> Pin | None:
+    """Open a Maps address the way a person does and read the exact spot (!3d..!4d..) the map puts into the address bar."""
+    from .browser import browser_session
+
+    if not _host_ok(url):
+        return None
+    with _browser_lock:
+        try:
+            with browser_session() as (_b, _c, page):
+                page.route("**/*", lambda r: r.abort() if r.request.resource_type in ("image", "font", "media") else r.continue_())
+                page.goto(url, wait_until="domcontentloaded", timeout=BROWSER_WAIT_S * 1000)
+                end = time.time() + BROWSER_WAIT_S
+                while time.time() < end:
+                    m = _PATTERNS[0].search(unquote(page.url))
+                    if m:
+                        return _make(float(m.group(1)), float(m.group(2)), "link")
+                    page.wait_for_timeout(300)
+        except Exception:  # noqa: BLE001 - no browser, no network, a changed page: then the location is simply not known
+            return None
+    return None
 
 
 def pin_for(text: str, client: httpx.Client | None = None) -> tuple[Pin | None, str, str]:
