@@ -113,7 +113,13 @@ export interface LayoutInput {
 }
 
 // ------------------------------------------------------------------ leads
-export type LeadClass = 'good' | 'mid' | 'bad' | ''
+export type LeadClass = 'good' | 'mid' | 'avg' | 'bad' | ''  // Best, Economical, Average, Not feasible
+/** The profit sum of an outright land. Costs and prices are per sqft of plot, land prices per acre. */
+export interface Profit {
+  pct: number; cls: LeadClass; land_cost: number; dev_cost: number; total_cost: number; sell: number; ask_per_acre: number; saleable_per_acre: number
+  levels: { cls: LeadClass; label: string; profit: number; sell_at: number; max_per_acre: number | null }[]
+}
+export interface Pace { plots: number; plot_sqft: number; sold_nearby: number; quarters: number; unfinished: number }
 export type EcStatus = 'none' | 'no_pin' | 'queued' | 'preparing' | 'running' | 'review' | 'failed'
 export interface Lead {
   id: string; contact: string; created_at: string; updated_at: string; first_msg_at: string | null; last_msg_at: string | null
@@ -126,7 +132,7 @@ export interface Lead {
   archived: boolean; offer_count: number; msg_count: number; edited: string[]; confidence: number | null
   class_label: string; repeat: boolean; pin_link: string; analysis_status: string; analysis_progress: number
   unfinished_searches: number; price_source: 'web' | 'ec' | ''
-  needs: string; ratio_pct: number | null; market_ppsf: number | null
+  needs: string; ratio_pct: number | null; market_ppsf: number | null; profit: Profit | null; pace: Pace | null
 }
 export interface LeadsSummary {
   total: number; by_class: Record<string, number>; by_ec: Record<string, number>; by_deal: Record<string, number>
@@ -160,11 +166,12 @@ export interface SheetData {
   rows: { id: string; cls: LeadClass; fill: string; cells: (string | number)[]; analysis_id: string }[]
   legend: { cls: LeadClass; label: string; fill: string }[]
 }
-export interface WorkbookCell { v: string | number; bg: string | null; b: boolean }
+export interface WorkbookCell { v: string | number; bg?: string; b?: boolean; h?: string }
 export interface WorkbookPreview {
-  sheets: { name: string; rows: WorkbookCell[][]; merges: { r: number; c: number; rs: number; cs: number }[]; truncated: boolean; total_rows: number; total_cols: number }[]
+  sheets: { name: string; rows: WorkbookCell[][]; merges: { r: number; c: number; rs: number; cs: number }[]; truncated: boolean; total_rows: number; total_cols: number; head: number; left: number; widths: number[] }[]
 }
-export interface ShareLink { kind: 'leads' | 'final'; enabled: boolean; path: string; created_at: string }
+export interface ExcelView extends WorkbookPreview { kind: 'leads' | 'final'; title: string; file: string; at: string }
+export interface ShareLink { kind: 'leads' | 'final'; enabled: boolean; path: string; view: string; created_at: string }
 export interface Shares { links: ShareLink[]; leads: number; analysed: number }
 export interface LeadFilters { cls?: string; status?: string; deal?: string; q?: string; archived?: boolean }
 const qs = (f: LeadFilters) => {
@@ -181,8 +188,8 @@ export const api = {
     req<{ token: string; required: boolean }>('/api/auth/login', { method: 'POST', body: body({ username, password }) }),
   meta: () => req<Meta>('/api/meta'),
   settings: () => req<{ schema: SettingSpec[]; values: Record<string, unknown> }>('/api/settings'),
-  saveSettings: (v: Record<string, unknown>) => req<{ schema: SettingSpec[]; values: Record<string, unknown> }>('/api/settings', { method: 'PUT', body: body(v) }),
-  resetSettings: () => req<{ schema: SettingSpec[]; values: Record<string, unknown> }>('/api/settings/reset', { method: 'POST' }),
+  saveSettings: (v: Record<string, unknown>) => req<{ schema: SettingSpec[]; values: Record<string, unknown>; rechecked?: number }>('/api/settings', { method: 'PUT', body: body(v) }),
+  resetSettings: () => req<{ schema: SettingSpec[]; values: Record<string, unknown>; rechecked?: number }>('/api/settings/reset', { method: 'POST' }),
   dataStatus: () => req<Pick<Meta, 'counts' | 'sync'>>('/api/data/status'),
   startSync: (kind: 'rera' | 'geo') => req<{ ok: boolean }>(`/api/data/${kind}/sync`, { method: 'POST' }),
 
@@ -219,6 +226,9 @@ export const api = {
   shares: () => req<Shares>('/api/share'),
   renewShare: (kind: string) => req<ShareLink>(`/api/share/${kind}`, { method: 'POST' }),
   turnOffShare: (kind: string) => req<ShareLink>(`/api/share/${kind}`, { method: 'DELETE' }),
+  shareView: (kind: string) => req<ExcelView>(`/api/share/${kind}/view`),
+  publicView: (token: string) => req<ExcelView>(`/api/public/${encodeURIComponent(token)}/view`),
+  publicFileUrl: (token: string, file: string) => `${API}/api/public/${encodeURIComponent(token)}/${file}`,
   /** The full public address of a shared Excel. It carries no login: the address itself is the key. */
   publicUrl: (path: string) => `${API || window.location.origin}${path}`,
   extractLeads: () => req<{ ok: boolean; pending: number }>('/api/leads/extract', { method: 'POST' }),

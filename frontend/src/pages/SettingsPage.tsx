@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { motion } from 'framer-motion'
 import { RotateCcw, Save } from 'lucide-react'
 import { api, type SettingSpec } from '../lib/api'
+import { inr } from '../lib/format'
 import { Spinner, useToast } from '../components/ui'
 
 export function SettingField({ spec, value, onChange }: { spec: SettingSpec; value: unknown; onChange: (v: unknown) => void }) {
@@ -19,6 +20,20 @@ export function SettingField({ spec, value, onChange }: { spec: SettingSpec; val
   return <input className="input" value={String(value ?? '')} onChange={(e) => onChange(e.target.value)} />
 }
 
+/** Subham's own example, worked out with the numbers on this page, so a change can be checked before it is saved. */
+function ProfitExample({ v }: { v: Record<string, unknown> }) {
+  const n = (k: string) => Number(v[`leads.${k}`])
+  const land = 2e7 / n('saleable_per_acre')
+  const cost = land + n('dev_cost')
+  if (!Number.isFinite(cost)) return null
+  return (
+    <p className="mb-6 rounded-2xl border border-brand/25 bg-brand/[0.05] p-4 text-sm">
+      <strong>Example:</strong> land at ₹2 Cr per acre costs {inr(Math.round(land))} per sqft of plot. With {inr(n('dev_cost'))} development the total is <strong>{inr(Math.round(cost))}</strong>.
+      Sold at {inr(Math.round(cost * (1 + n('profit_best') / 100)))} or more it is Best, from {inr(Math.round(cost * (1 + n('profit_economical') / 100)))} Economical, from {inr(Math.round(cost * (1 + n('profit_average') / 100)))} Average, below that Not feasible.
+    </p>
+  )
+}
+
 export default function SettingsPage() {
   const qc = useQueryClient()
   const toast = useToast()
@@ -30,17 +45,18 @@ export default function SettingsPage() {
   const groups = useMemo(() => {
     const g = new Map<string, SettingSpec[]>()
     data?.schema.forEach((s) => g.set(s.group, [...(g.get(s.group) ?? []), s]))
-    return [...g.entries()]
+    return [...g.entries()].sort((a, b) => Number(b[0] === 'Profit rule') - Number(a[0] === 'Profit rule')) // the numbers changed most come first
   }, [data])
 
+  const done = (r: Awaited<ReturnType<typeof api.saveSettings>>) => { qc.setQueryData(['settings'], r); ['leads', 'lead', 'leads-summary', 'leads-sheet'].forEach((k) => qc.invalidateQueries({ queryKey: [k] })) }
   const save = useMutation({
     mutationFn: () => api.saveSettings(draft),
-    onSuccess: (r) => { qc.setQueryData(['settings'], r); toast('Settings saved', 'ok') },
+    onSuccess: (r) => { done(r); toast(r.rechecked ? `Settings saved. ${r.rechecked} analysed lead${r.rechecked === 1 ? '' : 's'} classed again` : 'Settings saved', 'ok') },
     onError: (e: Error) => toast(e.message, 'bad'),
   })
   const reset = useMutation({
     mutationFn: api.resetSettings,
-    onSuccess: (r) => { qc.setQueryData(['settings'], r); toast('Back to defaults', 'ok') },
+    onSuccess: (r) => { done(r); toast('Back to defaults', 'ok') },
   })
 
   if (!data) return <div className="grid h-40 place-items-center text-brand"><Spinner className="!h-6 !w-6" /></div>
@@ -54,6 +70,7 @@ export default function SettingsPage() {
         {groups.map(([group, specs], gi) => (
           <motion.section key={group} initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: gi * 0.05 }} className="card p-6 sm:p-7">
             <h2 className="label mb-5 !text-brand">{group}</h2>
+            {group === 'Profit rule' && <ProfitExample v={draft} />}
             <div className="grid gap-x-8 gap-y-6 sm:grid-cols-2">
               {specs.map((s) => (
                 <div key={s.key} className={s.type === 'bool' ? 'flex items-start justify-between gap-4 sm:col-span-1' : 'grid gap-1.5'}>

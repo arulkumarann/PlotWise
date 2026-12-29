@@ -1,7 +1,6 @@
-import { useState } from 'react'
 import { ExternalLink } from 'lucide-react'
 import clsx from 'clsx'
-import type { EcStatus, LeadClass, SheetData, WorkbookPreview } from '../../lib/api'
+import type { EcStatus, LeadClass, SheetData } from '../../lib/api'
 import { CLASS, EC_STATUS } from '../../lib/leads'
 
 export function ClassPill({ cls, className }: { cls: LeadClass; className?: string }) {
@@ -64,51 +63,6 @@ export function SheetGrid({ data, onOpen }: { data: SheetData; onOpen?: (id: str
           </tbody>
         </table>
       </div>
-    </div>
-  )
-}
-
-/** Any generated workbook (Excel 2: price and sales per quarter), read in the browser, one tab per sheet. */
-export function WorkbookView({ data }: { data: WorkbookPreview }) {
-  const [i, setI] = useState(0)
-  const sh = data.sheets[i] ?? data.sheets[0]
-  if (!sh) return null
-  const hidden = new Set<string>()
-  const anchor = new Map<string, { rs: number; cs: number }>()
-  for (const m of sh.merges) {
-    anchor.set(`${m.r}:${m.c}`, { rs: m.rs, cs: m.cs })
-    for (let r = 0; r < m.rs; r++) for (let c = 0; c < m.cs; c++) if (r || c) hidden.add(`${m.r + r}:${m.c + c}`)
-  }
-  return (
-    <div>
-      <div className="mb-3 flex flex-wrap gap-1.5">
-        {data.sheets.map((s, k) => (
-          <button key={s.name} onClick={() => setI(k)} className={clsx('rounded-full border px-3.5 py-1.5 font-mono text-[11px] uppercase tracking-[0.12em] transition', k === i ? 'border-brand bg-brand/10 text-brand' : 'border-line text-muted hover:text-ink')}>{s.name}</button>
-        ))}
-      </div>
-      <div className="max-h-[70vh] overflow-auto rounded-2xl border border-line bg-white text-[#111]">
-        <table className="border-collapse text-[11px]" style={{ fontFamily: '"Century Gothic", Arial, sans-serif' }}>
-          <tbody>
-            {sh.rows.map((row, r) => (
-              <tr key={r}>
-                {row.map((c, k) => {
-                  const key = `${r}:${k}`
-                  if (hidden.has(key)) return null
-                  const span = anchor.get(key)
-                  const head = !!c.bg
-                  return (
-                    <td key={k} rowSpan={span?.rs} colSpan={span?.cs} className="whitespace-nowrap border border-[#d0d5e0] px-2 py-1.5 text-center"
-                      style={{ background: c.bg ? '#' + c.bg : undefined, color: head && c.bg && /^[0-4]/.test(c.bg) ? '#fff' : undefined, fontWeight: c.b ? 700 : 400, minWidth: k < 3 ? 110 : 56 }}>
-                      {typeof c.v === 'number' ? new Intl.NumberFormat('en-IN').format(c.v) : c.v}
-                    </td>
-                  )
-                })}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      {sh.truncated && <p className="mt-2 text-xs text-muted">Showing the first part of this sheet ({sh.total_rows} rows, {sh.total_cols} columns). Download the Excel for all of it.</p>}
     </div>
   )
 }

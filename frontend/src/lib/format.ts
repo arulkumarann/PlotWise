@@ -82,3 +82,13 @@ export function since(s: string | null | undefined): string {
   const sec = Math.max(0, (Date.now() - new Date(s + (/[zZ]|[+-]\d\d:?\d\d$/.test(s) ? '' : 'Z')).getTime()) / 1000)
   return sec < 60 ? `${Math.floor(sec)} s ago` : sec < 3600 ? `${Math.floor(sec / 60)} min ago` : `${Math.floor(sec / 3600)} h ago`
 }
+
+/** Rupees the way land is priced: 3,14,00,000 -> "3.14 Cr", 84,50,000 -> "84.5 L". */
+export function crore(n: number | null | undefined): string {
+  if (n == null) return '–'
+  if (Math.abs(n) >= 1e7) return `₹${(n / 1e7).toFixed(2)} Cr`
+  return Math.abs(n) >= 1e5 ? `₹${(n / 1e5).toFixed(1)} L` : inr(Math.round(n))
+}
+
+/** "38.7% profit" or "32.8% loss". */
+export const gain = (pct: number) => (pct >= 0 ? `${pct.toFixed(1)}% profit` : `${(-pct).toFixed(1)}% loss`)

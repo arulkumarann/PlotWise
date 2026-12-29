@@ -10,8 +10,8 @@ from ..config import env
 from ..db import get_db
 from ..models import GeoVillage, ReraProject
 from ..progress import stage_catalog
-from ..services import gemini, pipeline, tngis, tnrera, websearch
-from ..settings_schema import SCHEMA, effective, reset_values, save_values
+from ..services import gemini, lead_class, lead_log, pipeline, tngis, tnrera, websearch
+from ..settings_schema import SCHEMA, class_numbers, effective, reset_values, save_values
 
 router = APIRouter(prefix="/api", tags=["meta"])
 
@@ -35,15 +35,29 @@ def get_settings(db: Session = Depends(get_db)):
     return {"schema": SCHEMA, "values": effective(db)}
 
 
+def _recheck(db: Session, before: dict[str, Any], after: dict[str, Any]) -> int:
+    """A changed number in the class rules counts at once for every lead that is already analysed."""
+    if before == class_numbers(after):
+        return 0
+    n = lead_class.recheck(db)
+    if n:
+        lead_log.log("system", f"Settings changed: the class of {n} analysed lead(s) was worked out again")
+    return n
+
+
 @router.put("/settings")
 def put_settings(values: dict[str, Any], db: Session = Depends(get_db)):
-    return {"schema": SCHEMA, "values": save_values(db, values)}
+    before = class_numbers(effective(db))
+    saved = save_values(db, values)
+    return {"schema": SCHEMA, "values": saved, "rechecked": _recheck(db, before, saved)}
 
 
 @router.post("/settings/reset")
 def reset_settings(db: Session = Depends(get_db)):
+    before = class_numbers(effective(db))
     reset_values(db)
-    return {"schema": SCHEMA, "values": effective(db)}
+    saved = effective(db)
+    return {"schema": SCHEMA, "values": saved, "rechecked": _recheck(db, before, saved)}
 
 
 # ------------------------------------------------------------------ data sources

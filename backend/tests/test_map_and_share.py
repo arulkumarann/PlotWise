@@ -9,15 +9,16 @@ from app.config import env
 from app.db import SessionLocal
 from app.models import Analysis, ECEntry, Layout, Lead
 from app.routers import share
-from app.services import final_excel
+from app.services import final_excel, lead_class
 from app.services.excel_export import mark, maps_url
+from app.settings_schema import DEFAULTS
 
 
 @pytest.fixture(autouse=True)
 def fresh_files():
-    share._built.clear()
+    share._built.clear(), share._pages.clear()
     yield
-    share._built.clear()
+    share._built.clear(), share._pages.clear()
 
 
 def seed(n: int, cls: str, archived: bool = False, metrics: bool = True, name: str = "", **lead):
@@ -35,7 +36,7 @@ def seed(n: int, cls: str, archived: bool = False, metrics: bool = True, name: s
         db.add(ECEntry(analysis_id=aid, layout_id=f"x{n}", serial=2, doc_no="2/2026", reg_date=date(2026, 5, 5), nature="Mortgage", is_first_sale=False))
         L = Lead(**{**dict(contact=f"91900000004{n}", mediator_name=name or f"Broker {n}", mobile=f"900000004{n}", deal_type="OR", land_details="Testur main road",
                            ask_per_sqft=2250, lead_class=cls, analysis_id=aid, archived=archived, last_msg_at=datetime(2026, 12, n + 1),
-                           class_metrics={"bench": {"market_ppsf": 2871}}), **lead})
+                           class_metrics={"bench": {"market_ppsf": 2871}, "profit": lead_class.profit(2250, 2871, DEFAULTS)}), **lead})
         db.add(L)
         db.commit()
         return L.id
@@ -81,14 +82,15 @@ def test_final_excel_has_every_analysed_lead_best_first(client):
     b = [ws.cell(i, 2).value for i in range(3, ws.max_row + 1)]
     bands = [v for v in b if v and "|" in v]
     assert [v.split(" | ")[0] for v in bands] == ["1. Broker 2", "2. Broker 1", "3. Broker 3"]
-    assert "9000000042" in bands[0] and "asks INR 2,250 per sqft" in bands[0] and "plots nearby INR 2,871 per sqft" in bands[0] and bands[0].endswith("Good")
+    assert "9000000042" in bands[0] and "asks INR 2,250 per sqft" in bands[0] and "plots nearby INR 2,871 per sqft" in bands[0] and bands[0].endswith("total cost INR 4,270 per sqft of plot | 32.8% loss | Best")
     assert ws["B3"].fill.fgColor.rgb.endswith("A8E6A1") and ws["B3"].hyperlink.target == maps_url(12.52, 80.1)
     assert [(ws.cell(i, 1).value, ws.cell(i, 3).value) for i in (4, 5)] == [("A", "Near 2"), ("B", "Typed 2")]
     q = next(c for c in range(1, ws.max_column + 1) if ws.cell(2, c).value == "Q2-2026")
     assert ws.cell(4, q).value == 3 and ws.cell(7, q).value == 2
     sold = [[c.value for c in row] for row in wb["Plots sold (EC)"].iter_rows(min_row=2)]
     assert len(sold) == 3 and sold[0][1] == "Near 2" and sold[0][8] == "Buyer A"  # counted sales only, with the names
-    assert {row[2].value for row in wb["Locations"].iter_rows(min_row=2)} == {"Near 1", "Near 2", "Near 3", "Typed 1", "Typed 2", "Typed 3"} | set(bands)
+    assert {row[2].value for row in wb["Locations"].iter_rows(min_row=2)} == {"Near 1", "Near 2", "Near 3", "Typed 1", "Typed 2", "Typed 3"} | {"1. Broker 2", "2. Broker 1", "3. Broker 3"}
+    assert {row[0] for row in sold} == {"1. Broker 2", "2. Broker 1", "3. Broker 3"}  # a short name, not the whole band text in every row
 
 
 def test_final_excel_without_any_analysis_still_opens(client):
@@ -160,3 +162,39 @@ def test_a_public_link_does_not_rebuild_the_file_on_every_hit(client, monkeypatc
     share._built["final"] = (share._built["final"][0] - share.KEEP_S - 1, share._built["final"][1])
     client.get(path)
     assert len(n) == 2
+
+
+def test_both_excels_can_be_read_in_the_browser_without_login(client, monkeypatch):
+    seed(1, "good")
+    seed(2, "bad")
+    links = {x["kind"]: x for x in client.get("/api/share").json()["links"]}
+    inside = client.get("/api/share/final/view").json()
+    monkeypatch.setattr(env(), "auth_user", "tester")
+    monkeypatch.setattr(env(), "auth_password", "made-up-pass")
+    assert client.get("/api/share/final/view").status_code == 401  # the version inside the app still needs a login
+    tok = links["final"]["view"].removeprefix("/view/")
+    assert links["final"]["path"] == f"/api/public/{tok}/PlotWise-final.xlsx"
+    r = client.get(f"/api/public/{tok}/view")
+    d = r.json()
+    assert r.headers["content-encoding"] == "gzip" and r.headers["cache-control"] == "no-store" and "noindex" in r.headers["x-robots-tag"]
+    assert (d["title"], d["file"]) == ("Final analysis", "PlotWise-final.xlsx") and d["sheets"] == inside["sheets"]
+    assert [s["name"] for s in d["sheets"]] == ["PlotWise data - Plotted", "Locations", "Plots sold (EC)", "Sources"] and not any(s["truncated"] for s in d["sheets"])
+    main = d["sheets"][0]
+    assert (main["head"], main["left"]) == (2, 3) and len(main["widths"]) == len(main["rows"][0]) and main["widths"][1] == 37
+    band, near = main["rows"][2][1], main["rows"][3][2]
+    assert band["bg"] == "A8E6A1" and band["h"] == maps_url(12.51, 80.1) and near == {"v": "Near 1", "bg": "F3F6FB", "h": maps_url(12.51, 80.12)}
+    assert d["sheets"][2]["rows"][1][4]["v"] == "04-May-2026" and d["sheets"][1]["rows"][1][4]["v"] == 12.51  # full dates and exact positions
+    leads = client.get(f"/api/public/{links['leads']['view'].removeprefix('/view/')}/view").json()
+    assert leads["sheets"][0]["rows"][1][0]["v"] == "Broker 2" and leads["sheets"][0]["left"] == 1
+    assert client.get(f"/api/public/{tok}/view", headers={"accept-encoding": "identity"}).json()["sheets"] == d["sheets"]
+    assert client.get("/api/public/" + "x" * 32 + "/view").status_code == 404
+
+
+def test_a_link_that_is_off_or_renewed_cannot_be_viewed(client):
+    seed(1, "good")
+    tok = next(x["view"] for x in client.get("/api/share").json()["links"] if x["kind"] == "final").removeprefix("/view/")
+    assert client.get(f"/api/public/{tok}/view").status_code == 200
+    new = client.post("/api/share/final").json()["view"].removeprefix("/view/")
+    assert client.get(f"/api/public/{tok}/view").status_code == 404 and client.get(f"/api/public/{new}/view").status_code == 200
+    assert client.delete("/api/share/final").json()["view"] == "" and client.get(f"/api/public/{new}/view").status_code == 404
+    assert client.get("/api/share/final/view").status_code == 200 and client.get("/api/share/other/view").status_code == 404

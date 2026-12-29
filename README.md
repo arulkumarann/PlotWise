@@ -116,5 +116,5 @@ data/               local database, downloaded ECs (git-ignored)
 - ECs contain personal data: they stay on your machine/server and are git-ignored.
 
 ## Leads, Excel sheets and deploying
-- WhatsApp land offers become **leads** with a Good / Mid / Bad class and an EC analysis: see [docs/leads.md](docs/leads.md).
+- WhatsApp land offers become **leads** with a Best / Economical / Average / Not feasible class (by expected profit) and an EC analysis: see [docs/leads.md](docs/leads.md).
 - Receiving WhatsApp messages: [docs/whatsapp-webhook.md](docs/whatsapp-webhook.md). Updating the server and the website, backups, the media bucket: [docs/deploying.md](docs/deploying.md).

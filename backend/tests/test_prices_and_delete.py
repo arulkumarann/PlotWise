@@ -111,7 +111,7 @@ def test_a_layouts_own_advertised_price_counts_but_not_one_taken_from_its_deeds(
 def test_the_facts_say_where_the_price_is_from():
     lead = {"deal_type": "OR", "ask_per_sqft": 2250}
     r = C.rule(lead, C.benchmark([ec_lay("A", 1060)], S(), TODAY, AREA), S())
-    assert "Websites ask about Rs 2,700" in r["facts"][0] and "magicbricks.com" in r["facts"][0] and "guideline value" in r["facts"][1] and r["ratio_pct"] == 83.3
+    assert "Websites ask about Rs 2,700" in r["facts"][0] and "magicbricks.com" in r["facts"][0] and "guideline value" in r["facts"][1] and r["profit"]["sell"] == 2700 and r["cls"] == "bad"
     r = C.rule(lead, C.benchmark([ec_lay("A", 1060)], S(), TODAY, None), S())
     assert "Registered EC price" in r["facts"][0] and "too strict" in r["facts"][0]
 

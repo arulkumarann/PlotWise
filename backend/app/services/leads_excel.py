@@ -13,9 +13,10 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 from ..models import Lead
-from .lead_class import LABEL
+from .lead_class import ACRE, LABEL
 
-FILL = {"good": "A8E6A1", "mid": "FFE699", "bad": "F4A6A6", "": "E3E3E3"}  # green, yellow, red, grey (not classified)
+FILL = {"good": "A8E6A1", "mid": "FFE699", "avg": "F8CBAD", "bad": "F4A6A6", "": "E3E3E3"}  # green, yellow, orange, red, grey (not classified)
+CLASSES = ("good", "mid", "avg", "bad", "")
 HEADER_FILL = "4472C4"
 
 # header exactly as in the client's sample, attribute, width
@@ -37,9 +38,13 @@ TEMPLATE: list[tuple[str, str, int]] = [
 EXTRA: list[tuple[str, str, int]] = [
     ("LEAD CLASS", "class_label", 14),
     ("WHY", "class_reason", 54),
-    ("ASKING / IMPLIED (INR PER SQFT)", "asking", 16),
+    ("PROFIT %", "profit_pct", 11),
+    ("TOTAL COST (INR PER SQFT OF PLOT)", "total_cost", 17),
     ("NEARBY PLOT PRICE (INR PER SQFT)", "market", 16),
     ("PRICE FROM", "price_from", 20),
+    ("LAND PRICE ASKED (INR PER SQFT)", "asking", 16),
+    ("LAND PRICE ASKED (CR PER ACRE)", "ask_cr", 14),
+    ("HIGHEST LAND PRICE FOR 'BEST' (CR PER ACRE)", "max_cr", 18),
     ("EC ANALYSIS", "ec_text", 22),
     ("REPEAT OFFER", "repeat", 14),
 ]
@@ -72,11 +77,16 @@ def _price_from(bench: dict[str, Any]) -> str:
 
 def values(L: Lead, repeat_min: int = 2) -> dict[str, Any]:
     bench = (L.class_metrics or {}).get("bench") or {}
+    p = (L.class_metrics or {}).get("profit") or {}
+    best = next((x["max_per_acre"] for x in p.get("levels") or [] if x["cls"] == "good"), None)
+    asking = _asking(L)
     v = {a: getattr(L, a, "") or "" for _, a, _ in TEMPLATE}
     v["pin_url"] = pin_link(L)
     v["party_type"] = (L.party_type or "").upper()
     v["mode"] = (L.mode or "").upper()
-    v.update(class_label=LABEL.get(L.lead_class, ""), class_reason=L.class_reason or "", asking=_asking(L) or "",
+    v.update(class_label=LABEL.get(L.lead_class, ""), class_reason=L.class_reason or "", asking=asking or "",
+             profit_pct=p.get("pct", ""), total_cost=p.get("total_cost", ""), ask_cr=round(asking * ACRE / 1e7, 2) if asking and L.deal_type != "JV" else "",
+             max_cr=round(best / 1e7, 2) if best else "",
              market=bench.get("market_ppsf") or "", price_from=_price_from(bench), ec_text=EC_TEXT.get(L.ec_status, ""),
              repeat=f"Yes, {L.offer_count} times" if (L.offer_count or 1) >= repeat_min else "")
     return v
@@ -89,7 +99,7 @@ def sheet(leads: list[Lead], repeat_min: int = 2) -> dict[str, Any]:
         v = values(L, repeat_min)
         rows.append({"id": L.id, "cls": L.lead_class, "fill": FILL.get(L.lead_class, FILL[""]), "cells": [v[c["key"]] for c in cols],
                      "analysis_id": L.analysis_id})
-    return {"columns": cols, "rows": rows, "legend": [{"cls": k, "label": LABEL[k], "fill": FILL[k]} for k in ("good", "mid", "bad", "")]}
+    return {"columns": cols, "rows": rows, "legend": [{"cls": k, "label": LABEL[k], "fill": FILL[k]} for k in CLASSES]}
 
 
 def build(leads: list[Lead], repeat_min: int = 2) -> bytes:
@@ -121,12 +131,12 @@ def build(leads: list[Lead], repeat_min: int = 2) -> bytes:
             if i == pin_col and v:
                 cell.hyperlink = str(v)
                 cell.font = Font(name="Cambria", size=10, color="0563C1", underline="single")
-            if data["columns"][i - 1]["key"] in ("asking", "market") and v != "":
+            if data["columns"][i - 1]["key"] in ("asking", "market", "total_cost") and v != "":
                 cell.number_format = "#,##0"
     ws.freeze_panes = "B2"
     ws.auto_filter.ref = f"A1:{get_column_letter(len(data['columns']))}{max(1, len(data['rows']) + 1)}"
     key = wb.create_sheet("Colour key")
-    for r, item in enumerate([("Good", "good"), ("Mid", "mid"), ("Bad", "bad"), ("Not classified", "")], 1):
+    for r, item in enumerate([(LABEL[k], k) for k in CLASSES], 1):
         c = key.cell(row=r, column=1, value=item[0])
         c.fill, c.font = PatternFill("solid", fgColor=FILL[item[1]]), font
     key.column_dimensions["A"].width = 22
@@ -135,29 +145,40 @@ def build(leads: list[Lead], repeat_min: int = 2) -> bytes:
     return buf.getvalue()
 
 
-def preview_workbook(data: bytes, max_rows: int = 400, max_cols: int = 120) -> dict[str, Any]:
-    """Any generated workbook as plain rows for the website: values, the header fill, and merged cells (Excel 2 and others)."""
+def preview_workbook(data: bytes, max_rows: int = 5000, max_cols: int = 200) -> dict[str, Any]:
+    """Any generated workbook as plain rows for the website: exactly what the Excel shows, with its colours, links, column widths,
+    merged cells and frozen part. A cell is {v} plus bg / b / h (fill colour, bold, link) only where it has them."""
     from datetime import date, datetime
 
     from openpyxl import load_workbook
+    from openpyxl.utils.cell import coordinate_to_tuple
 
     wb = load_workbook(io.BytesIO(data), data_only=True)
     out = []
     for ws in wb.worksheets:
+        n_cols = min(ws.max_column, max_cols)
         rows = []
-        for r in ws.iter_rows(min_row=1, max_row=min(ws.max_row, max_rows), max_col=min(ws.max_column, max_cols)):
+        for r in ws.iter_rows(min_row=1, max_row=min(ws.max_row, max_rows), max_col=n_cols):
             cells = []
             for c in r:
                 v = c.value
                 if isinstance(v, (datetime, date)):
-                    v = v.strftime("%b-%y") if "mmm" in (c.number_format or "") else v.strftime("%d-%b-%Y")
+                    v = v.strftime("%d-%b-%Y") if "d" in (c.number_format or "").lower() else v.strftime("%b-%y")
                 elif isinstance(v, float):
-                    v = round(v, 2)
-                fg = c.fill.fgColor.rgb if c.fill and c.fill.fill_type == "solid" and isinstance(c.fill.fgColor.rgb, str) else None
-                cells.append({"v": "" if v is None else v, "bg": fg[-6:] if fg else None, "b": bool(c.font and c.font.bold)})
+                    v = round(v, 6 if abs(v) < 200 and not (c.number_format or "").startswith("0.0") else 2)
+                cell: dict[str, Any] = {"v": "" if v is None else v}
+                if c.fill and c.fill.fill_type == "solid" and isinstance(c.fill.fgColor.rgb, str):
+                    cell["bg"] = c.fill.fgColor.rgb[-6:]
+                if c.font and c.font.bold:
+                    cell["b"] = True
+                if c.hyperlink and str(c.hyperlink.target or "").startswith(("https://", "http://")):
+                    cell["h"] = c.hyperlink.target
+                cells.append(cell)
             rows.append(cells)
-        merges = [{"r": m.min_row - 1, "c": m.min_col - 1, "rs": m.max_row - m.min_row + 1, "cs": m.max_col - m.min_col + 1} for m in ws.merged_cells.ranges
-                  if m.min_row <= max_rows]
+        merges = [{"r": m.min_row - 1, "c": m.min_col - 1, "rs": m.max_row - m.min_row + 1, "cs": min(m.max_col, n_cols) - m.min_col + 1} for m in ws.merged_cells.ranges
+                  if m.min_row <= max_rows and m.min_col <= n_cols]
+        top, left = coordinate_to_tuple(ws.freeze_panes) if ws.freeze_panes else (1, 1)
         out.append({"name": ws.title, "rows": rows, "merges": merges, "truncated": ws.max_row > max_rows or ws.max_column > max_cols,
-                    "total_rows": ws.max_row, "total_cols": ws.max_column})
+                    "total_rows": ws.max_row, "total_cols": ws.max_column, "head": top - 1, "left": left - 1,
+                    "widths": [round(ws.column_dimensions[get_column_letter(i)].width or 13) if get_column_letter(i) in ws.column_dimensions else 13 for i in range(1, n_cols + 1)]})
     return {"sheets": out}

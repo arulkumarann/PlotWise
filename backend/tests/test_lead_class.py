@@ -1,4 +1,4 @@
-"""Good / Mid / Bad rules, the nearby-price benchmark, and the lead -> EC analysis -> class chain. Nothing here uses the portal or Gemini."""
+"""The client's profit rule (Best / Economical / Average / Not feasible), the nearby-price benchmark, and the lead -> EC analysis -> class chain. Nothing here uses the portal or Gemini."""
 from datetime import date, datetime
 
 import pytest
@@ -54,23 +54,67 @@ def test_a_layout_that_stopped_selling_or_is_off_does_not_set_the_price():
 BENCH = {"market_ppsf": 10000, "comparables": 3, "units_recent": 12, "window_quarters": 4}
 
 
-@pytest.mark.parametrize("ask,cls", [(2500, "good"), (3000, "good"), (3001, "mid"), (4500, "mid"), (4501, "bad"), (9000, "bad")])
-def test_outright_price_against_nearby_plot_price(ask, cls):
-    r = C.rule({"deal_type": "OR", "ask_per_sqft": ask}, BENCH, S())
-    assert r["cls"] == cls and r["ratio_pct"] == pytest.approx(ask / 100, abs=0.1)
+CR = 10_000_000
+PER_ACRE = 43560  # sqft
+
+
+def test_subhams_own_example():
+    """2 Cr per acre / 26,000 = 770, + 500 = 1,270, so he must sell at 1,905 for a 50% margin (he rounds up a little)."""
+    p = C.profit(2 * CR / PER_ACRE, 1905, S())
+    assert (p["land_cost"], p["dev_cost"], p["total_cost"]) == (769, 500, 1269) and p["cls"] == "good" and p["pct"] == 50.1
+    assert p["ask_per_acre"] == 2 * CR and p["levels"][0]["sell_at"] == 1904
+    assert 26000 * S()["leads.dev_cost"] == 13_000_000  # his development cost for one acre
+
+
+@pytest.mark.parametrize("sell,cls,name", [(1905, "good", "Best"), (1904, "good", "Best"), (1900, "mid", "Economical"), (1650, "mid", "Economical"),
+                                           (1645, "avg", "Average"), (1524, "avg", "Average"), (1520, "bad", "Not feasible"), (900, "bad", "Not feasible")])
+def test_subhams_four_levels(sell, cls, name):
+    r = C.rule({"deal_type": "OR", "ask_per_sqft": 2 * CR / PER_ACRE}, {**BENCH, "market_ppsf": sell}, S())
+    assert r["cls"] == cls and C.LABEL[cls] == name and r["ratio_pct"] is None and r["profit"]["sell"] == sell
+
+
+def test_the_two_leads_analysed_so_far():
+    mohan = C.profit(3.5 * CR / PER_ACRE, 2561, S())
+    assert (mohan["land_cost"], mohan["total_cost"], mohan["pct"], mohan["cls"]) == (1346, 1846, 38.7, "mid")
+    assert [round(x["max_per_acre"] / CR, 2) for x in mohan["levels"]] == [3.14, 3.82, 4.25]  # what the land is worth at 50 / 30 / 20%
+    raju = C.profit(2250, 2871, S())
+    assert (raju["total_cost"], raju["pct"], raju["cls"]) == (4270, -32.8, "bad")
+
+
+def test_the_highest_land_price_gives_exactly_that_profit():
+    for x in C.profit(1000, 3000, S())["levels"]:
+        again = C.profit(x["max_per_acre"] / PER_ACRE, 3000, S())
+        assert again["pct"] == x["profit"] and again["cls"] == x["cls"]
+    assert [x["max_per_acre"] for x in C.profit(100, 600, S())["levels"]] == [None, None, None]  # plots sell for less than cost + profit even with free land
 
 
 def test_every_number_is_a_setting():
-    strict = S(**{"leads.good_max_pct": 20, "leads.mid_max_pct": 30})
-    assert C.rule({"deal_type": "OR", "ask_per_sqft": 2500}, BENCH, strict)["cls"] == "mid"
-    assert C.rule({"deal_type": "OR", "ask_per_sqft": 3500}, BENCH, strict)["cls"] == "bad"
+    lead = {"deal_type": "OR", "ask_per_sqft": 2 * CR / PER_ACRE}
+    at = lambda **o: C.rule(lead, {**BENCH, "market_ppsf": 1905}, S(**{k.replace("__", "."): v for k, v in o.items()}))  # noqa: E731
+    assert at()["cls"] == "good"
+    assert at(leads__dev_cost=700)["cls"] == "avg" and at(leads__saleable_per_acre=20000)["cls"] == "avg"
+    assert at(leads__profit_best=60)["cls"] == "mid" and at(leads__profit_best=60, leads__profit_economical=55)["cls"] == "avg"
+    assert at(leads__profit_best=90, leads__profit_economical=80, leads__profit_average=70)["cls"] == "bad"
+    low = at(leads__sell_pct=90)
+    assert low["profit"]["sell"] == 1714 and low["cls"] == "mid" and any("90% of the nearby plot price" in f for f in low["facts"])
 
 
 @pytest.mark.parametrize("share,cls", [(50, "good"), (60, "mid"), (80, "bad")])
-def test_jv_share_becomes_an_implied_price(share, cls):  # share x 60% saleable = 30% / 36% / 48% of the plot price
+def test_jv_keeps_the_older_share_rule_and_says_so(share, cls):  # share x 59.7% saleable = 30% / 36% / 48% of the plot price
     r = C.rule({"deal_type": "JV", "landowner_share_pct": share}, BENCH, S())
-    assert r["cls"] == cls and r["ratio_pct"] == pytest.approx(share * 0.6, abs=0.1)
-    assert C.rule({"deal_type": "JV", "landowner_share_pct": 60}, BENCH, S(**{"leads.saleable_pct": 50}))["cls"] == "good"
+    assert r["cls"] == cls and r["ratio_pct"] == pytest.approx(share * 26000 / 43560, abs=0.1) and r["profit"] is None
+    assert any("no profit rule for JV yet" in f for f in r["facts"]) and "older share rule" in r["summary"]
+    assert C.rule({"deal_type": "JV", "landowner_share_pct": 60}, BENCH, S(**{"leads.saleable_per_acre": 21000}))["cls"] == "good"
+
+
+def test_plots_from_this_land_next_to_plots_sold_nearby():
+    b = {**BENCH, "plot_sqft": 1200, "units_recent": 204}
+    r = C.rule({"deal_type": "OR", "ask_per_sqft": 2500, "extent_sqft": 2 * PER_ACRE}, b, S())
+    assert r["pace"] == {"plots": 43, "plot_sqft": 1200, "sold_nearby": 204, "quarters": 4, "unfinished": 0} and "about 43 plots" in r["facts"][-1]
+    assert C.rule({"deal_type": "OR", "ask_per_sqft": 2500}, b, S())["pace"] is None  # size of the land not known: nothing is guessed
+    ls = nearby3()
+    ls[0].metrics["sold_sqft"], ls[1].metrics["sold_sqft"] = 8 * 1000, 3 * 1500  # the third layout has no plot sizes
+    assert C.benchmark(ls, S(), TODAY)["plot_sqft"] == round(12500 / 11)
 
 
 def test_what_is_missing_is_said_not_guessed():
@@ -85,8 +129,9 @@ def test_what_is_missing_is_said_not_guessed():
 
 def test_slow_sales_and_a_narrow_road_each_lower_the_class_one_step():
     slow = {**BENCH, "units_recent": 2}
-    assert C.rule({"deal_type": "OR", "ask_per_sqft": 2500}, slow, S())["cls"] == "mid"  # good -> mid
-    assert C.rule({"deal_type": "OR", "ask_per_sqft": 4000}, slow, S())["cls"] == "bad"  # mid -> bad
+    assert C.rule({"deal_type": "OR", "ask_per_sqft": 2500}, slow, S())["cls"] == "mid"  # Best -> Economical
+    assert C.rule({"deal_type": "OR", "ask_per_sqft": 4000}, slow, S())["cls"] == "avg"  # Economical -> Average
+    assert C.rule({"deal_type": "OR", "ask_per_sqft": 4500}, slow, S())["cls"] == "bad"  # Average -> Not feasible
     assert C.rule({"deal_type": "OR", "ask_per_sqft": 9000}, slow, S())["cls"] == "bad"  # stays bad
     assert C.rule({"deal_type": "OR", "ask_per_sqft": 2500}, slow, S(**{"leads.slow_check": False}))["cls"] == "good"
     assert C.rule({"deal_type": "OR", "ask_per_sqft": 2500}, slow, S(**{"leads.slow_min_units": 2}))["cls"] == "good"  # 2 is not below 2
@@ -96,7 +141,8 @@ def test_slow_sales_and_a_narrow_road_each_lower_the_class_one_step():
     assert C.rule({**road, "road_width": "40 ft"}, BENCH, S(**{"leads.road_check": True}))["cls"] == "good"
     assert C.rule({**road, "road_width": ""}, BENCH, S(**{"leads.road_check": True}))["cls"] == "good"  # unknown width: no penalty
     both = C.rule(road, slow, S(**{"leads.road_check": True}))
-    assert both["cls"] == "bad"  # good -> mid (slow) -> bad (narrow)
+    assert both["cls"] == "avg"  # Best -> Economical (slow) -> Average (narrow)
+    assert "Lowered to Economical because only 2 plots sold nearby in 4 quarters. Lowered to Average because the road is only 20 ft" in both["summary"]
 
 
 # ------------------------------------------------------------------ stored class
@@ -123,7 +169,7 @@ def test_classify_lead_stores_class_reason_and_facts(db):
     got = C.classify_lead(db, L, explain=lambda p, m: "Cheap against nearby plots.", today=TODAY)
     db.commit()
     assert got == "good" and L.lead_class == "good" and L.class_by == "auto" and L.class_reason == "Cheap against nearby plots."
-    assert L.class_metrics["bench"]["market_ppsf"] == 10000 and L.class_metrics["ratio_pct"] == 25.0 and L.classified_at
+    assert L.class_metrics["bench"]["market_ppsf"] == 10000 and L.class_metrics["profit"]["pct"] == 113.3 and L.class_metrics["rule"] == C.RULE and L.classified_at
 
 
 def test_the_reason_falls_back_to_the_rule_text_when_gemini_fails(db):
@@ -134,7 +180,7 @@ def test_the_reason_falls_back_to_the_rule_text_when_gemini_fails(db):
         raise RuntimeError("down")
 
     C.classify_lead(db, L, explain=boom, today=TODAY)
-    assert L.lead_class == "good" and "25% of the nearby plot price" in L.class_reason
+    assert L.lead_class == "good" and L.class_reason == "Total cost Rs 4,688 per sqft of plot, plots nearby sell at about Rs 10,000: 113.3% profit."
 
 
 def test_gemini_cannot_change_the_class(db):
@@ -318,3 +364,16 @@ def test_a_link_that_keeps_failing_is_given_up_on_after_a_few_tries_and_a_pin_ad
     E.tick()
     db.expire_all()
     assert db.get(Lead, L.id).ec_status == "queued" and db.get(Lead, L.id).ec_note == ""
+
+
+def test_a_new_rule_or_number_reclasses_analysed_leads_but_never_one_set_by_hand(db):
+    mk_analysis(db)
+    old = {"bench": {"market_ppsf": 10000}, "ratio_pct": 40.0, "facts": [], "needs": ""}  # as stored before the profit rule
+    kw = dict(analysis_id="a1", ec_status="review", classified_at=C.now(), class_metrics=old)
+    a = mk_lead(db, lead_class="mid", class_by="auto", **kw)
+    hand = mk_lead(db, contact="919000000022", lead_class="mid", class_by="manual", **kw)
+    waiting = mk_lead(db, contact="919000000023", analysis_id="a1", ec_status="running")
+    assert C.recheck(db, outdated_only=True) == 1
+    assert a.lead_class == "good" and a.class_metrics["profit"]["total_cost"] == 4688
+    assert hand.lead_class == "mid" and hand.class_metrics == old and waiting.classified_at is None
+    assert C.recheck(db, outdated_only=True) == 0 and C.recheck(db) == 1  # already on the new rule; a changed number looks at it again

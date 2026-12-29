@@ -7,7 +7,8 @@ import pytest
 
 from app.db import SessionLocal
 from app.models import Analysis, Layout, Lead, WaContact, WaMessage
-from app.services import lead_extract, maplink
+from app.services import lead_class, lead_extract, maplink
+from app.settings_schema import DEFAULTS
 
 T0 = datetime(2026, 12, 1, 10, 0)
 
@@ -59,11 +60,11 @@ def test_detail_has_the_chat_the_analysis_and_what_the_class_used(client):
     lid = mk(analysis_id="a9", ec_status="review", lead_class="mid", evidence=[ids[0]], class_reason="Mid because.",
              class_metrics={"bench": {"market_ppsf": 9000}, "facts": ["fact one"], "ratio_pct": 40.0})
     d = get(client, lid)
-    assert d["lead"]["class_label"] == "Mid" and d["lead"]["market_ppsf"] == 9000 and d["lead"]["analysis_status"] == "review"
+    assert d["lead"]["class_label"] == "Economical" and d["lead"]["market_ppsf"] == 9000 and d["lead"]["analysis_status"] == "review"
     assert [(m["direction"], m["evidence"]) for m in d["messages"]] == [("in", True), ("out", False), ("in", False)]
     assert d["messages"][2]["lat"] == 12.9 and d["contact"]["book_name"] == "N S KUMAR" and d["facts"] == ["fact one"]
     assert d["analysis"]["layouts"][0]["name"] == "Near One" and d["analysis"]["series"] == [{"q": "2026 Q3", "units": 4, "ppsf": 9000}]
-    assert [c["cls"] for c in d["classes"]] == ["good", "mid", "bad", ""]
+    assert [c["cls"] for c in d["classes"]] == ["good", "mid", "avg", "bad", ""]
     assert client.get("/api/leads/nope").status_code == 404
 
 
@@ -125,13 +126,13 @@ def test_class_by_hand_then_back_to_automatic(client):
         db.add(Layout(analysis_id="a1", project_name="N", role="peer", metrics={"ppsf": {"2026-Q3": 20000}, "units": {"2026-Q3": 9}, "last_sale": "2026-11-01", "total_sold": 9}))
         db.commit()
     auto = client.post(f"/api/leads/{lid}/class", json={"cls": "auto"}).json()["lead"]
-    assert auto["class_by"] == "auto" and auto["lead_class"] == "good" and auto["market_ppsf"] == 20000  # 5833 is 29% of 20000
+    assert auto["class_by"] == "auto" and auto["lead_class"] == "good" and auto["market_ppsf"] == 20000 and auto["profit"]["pct"] == 94.7
     with SessionLocal() as db:
         db.get(Lead, lid).class_reason = "Gemini's sentence."
         db.commit()
     kept = client.patch(f"/api/leads/{lid}", json={"vc_remarks": "call him"}).json()["lead"]
     assert kept["class_reason"] == "Gemini's sentence." and kept["lead_class"] == "good"  # an edit that does not matter leaves the class alone
-    assert client.patch(f"/api/leads/{lid}", json={"ask_per_sqft": 9000}).json()["lead"]["lead_class"] == "mid"  # a price edit re-checks it
+    assert client.patch(f"/api/leads/{lid}", json={"ask_per_sqft": 9000}).json()["lead"]["lead_class"] == "avg"  # a price edit re-checks it
 
 
 def test_archive_hides_a_lead_and_keeps_it_from_coming_back(client):
@@ -149,7 +150,7 @@ def test_extract_needs_gemini_and_never_runs_twice_at_once(client):
 
 # ------------------------------------------------------------------ Excel 1
 def test_excel_one_has_the_clients_columns_and_colours_each_row(client):
-    mk(lead_class="good", class_reason="Cheap.", ec_status="review", class_metrics={"bench": {"market_ppsf": 20000}}, lat=12.9, lon=80.2, offer_count=2)
+    mk(lead_class="good", class_reason="Cheap.", ec_status="review", class_metrics={"bench": {"market_ppsf": 20000}, "profit": lead_class.profit(5833.33, 20000, DEFAULTS)}, lat=12.9, lon=80.2, offer_count=2)
     mk(contact="919000000032", mediator_name="Second", lead_class="bad", deal_type="JV", ask_per_sqft=None, class_metrics={"bench": {"market_ppsf": 10000}, "ratio_pct": 36.0})
     mk(contact="919000000033", mediator_name="Third", lead_class="")
     r = client.get("/api/leads/export.xlsx")
@@ -159,16 +160,17 @@ def test_excel_one_has_the_clients_columns_and_colours_each_row(client):
     assert head[:13] == ["MEDIATOR NAME", "MOBILE NUMBER", "MEDIATOR / OWNER", "MODE / SOURCE", "OR/JV", "LAND EXTENT",
                          "LAND DETAILS [INCLUDING LAND MARK, NAME OF THE ROAD]", "ROAD WIDTH", "FRONTAGE",
                          "IF OUTRIGHT WHATS THE PRICE ? AND IF J.V RATIO/ADVANCE ?", "PIN LOCATION", "VC REMARKS", "MEETING SCHEDULE"]
-    assert head[13:] == ["LEAD CLASS", "WHY", "ASKING / IMPLIED (INR PER SQFT)", "NEARBY PLOT PRICE (INR PER SQFT)", "PRICE FROM", "EC ANALYSIS", "REPEAT OFFER"]
+    assert head[13:] == ["LEAD CLASS", "WHY", "PROFIT %", "TOTAL COST (INR PER SQFT OF PLOT)", "NEARBY PLOT PRICE (INR PER SQFT)", "PRICE FROM",
+                         "LAND PRICE ASKED (INR PER SQFT)", "LAND PRICE ASKED (CR PER ACRE)", "HIGHEST LAND PRICE FOR 'BEST' (CR PER ACRE)", "EC ANALYSIS", "REPEAT OFFER"]
     by = {ws.cell(row=r_, column=1).value: r_ for r_ in range(2, ws.max_row + 1)}
     fills = {n: ws.cell(row=by[n], column=3).fill.fgColor.rgb[-6:] for n in by}
     assert fills == {"Test Kumar": "A8E6A1", "Second": "F4A6A6", "Third": "E3E3E3"}  # green, red, grey
     kumar, second = by["Test Kumar"], by["Second"]
-    assert ws.cell(row=kumar, column=14).value == "Good" and ws.cell(row=kumar, column=16).value == 5833 and ws.cell(row=kumar, column=17).value == 20000
-    assert ws.cell(row=kumar, column=20).value == "Yes, 2 times" and ws.cell(row=kumar, column=19).value == "Done" and ws.cell(row=kumar, column=18).value == "Registered (EC)"
+    at = lambda r_, name: ws.cell(row=r_, column=head.index(name) + 1).value  # noqa: E731
+    assert [at(kumar, n) for n in head[13:]] == ["Best", "Cheap.", 94.7, 10273, 20000, "Registered (EC)", 5833, 25.41, 33.37, "Done", "Yes, 2 times"]
     assert ws.cell(row=kumar, column=11).value.startswith("https://www.google.com/maps?q=12.9")  # a pin without a link still opens on the map
-    assert ws.cell(row=second, column=16).value == 3600  # JV: the implied price (36% of 10,000)
-    assert ws.cell(row=by["Third"], column=14).value == "Not classified"
+    assert at(second, "LAND PRICE ASKED (INR PER SQFT)") == 3600  # JV: the implied price (36% of 10,000)
+    assert at(second, "PROFIT %") is None and at(second, "LEAD CLASS") == "Not feasible" and at(by["Third"], "LEAD CLASS") == "Not classified"
     assert "Colour key" in openpyxl.load_workbook(io.BytesIO(r.content)).sheetnames
 
 
@@ -176,9 +178,9 @@ def test_the_website_shows_the_same_rows_as_the_download(client):
     mk(lead_class="mid")
     mk(contact="919000000032", mediator_name="Second", lead_class="good")
     p = client.get("/api/leads/preview").json()
-    assert [c["label"] for c in p["columns"]][:2] == ["MEDIATOR NAME", "MOBILE NUMBER"] and len(p["columns"]) == 20
+    assert [c["label"] for c in p["columns"]][:2] == ["MEDIATOR NAME", "MOBILE NUMBER"] and len(p["columns"]) == 24
     assert {r["cells"][0]: (r["cls"], r["fill"]) for r in p["rows"]} == {"Test Kumar": ("mid", "FFE699"), "Second": ("good", "A8E6A1")}
-    assert [x["label"] for x in p["legend"]] == ["Good", "Mid", "Bad", "Not classified"]
+    assert [x["label"] for x in p["legend"]] == ["Best", "Economical", "Average", "Not feasible", "Not classified"]
     only = client.get("/api/leads/preview", params={"cls": "good"}).json()
     assert [r["cells"][0] for r in only["rows"]] == ["Second"]
     assert len(openpyxl.load_workbook(io.BytesIO(client.get("/api/leads/export.xlsx", params={"cls": "good"}).content))["Leads"]["A"]) == 2
@@ -210,3 +212,19 @@ def test_a_stored_photo_shows_in_the_lead_with_a_link_and_a_failed_one_says_why(
     assert msgs[ids["p3"]]["media_status"] == "placeholder" and msgs[ids["p3"]]["media_url"] == ""
     m = client.get("/api/leads/summary").json()["media"]
     assert m["ok"] == 1 and m["failed"] == 1 and m["placeholder"] == 1 and m["configured"] is False
+
+
+def test_changing_a_number_in_settings_reclasses_analysed_leads_at_once(client):
+    with SessionLocal() as db:
+        db.add(Analysis(id="a1", name="x", status="review"))
+        db.add(Layout(analysis_id="a1", project_name="N", role="peer", metrics={"ppsf": {"2026-Q3": 20000}, "units": {"2026-Q3": 9}, "last_sale": "2026-11-01", "total_sold": 9}))
+        db.commit()
+    lid = mk(analysis_id="a1", ec_status="review")
+    client.post(f"/api/leads/{lid}/class", json={"cls": "auto"})
+    keys = {x["key"]: x for x in client.get("/api/settings").json()["schema"]}
+    assert [keys[k]["default"] for k in ("leads.saleable_per_acre", "leads.dev_cost", "leads.profit_best", "leads.profit_economical", "leads.profit_average")] == [26000, 500, 50, 30, 20]
+    assert "leads.saleable_pct" not in keys
+    assert client.put("/api/settings", json={"leads.repeat_min": 3}).json()["rechecked"] == 0  # nothing to do with the class
+    assert client.put("/api/settings", json={"leads.profit_best": 95}).json()["rechecked"] == 1
+    assert get(client, lid)["lead"]["lead_class"] == "mid"
+    assert client.post("/api/settings/reset").json()["rechecked"] == 1 and get(client, lid)["lead"]["lead_class"] == "good"

@@ -103,7 +103,7 @@ def build_workbook(
 
 
 def build_final(groups: list[dict[str, Any]], entries_by_layout: dict[str, list[Any]], settings: dict[str, Any], today: date | None = None) -> bytes:
-    """Excel 2 for all analysed leads. Each group: {label, lat, lon, fill, layouts}. `entries_by_layout` holds the counted sales only:
+    """Excel 2 for all analysed leads. Each group: {label, short, lat, lon, fill, layouts} (`short` names the lead in the other sheets). `entries_by_layout` holds the counted sales only:
     the full ECs run to thousands of rows per lead and stay in each lead's own Excel."""
     return _build(groups, entries_by_layout, settings, "Plotted Development Projects around each analysed lead", today, combined=True)
 
@@ -202,7 +202,7 @@ def _build(groups: list[dict[str, Any]], entries_by_layout: dict[str, list[Any]]
             r += 1
     ws.freeze_panes = f"{get_column_letter(c_detail0 + 2)}3"
 
-    named = [(_clean(g["label"]) if combined else "", l) for g in groups for l in g["layouts"] if l.enabled or not combined]
+    named = [(_lead_name(g) if combined else "", l) for g in groups for l in g["layouts"] if l.enabled or not combined]
     _locations_sheet(wb, shown, fname, combined)
     _entries_sheet(wb, named, entries_by_layout, fname, combined)
     _sources_sheet(wb, named, fname, combined)
@@ -214,6 +214,10 @@ def _build(groups: list[dict[str, Any]], entries_by_layout: dict[str, list[Any]]
 
 def _clean(v: Any) -> str:
     return ILLEGAL_CHARACTERS_RE.sub("", str(v or ""))
+
+
+def _lead_name(g: dict[str, Any]) -> str:
+    return _clean(g.get("short") or g["label"])
 
 
 def _pk(k: str) -> tuple[int, int]:
@@ -242,7 +246,7 @@ def _locations_sheet(wb: Workbook, shown: list[tuple[dict[str, Any], list[Any], 
     body, link_font = Font(name=fname, size=9), Font(name=fname, size=9, color="0563C1", underline="single")
     r = 2
     for g, rows, letter in shown:
-        lead = _clean(g["label"])
+        lead = _lead_name(g)
         lines = [("Lead", lead or "Subject land", 0, g.get("lat"), g.get("lon"))]
         lines += [(letter.get(l.id, ""), l.project_name, getattr(l, "distance_km", None), getattr(l, "lat", None), getattr(l, "lon", None)) for l in rows if l.role != "subject"]
         for on_map, name, km, lat, lon in lines:
@@ -284,6 +288,10 @@ def _entries_sheet(wb: Workbook, layouts: list[tuple[str, Any]], entries: dict[s
                 if i in (10, 11, 14, 15):
                     c.number_format = "#,##0"
             r += 1
+    widths = {"Lead": 30, "Layout": 36, "Nature": 16, "Seller(s)": 32, "Seller(s) EN": 32, "Buyer(s)": 32, "Buyer(s) EN": 32, "Survey / extent": 30, "Layout (in deed)": 30}
+    for i, h in enumerate((["Lead"] if combined else []) + headers, start=1):
+        if h in widths:
+            ws.column_dimensions[get_column_letter(i)].width = widths[h]
     ws.auto_filter.ref = ws.dimensions
 
 
@@ -302,3 +310,5 @@ def _sources_sheet(wb: Workbook, layouts: list[tuple[str, Any]], fname: str, com
                 if v is not None:
                     ws.cell(row=r, column=i, value=v).font = body
             r += 1
+    for i, w in enumerate(([30] if combined else []) + [36, 18, 14, 12, 60], start=1):
+        ws.column_dimensions[get_column_letter(i)].width = w

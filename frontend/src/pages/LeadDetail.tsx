@@ -4,12 +4,13 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bar, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { AlertTriangle, ArrowLeft, Archive, Download, ExternalLink, FileSpreadsheet, FileText, Globe, Lock, MapPin, Mic, Play, Repeat, RotateCcw, Sheet, Trash2 } from 'lucide-react'
 import clsx from 'clsx'
-import { api, type Lead, type LeadClass, type LeadMessage } from '../lib/api'
-import { dayOf, dtime, inr, num } from '../lib/format'
-import { CLASS, mapsUrl } from '../lib/leads'
+import { api, type Lead, type LeadMessage, type Pace, type Profit } from '../lib/api'
+import { crore, dayOf, dtime, gain, inr, num } from '../lib/format'
+import { CLASS, LEVELS, mapsUrl } from '../lib/leads'
 import { useCaptchas } from '../lib/hooks'
 import { CaptchaCard } from '../components/Captcha'
-import { ClassPill, EcPill, WorkbookView } from '../components/leads/bits'
+import { ClassPill, EcPill } from '../components/leads/bits'
+import { WorkbookView } from '../components/WorkbookView'
 import { DeleteLeads, WebPriceList } from '../components/leads/dialogs'
 import { LocationLink, Mark, NearbyMap } from '../components/NearbyMap'
 import { marksOf } from '../lib/map'
@@ -49,6 +50,46 @@ function Gauge({ ratio, good, mid }: { ratio: number; good: number; mid: number 
         <span className="absolute -translate-x-1/2" style={{ left: at(good) }}>{good}%</span>
         <span className="absolute -translate-x-1/2" style={{ left: at(mid) }}>{mid}%</span>
       </div>
+    </div>
+  )
+}
+
+/** Subham's sum: land + development = cost, against what plots nearby sell at, and the most the land is worth. */
+function ProfitSum({ p, pace, web }: { p: Profit; pace: Pace | null; web: boolean }) {
+  const lim = Object.fromEntries(p.levels.map((l) => [l.cls, l.profit])) as Record<string, number>
+  const top = Math.max(lim.good * 1.5, p.pct * 1.12, 30)
+  const at = (v: number) => `${Math.max(0, Math.min(100, (v / top) * 100))}%`
+  const zones = [['bad', 0, lim.avg], ['avg', lim.avg, lim.mid], ['mid', lim.mid, lim.good], ['good', lim.good, top]] as const
+  const row = (label: string, value: string, note = '', strong = false) => (
+    <tr className={clsx(strong && 'font-semibold')}><td className="py-1.5 pr-3">{label}{note && <span className="block text-[11px] font-normal text-muted">{note}</span>}</td><td className="whitespace-nowrap py-1.5 text-right font-mono">{value}</td></tr>
+  )
+  return (
+    <div className="mt-5">
+      <p className={clsx('display text-4xl leading-none', p.pct < 0 && 'text-bad')}>{gain(p.pct)}</p>
+      <div className="relative mt-4 h-4 rounded-full" role="img" aria-label={`${gain(p.pct)}. Average from ${lim.avg}%, Economical from ${lim.mid}%, Best from ${lim.good}%`}>
+        <div className="absolute inset-0 overflow-hidden rounded-full">{zones.map(([c, a, b]) => <div key={c} className="absolute inset-y-0" style={{ left: at(a), width: `calc(${at(b)} - ${at(a)})`, background: CLASS[c].fill }} />)}</div>
+        <div className="absolute inset-y-[-3px] w-1 -translate-x-1/2 rounded bg-ink" style={{ left: at(p.pct) }} />
+      </div>
+      <div className="relative mt-1.5 h-4 font-mono text-[10px] text-muted">{[lim.avg, lim.mid, lim.good].map((v) => <span key={v} className="absolute -translate-x-1/2" style={{ left: at(v) }}>{v}%</span>)}</div>
+
+      <p className="label mt-5">Per sqft of plot</p>
+      <table className="mt-1 w-full text-sm"><tbody className="divide-y divide-line/50">
+        {row('Land', inr(p.land_cost), `${crore(p.ask_per_acre)} per acre ÷ ${num(p.saleable_per_acre)} sqft of plots`)}
+        {row('Development', `+ ${inr(p.dev_cost)}`, 'everything included')}
+        {row('Total cost', inr(p.total_cost), '', true)}
+        {row('Plots nearby sell at', inr(p.sell), web ? 'middle of the website prices' : 'registered in sale deeds, too few website prices')}
+      </tbody></table>
+
+      <p className="label mt-5">Highest price to pay for this land</p>
+      <table className="mt-1 w-full text-sm"><tbody className="divide-y divide-line/50">
+        {p.levels.map((l) => (
+          <tr key={l.cls}><td className="py-1.5 pr-3"><span className="mr-2 inline-block h-2.5 w-2.5 rounded-full" style={{ background: CLASS[l.cls].ring }} />{l.label} <span className="text-muted">({l.profit}% profit)</span></td>
+            <td className="whitespace-nowrap py-1.5 text-right font-mono">{l.max_per_acre ? `${crore(l.max_per_acre)} per acre` : 'not possible here'}</td></tr>
+        ))}
+        <tr><td className="py-1.5 pr-3 text-muted">They ask</td><td className="whitespace-nowrap py-1.5 text-right font-mono text-muted">{crore(p.ask_per_acre)} per acre</td></tr>
+      </tbody></table>
+
+      {pace && <p className="mt-4 rounded-xl bg-ink/[0.04] p-3 text-xs text-muted"><strong className="text-ink">Can it sell within a year?</strong> This land gives about {num(pace.plots)} plots of {num(pace.plot_sqft)} sqft. Nearby layouts sold {num(pace.sold_nearby)} plots in the last {pace.quarters} quarters{pace.unfinished > 0 ? ' (some EC searches did not finish, so it may be more)' : ''}. Shown for you to judge; it does not change the class.</p>}
     </div>
   )
 }
@@ -123,7 +164,7 @@ export default function LeadDetail() {
   }
   const lk = (k: string) => L.edited.includes(k)
   const val = settings.data?.values ?? {}
-  const good = Number(val['leads.good_max_pct'] ?? 30)
+  const good = Number(val['leads.good_max_pct'] ?? 30)  // JV only: the older share rule
   const mid = Number(val['leads.mid_max_pct'] ?? 45)
   const mine = caps.filter((c) => A && c.analysis_id === A.id)
   const busy = L.ec_status === 'preparing' || L.ec_status === 'running'
@@ -165,7 +206,7 @@ export default function LeadDetail() {
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <p className="label">Class</p>
                 <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Set the class">
-                  {(['good', 'mid', 'bad'] as LeadClass[]).map((k) => (
+                  {LEVELS.map((k) => (
                     <button key={k} onClick={() => setClass.mutate(k)} disabled={setClass.isPending} className={clsx('rounded-full border px-3 py-1 font-mono text-[10px] uppercase tracking-[0.12em] transition', L.lead_class === k && L.class_by === 'manual' ? 'border-ink' : 'border-line hover:border-brand/50')} style={{ background: CLASS[k].tint }}>{CLASS[k].label}</button>
                   ))}
                   <button onClick={() => setClass.mutate('auto')} disabled={setClass.isPending || !A} title={A ? 'Work it out again from the EC analysis' : 'Needs an EC analysis first'} className="rounded-full border border-line px-3 py-1 font-mono text-[10px] uppercase tracking-[0.12em] text-muted transition hover:border-brand/50 hover:text-ink disabled:opacity-40">Auto</button>
@@ -173,11 +214,12 @@ export default function LeadDetail() {
               </div>
               <div className="mt-4 flex items-center gap-3"><span className="display text-5xl leading-none">{c.label}</span>{L.class_by === 'manual' && <span className="chip">set by hand</span>}</div>
               <p className="mt-3 text-sm">{L.class_reason || (A ? 'Will be worked out when the EC analysis finishes.' : L.lat == null ? 'Add the pin location. The EC analysis starts from it, and the class comes from the analysis.' : 'Run the EC analysis to classify this lead.')}</p>
-              {L.ratio_pct != null && (
-                <div className="mt-5"><p className="mb-2 text-xs text-muted">{L.deal_type === 'JV' ? 'Implied land cost' : 'Asking land price'} is <strong className="text-ink">{L.ratio_pct.toFixed(0)}%</strong> of the {inr(L.market_ppsf)} per sqft {L.price_source === 'web' ? 'websites ask for plots nearby' : 'registered in nearby sale deeds'}</p><Gauge ratio={L.ratio_pct} good={good} mid={mid} /></div>
+              {L.profit && <ProfitSum p={L.profit} pace={L.pace} web={L.price_source === 'web'} />}
+              {!L.profit && L.ratio_pct != null && (
+                <div className="mt-5"><p className="mb-2 text-xs text-muted">Landowner's share works out to <strong className="text-ink">{L.ratio_pct.toFixed(0)}%</strong> of the {inr(L.market_ppsf)} per sqft {L.price_source === 'web' ? 'websites ask for plots nearby' : 'registered in nearby sale deeds'}</p><Gauge ratio={L.ratio_pct} good={good} mid={mid} /></div>
               )}
               {L.needs && !L.lead_class && <p className="mt-4 flex items-start gap-2 rounded-xl border border-warn/40 bg-warn/10 p-3 text-xs"><AlertTriangle size={14} className="mt-0.5 shrink-0 text-warn" />{L.needs}</p>}
-              {facts.length > 0 && <ul className="mt-4 grid gap-1.5 text-xs text-muted">{facts.map((f) => <li key={f} className="flex gap-2"><span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-muted" />{f}</li>)}</ul>}
+              {facts.length > 0 && <details className="mt-4 text-xs text-muted"><summary className="cursor-pointer font-semibold hover:text-ink">How this was worked out</summary><ul className="mt-2 grid gap-1.5">{facts.map((f) => <li key={f} className="flex gap-2"><span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-muted" />{f}</li>)}</ul></details>}
             </div>
           </section>
 
@@ -188,7 +230,7 @@ export default function LeadDetail() {
                 <div className={clsx('rounded-2xl border p-4', bench.price_source === 'web' ? 'border-brand bg-brand/5' : 'border-line')}><p className="text-xs text-muted">On websites · {bench.web.n} adverts</p><p className="display mt-1 text-3xl">{inr(bench.web.median)}</p><p className="font-mono text-[11px] text-muted">{inr(bench.web.low)} to {inr(bench.web.high)}</p></div>
                 <div className={clsx('rounded-2xl border p-4', bench.price_source === 'ec' ? 'border-brand bg-brand/5' : 'border-line')}><p className="text-xs text-muted">Registered in ECs · {bench.comparables} layouts</p><p className="display mt-1 text-3xl">{inr(bench.ec_ppsf)}</p><p className="text-[11px] text-muted">Usually the guideline value</p></div>
               </div>
-              <p className="mb-3 mt-3 text-xs text-muted">The outlined price decides the class (Settings, Lead class). Both are per sqft of plot.</p>
+              <p className="mb-3 mt-3 text-xs text-muted">The outlined price is the selling price in the profit sum (Settings, Profit rule). Both are per sqft of plot.</p>
               <WebPriceList web={bench.web} />
             </section>
           )}

@@ -14,6 +14,7 @@ const AnalysisDetail = lazy(() => import('./pages/AnalysisDetail'))
 const Captchas = lazy(() => import('./pages/Captchas'))
 const DataPage = lazy(() => import('./pages/DataPage'))
 const SettingsPage = lazy(() => import('./pages/SettingsPage'))
+const ExcelPage = lazy(() => import('./pages/ExcelPage'))
 
 const Loading = () => (
   <div className="grid h-60 place-items-center text-brand"><Spinner className="!h-6 !w-6" /></div>
@@ -24,6 +25,8 @@ export default function App() {
     <Suspense fallback={<Loading />}>
       <Routes>
         <Route path="/" element={<Landing />} />
+        <Route path="/view/:token" element={<ExcelPage />} />
+        <Route path="/app/excel/:kind" element={<AuthGate><ExcelPage inside /></AuthGate>} />
         <Route path="/app" element={<AuthGate><AppShell /></AuthGate>}>
           <Route index element={<Leads />} />
           <Route path="leads/:id" element={<LeadDetail />} />

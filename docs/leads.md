@@ -6,7 +6,7 @@ Subham's phone -> Meta -> Dualhook -> /api/whatsapp/webhook/<key>   (stored raw,
    -> code works out sqft, price per sqft, JV share, the map pin and matches repeats   (lead_fields.py, maplink.py)
    -> a lead row in the client's sheet layout                                    (table `leads`)
    -> pin -> coordinates -> nearby TNRERA layouts -> the usual EC pipeline        (lead_ec.py; you type the CAPTCHAs)
-   -> Good / Mid / Bad from the finished analysis                                (lead_class.py)
+   -> expected profit, and from it Best / Economical / Average / Not feasible    (lead_class.py)
    -> Excel 1 (coloured rows) and Excel 2 (price and sales per quarter), both viewable on the site and downloadable
 ```
 Nothing in this app sends a WhatsApp message.
@@ -14,13 +14,27 @@ Nothing in this app sends a WhatsApp message.
 ## What Gemini does and does not do
 It only reads chat and returns what the sender wrote (place, extent and unit, price and unit, JV ratio, links). All arithmetic (acres/grounds/cents to sqft, crore/lakh to rupees, per-sqft prices, JV share) is plain code. After the class is decided by rules, Gemini writes the one-line reason; it cannot change the class.
 
-## The class rules (every number is in Settings, groups "Leads" and "Lead class")
+## The class rules (every number is in Settings, groups "Profit rule", "JV lands" and "Other checks")
+**Outright lands: the client's profit rule** (December 2026), per sqft of plot:
+
+| | Example |
+|---|---|
+| Land = asking price per acre / 26,000 saleable sqft | 2 Cr / 26,000 = 769 |
+| + development, everything included | 500 |
+| = total cost | 1,269 |
+| Selling price = nearby plot price | 1,905 |
+| Profit = (selling price - total cost) / total cost | 50% |
+
+50% or more = **Best**, from 30% = **Economical**, from 20% = **Average**, below that = **Not feasible**. The lead page also shows the highest price per acre that still gives each level, and how many plots the land gives next to how many sold nearby in a year (for information: it does not change the class). "Our selling price, as % of the nearby plot price" (100) can be lowered to be careful, because websites show asking prices.
+
+**Joint ventures** have no profit rule yet. They stay on the older rule: landowner share x saleable part of the land; up to 30% Best, up to 45% Economical, above that Not feasible.
+
+Changing any of these numbers classes every analysed lead again at once, except the ones you set by hand. In the database the levels are stored as good / mid / avg / bad.
+
 - **Website price** = the middle asking price per sqft of plots advertised in the villages nearest the land (99acres, MagicBricks, NoBroker and others, each kept with its link), plus any price found for the nearby layouts themselves. Gemini copies each advert; code does the arithmetic and drops other places, whole acres, repeats and mixed-up numbers. At most 8 adverts per site.
 - **Registered price** = per nearby layout, the average price per sqft in its sale deeds for the latest 2 quarters with sales (only layouts that sold within 24 months); then the middle value across layouts. Deeds usually show the government guideline value, so this is lower than the market.
 - **Each layout's own price** (Current / Launch BSP, plot sizes) also comes from websites first: it is searched by the name buyers use ("METRO OMR CASTLE CITY", without "NEW EXTENSION, PHASE IX") plus the village, on all sites and on 99acres and MagicBricks. Phases share one lookup. The EC value is used only when no website has one; sold / unsold always comes from ECs. "Refresh website prices" on a lead or analysis reads the websites again without a CAPTCHA.
 - Nearby plot price = the website price when at least 3 adverts are found, else the registered price (Settings: "Nearby plot price comes from"). Needs `JINA_API_KEY` in `.env`.
-- Outright: asking land price per sqft / nearby plot price. Joint venture: landowner share x 60% saleable area (the same ratio).
-- Good at 30% or below, Mid up to 45%, otherwise Bad.
 - Fewer than 4 plots sold nearby in the last 4 quarters lowers the class one step (switch on/off), but not while EC searches are unfinished: missing data is not slow sales. A narrow-road check (below 30 ft) exists and ships off.
 - Not enough comparable sales, no asking price, or an unclear JV side => stays grey, and the lead says exactly what is missing.
 - A class you set by hand is kept until you press Auto.
@@ -44,7 +58,8 @@ The lead page, the analysis page (Plan and Final list) and New Analysis show a s
 ## The two Excels and their public links
 - **1, Leads** (`leads_excel.py`): every lead in the client's sheet.
 - **2, Final analysis** (`final_excel.py`): every analysed lead in one file, best class first: one coloured band per lead, then its nearby layouts with prices and plots sold per quarter. Extra sheets: Locations (map links), Plots sold (EC) and Sources. One lead alone, with all its EC rows, is still on that lead's page.
-- **Public links** are on the Leads page. They open without a login and show everything, phone numbers and buyer/seller names included, so send them only to people who may see that. The address is long and random. "New link" stops the old address at once; a link can also be turned off. The file is rebuilt at most once a minute.
+- **View** opens the Excel as a page in the browser: a tab per sheet, the same colours and frozen rows, links that work, and a Download button (`pages/ExcelPage.tsx`, `components/WorkbookView.tsx`). A sheet longer than 5,000 rows is cut there; the download has everything.
+- **Public links** are on the Leads page, one for viewing (`/view/<key>` on the website) and one that downloads the file. They open without a login and show everything, phone numbers and buyer/seller names included, so send them only to people who may see that. The address is long and random. "New link" stops the old addresses at once, viewing and download; they can also be turned off. The file is rebuilt at most once a minute.
 
 ## Rows you can change
 Everything on a lead page is editable and saved when you leave the box. A field you changed is locked (a lock icon): later messages never overwrite it. VC remarks and meeting schedule are only ever typed by you.

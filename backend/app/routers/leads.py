@@ -20,7 +20,7 @@ from ..settings_schema import effective
 
 router = APIRouter(prefix="/api/leads", tags=["leads"])
 
-CLASSES = ("good", "mid", "bad")
+CLASSES = ("good", "mid", "avg", "bad")  # shown as Best, Economical, Average, Not feasible
 CLASS_INPUTS = {"deal_type", "ask_per_sqft", "landowner_share_pct", "road_width", "price_terms", "land_extent", "extent_sqft"}  # what the class is worked out from
 SHEET_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
@@ -85,7 +85,9 @@ def _out(L: Lead, s: dict[str, Any], a: Analysis | None = None, unfinished: int 
     d["analysis_status"] = a.status if a else ""
     d["analysis_progress"] = a.progress if a else 0.0
     d["needs"] = (L.class_metrics or {}).get("needs", "")
-    d["ratio_pct"] = (L.class_metrics or {}).get("ratio_pct")
+    d["ratio_pct"] = (L.class_metrics or {}).get("ratio_pct")  # JV only
+    d["profit"] = (L.class_metrics or {}).get("profit")  # outright only: cost, selling price, profit %, highest land price per level
+    d["pace"] = (L.class_metrics or {}).get("pace")
     d["market_ppsf"] = ((L.class_metrics or {}).get("bench") or {}).get("market_ppsf")
     return d
 
@@ -347,6 +349,6 @@ def set_class(lid: str, body: ClassIn, db: Session = Depends(get_db)):
         L.lead_class, L.class_by, L.classified_at = body.cls, "manual", now()
         L.class_reason = body.reason.strip() or "Set by hand"
     else:
-        raise HTTPException(400, "cls must be good, mid, bad or auto")
+        raise HTTPException(400, "cls must be good, mid, avg, bad or auto")
     db.commit()
     return {"lead": _out(L, effective(db), db.get(Analysis, L.analysis_id) if L.analysis_id else None)}

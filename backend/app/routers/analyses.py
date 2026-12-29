@@ -412,7 +412,7 @@ def export_xlsx(aid: str, db: Session = Depends(get_db)):
 def preview_xlsx(aid: str, db: Session = Depends(get_db)):
     """The same workbook as the download, as rows for the website (so Excel 2 can be read in the browser)."""
     _get(db, aid)
-    return leads_excel.preview_workbook(pipeline.make_workbook(aid))
+    return leads_excel.preview_workbook(pipeline.make_workbook(aid), max_rows=400, max_cols=120)
 
 
 # ------------------------------------------------------------------ live events

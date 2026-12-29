@@ -15,7 +15,7 @@ import { PlanTab } from '../components/analysis/PlanTab'
 import { FinalList } from '../components/analysis/FinalList'
 import { EntriesTab } from '../components/analysis/EntriesTab'
 import { ChartsTab } from '../components/analysis/ChartsTab'
-import { WorkbookView } from '../components/leads/bits'
+import { WorkbookView } from '../components/WorkbookView'
 import { WebPriceList } from '../components/leads/dialogs'
 
 const TABS = [

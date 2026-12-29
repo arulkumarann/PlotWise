@@ -103,30 +103,40 @@ SCHEMA: list[dict[str, Any]] = [
      "help": "The same land offered again by the same sender counts as one more time."},
     {"key": "leads.repeat_gap_hours", "group": "Leads", "label": "Same land sent again counts after (hours)", "type": "number", "default": 24, "min": 1, "max": 720,
      "help": "Follow-up details sent within this time of the first message are one offer, not a repeat."},
-    {"key": "leads.price_source", "group": "Lead class", "label": "Nearby plot price comes from", "type": "select",
+    # Subham's rule for outright lands (his numbers, December 2026)
+    {"key": "leads.saleable_per_acre", "group": "Profit rule", "label": "Saleable plots from 1 acre (sqft)", "type": "number", "default": 26000, "min": 1000, "max": 43560,
+     "help": "Land cost per sqft of plot = price per acre divided by this. Roads and parks take the rest of the acre."},
+    {"key": "leads.dev_cost", "group": "Profit rule", "label": "Development cost (Rs per sqft of plot)", "type": "number", "default": 500, "min": 0, "max": 20000,
+     "help": "One flat cost with everything included, added to the land cost."},
+    {"key": "leads.profit_best", "group": "Profit rule", "label": "Best: profit from (%)", "type": "number", "default": 50, "min": -100, "max": 1000,
+     "help": "Profit on what is spent: spend 100 and sell for 150 is 50%."},
+    {"key": "leads.profit_economical", "group": "Profit rule", "label": "Economical: profit from (%)", "type": "number", "default": 30, "min": -100, "max": 1000},
+    {"key": "leads.profit_average", "group": "Profit rule", "label": "Average: profit from (%)", "type": "number", "default": 20, "min": -100, "max": 1000,
+     "help": "Below this the land is Not feasible."},
+    {"key": "leads.sell_pct", "group": "Profit rule", "label": "Our selling price, as % of the nearby plot price", "type": "number", "default": 100, "min": 10, "max": 300,
+     "help": "100 = we sell at the nearby plot price. Lower it to be careful, for example 90, because websites show asking prices."},
+    {"key": "leads.price_source", "group": "Profit rule", "label": "Nearby plot price comes from", "type": "select",
      "options": ["web_first", "ec", "higher"], "default": "web_first",
      "help": "web_first = asking prices on property websites, and registered EC prices only when too few are found. EC prices are usually the government guideline value, lower than what buyers pay. higher = whichever is higher."},
-    {"key": "leads.web_min_listings", "group": "Lead class", "label": "Website prices needed to use them", "type": "number", "default": 3, "min": 1, "max": 30},
-    {"key": "leads.good_max_pct", "group": "Lead class", "label": "Good when the land costs at most this % of nearby plot prices", "type": "number",
-     "default": 30, "min": 1, "max": 200, "help": "Asking land price per sqft divided by the recent price per sqft that nearby layouts sell plots at."},
-    {"key": "leads.mid_max_pct", "group": "Lead class", "label": "Mid when the land costs at most this %", "type": "number",
-     "default": 45, "min": 1, "max": 300, "help": "Above this the lead is Bad. Must be higher than the Good limit."},
-    {"key": "leads.saleable_pct", "group": "Lead class", "label": "Saleable share of a JV land (%)", "type": "number", "default": 60, "min": 20, "max": 100,
-     "help": "For joint ventures: roads and parks take the rest. Implied land price = landowner share x this x nearby plot price."},
-    {"key": "leads.jv_ratio_order", "group": "Lead class", "label": "JV ratio 'A:B' (when A and B differ): which side is the landowner", "type": "select",
+    {"key": "leads.web_min_listings", "group": "Profit rule", "label": "Website prices needed to use them", "type": "number", "default": 3, "min": 1, "max": 30},
+    {"key": "leads.good_max_pct", "group": "JV lands (older rule)", "label": "JV: Best up to (%)", "type": "number",
+     "default": 30, "min": 1, "max": 200, "help": "There is no profit rule for JV yet. Until then: landowner's share x the saleable part of the land. Lower is better."},
+    {"key": "leads.mid_max_pct", "group": "JV lands (older rule)", "label": "JV: Economical up to (%)", "type": "number",
+     "default": 45, "min": 1, "max": 300, "help": "Above this a JV is Not feasible."},
+    {"key": "leads.jv_ratio_order", "group": "JV lands (older rule)", "label": "JV ratio 'A:B' (when A and B differ): which side is the landowner", "type": "select",
      "options": ["ask", "first_is_landowner", "second_is_landowner"], "default": "ask",
      "help": "ask = leave the lead grey until you type the landowner share on the lead page (the chat rarely says which side is whose). An even split like 50:50 needs no rule."},
-    {"key": "leads.price_quarters", "group": "Lead class", "label": "Nearby plot price = average of the latest quarters", "type": "number", "default": 2, "min": 1, "max": 8,
+    {"key": "leads.price_quarters", "group": "Other checks", "label": "Nearby plot price = average of the latest quarters", "type": "number", "default": 2, "min": 1, "max": 8,
      "help": "Per layout, the latest quarters that have sales; then the middle value across layouts."},
-    {"key": "leads.recent_months", "group": "Lead class", "label": "A nearby layout counts if it sold within (months)", "type": "number", "default": 24, "min": 3, "max": 120},
-    {"key": "leads.min_comparables", "group": "Lead class", "label": "Nearby layouts with prices needed to classify", "type": "number", "default": 1, "min": 1, "max": 10,
+    {"key": "leads.recent_months", "group": "Other checks", "label": "A nearby layout counts if it sold within (months)", "type": "number", "default": 24, "min": 3, "max": 120},
+    {"key": "leads.min_comparables", "group": "Other checks", "label": "Nearby layouts with prices needed to classify", "type": "number", "default": 1, "min": 1, "max": 10,
      "help": "Fewer than this and the lead stays grey instead of guessing."},
-    {"key": "leads.slow_check", "group": "Lead class", "label": "Lower the class when nearby sales are slow", "type": "bool", "default": True},
-    {"key": "leads.slow_min_units", "group": "Lead class", "label": "Slow if fewer plots than this sold in the window", "type": "number", "default": 4, "min": 1, "max": 500},
-    {"key": "leads.slow_window_quarters", "group": "Lead class", "label": "Sales window (quarters)", "type": "number", "default": 4, "min": 1, "max": 12,
+    {"key": "leads.slow_check", "group": "Other checks", "label": "Lower the class when nearby sales are slow", "type": "bool", "default": True},
+    {"key": "leads.slow_min_units", "group": "Other checks", "label": "Slow if fewer plots than this sold in the window", "type": "number", "default": 4, "min": 1, "max": 500},
+    {"key": "leads.slow_window_quarters", "group": "Other checks", "label": "Sales window (quarters)", "type": "number", "default": 4, "min": 1, "max": 12,
      "help": "All nearby layouts together, counted over this many latest quarters."},
-    {"key": "leads.road_check", "group": "Lead class", "label": "Lower the class for a narrow road", "type": "bool", "default": False},
-    {"key": "leads.min_road_ft", "group": "Lead class", "label": "Narrow if the road is below (ft)", "type": "number", "default": 30, "min": 0, "max": 200},
+    {"key": "leads.road_check", "group": "Other checks", "label": "Lower the class for a narrow road", "type": "bool", "default": False},
+    {"key": "leads.min_road_ft", "group": "Other checks", "label": "Narrow if the road is below (ft)", "type": "number", "default": 30, "min": 0, "max": 200},
     # --- Excel ---
     {"key": "excel.start_quarter", "group": "Excel", "label": "First quarter column", "type": "text", "default": "Q3-2007",
      "help": "Everything before it is rolled into the 'Cum. Till' column."},
@@ -200,3 +210,11 @@ def save_values(db: Session, values: dict[str, Any]) -> dict[str, Any]:
 def reset_values(db: Session) -> None:
     db.query(AppSetting).delete()
     db.commit()
+
+
+CLASS_GROUPS = ("Profit rule", "JV lands (older rule)", "Other checks")
+
+
+def class_numbers(values: dict[str, Any]) -> dict[str, Any]:
+    """The settings a lead's class depends on: when one changes, every analysed lead is worked out again."""
+    return {k: values.get(k) for k, spec in _BY_KEY.items() if spec["group"] in CLASS_GROUPS}

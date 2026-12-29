@@ -5,8 +5,8 @@ import { motion } from 'framer-motion'
 import { AlertTriangle, Archive, Download, LayoutGrid, MapPin, MessageSquareText, Repeat, RotateCcw, Search, Sheet, Trash2, Users, Wand2, Zap } from 'lucide-react'
 import clsx from 'clsx'
 import { api, type LeadClass, type LeadFilters } from '../lib/api'
-import { ago, inr, num } from '../lib/format'
-import { CLASS } from '../lib/leads'
+import { ago, gain, inr, num } from '../lib/format'
+import { CLASS, LEVELS } from '../lib/leads'
 import { useDebounced } from '../lib/hooks'
 import { ActivityFeed, LiveStatus } from '../components/leads/Activity'
 import { ClassPill, EcPill, SheetGrid } from '../components/leads/bits'
@@ -15,7 +15,7 @@ import { ExcelFiles } from '../components/leads/ExcelFiles'
 import { Empty, ProgressBar, Spinner, useToast } from '../components/ui'
 
 type View = 'dashboard' | 'sheet'
-const CLASS_KEYS: LeadClass[] = ['good', 'mid', 'bad', '']
+const CLASS_KEYS: LeadClass[] = [...LEVELS, '']
 
 function Tile({ label, value, active, onClick, dot, hint }: { label: string; value: number | string; active?: boolean; onClick?: () => void; dot?: string; hint?: string }) {
   return (
@@ -115,7 +115,7 @@ export default function Leads() {
 
       {s && <div className="grid items-start gap-4 lg:grid-cols-2"><LiveStatus s={s} /><ActivityFeed /></div>}
 
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-7">
         <Tile label="All leads" value={s?.total ?? '–'} active={!cls} onClick={() => setCls('')} />
         {CLASS_KEYS.map((k) => (
           <Tile key={k || 'none'} label={k === '' ? 'Unclassified' : CLASS[k].label} value={s ? clsCount(k) : '–'} dot={CLASS[k].ring}
@@ -188,7 +188,7 @@ export default function Leads() {
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[980px] border-collapse">
                   <thead>
-                    <tr><th className="th w-8"><input type="checkbox" aria-label="Select all leads shown" className="h-4 w-4 accent-[rgb(var(--brand))]" checked={chosen.length === rows.length} onChange={(e) => setPicked(e.target.checked ? new Set(rows.map((r) => r.id)) : new Set())} /></th>{['Lead', 'Class', 'Offer', 'Land', 'Price', 'Against nearby plots', 'EC analysis', 'Heard', ''].map((h, k) => <th key={k} className="th">{h}</th>)}</tr>
+                    <tr><th className="th w-8"><input type="checkbox" aria-label="Select all leads shown" className="h-4 w-4 accent-[rgb(var(--brand))]" checked={chosen.length === rows.length} onChange={(e) => setPicked(e.target.checked ? new Set(rows.map((r) => r.id)) : new Set())} /></th>{['Lead', 'Class', 'Offer', 'Land', 'Price', 'Profit', 'EC analysis', 'Heard', ''].map((h, k) => <th key={k} className="th">{h}</th>)}</tr>
                   </thead>
                   <tbody>
                     {rows.map((l, i) => {
@@ -204,7 +204,8 @@ export default function Leads() {
                           <td className="td max-w-[280px]"><p className="line-clamp-2">{l.land_details || '–'}</p><p className="mt-0.5 flex items-center gap-1 font-mono text-[11px] text-muted">{l.land_extent || 'extent not stated'}{l.lat != null && <MapPin size={11} className="text-brand" />}</p></td>
                           <td className="td max-w-[200px]"><p className="line-clamp-2 text-[13px]">{l.price_terms || '–'}</p>{l.ask_per_sqft != null && <p className="font-mono text-[11px] text-muted">{inr(l.ask_per_sqft)}/sqft</p>}</td>
                           <td className="td min-w-[150px]">
-                            {l.ratio_pct != null ? <><p className="font-mono text-sm">{l.ratio_pct.toFixed(0)}%</p><p className="text-[11px] text-muted">of {inr(l.market_ppsf)}/sqft</p><p className="text-[10px] text-muted">{l.price_source === 'web' ? 'website prices' : 'registered EC price'}</p></> : <p className="max-w-[170px] text-[11px] text-muted">{l.needs || (l.ec_status === 'review' ? l.class_reason : '–')}</p>}
+                            {l.profit ? <><p className={clsx('font-mono text-sm font-semibold', l.profit.pct < 0 && 'text-bad')}>{gain(l.profit.pct)}</p><p className="text-[11px] text-muted">cost {inr(l.profit.total_cost)}, sells {inr(l.profit.sell)}</p><p className="text-[10px] text-muted">{l.price_source === 'web' ? 'website prices' : 'registered EC price'}</p></>
+                              : l.ratio_pct != null ? <><p className="font-mono text-sm">JV {l.ratio_pct.toFixed(0)}%</p><p className="text-[11px] text-muted">of {inr(l.market_ppsf)}/sqft, no profit rule for JV yet</p><p className="text-[10px] text-muted">{l.price_source === 'web' ? 'website prices' : 'registered EC price'}</p></> : <p className="max-w-[170px] text-[11px] text-muted">{l.needs || (l.ec_status === 'review' ? l.class_reason : '–')}</p>}
                           </td>
                           <td className="td min-w-[150px]">
                             <div className="flex items-center gap-2"><EcPill status={l.ec_status} />

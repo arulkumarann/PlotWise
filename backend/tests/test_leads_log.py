@@ -241,7 +241,7 @@ def test_media_pins_and_ec_steps_write_lines(db):
     L.analysis_id, L.ec_status, L.deal_type, L.ask_per_sqft = "a77", "running", "OR", 2000
     db.commit()
     lead_ec.tick(explain=lambda p, m: "Cheap.")
-    assert any(k == "ec" and lv == "ok" and m.startswith("Pin Test: EC analysis finished, class Good") for k, lv, m in lines(db))
+    assert any(k == "ec" and lv == "ok" and m.startswith("Pin Test: EC analysis finished, class Best") for k, lv, m in lines(db))
     L = db.query(Lead).one()
     L.analysis_id, L.ec_status, L.lat, L.lon = "", "queued", 17.59, 78.52
     db.commit()

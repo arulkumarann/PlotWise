@@ -1,16 +1,25 @@
-"""Good / Mid / Bad for a lead, from its EC analysis.
+"""Best / Economical / Average / Not feasible for a lead, by the client's (Subham's) profit rule.
 
-The class is decided by fixed rules (all numbers live in Settings, group "Lead class"), so the same lead always gets the same
-class. Gemini only writes the one-line reason afterwards and can never change the class.
+The class is decided by fixed rules (all numbers live in Settings), so the same lead always gets the same class. Gemini only writes
+the one-line reason afterwards and can never change the class.
+
+  Outright land (OR), everything per sqft of plot we can sell:
+    land cost     = asking price per acre / saleable sqft per acre (26,000)
+    total cost    = land cost + development cost (500, everything included)
+    selling price = nearby plot price
+    profit        = (selling price - total cost) / total cost
+    50% or more = Best, 30% = Economical, 20% = Average, below that = Not feasible.
+    Example: 2 Cr per acre -> 769 + 500 = 1,269 -> sells at 1,904 for 50%.
+  Joint venture (JV): the client has not given a profit rule for it, so the older share rule stays:
+    landowner share x saleable share of the land, against two limits.
+  Then, if switched on: slow nearby sales and a narrow road each lower the class one step.
 
   website price      = the middle asking price of plots advertised around the land, plus the nearby layouts' own advertised prices
   registered price   = per nearby layout, the average price per sqft in its sale deeds (latest quarters with sales, only layouts that
                        sold recently); then the middle value across those layouts. Usually close to the government guideline value.
   nearby plot price  = the website price, or the registered price when too few adverts are found (Settings can change this)
-  outright (OR)      = asking land price per sqft  / nearby plot price
-  joint venture (JV) = landowner share x saleable share x nearby plot price  / nearby plot price  (= share x saleable share)
-  Good if that is <= good limit, Mid if <= mid limit, else Bad.
-  Then, if switched on: slow nearby sales and a narrow road each lower the class one step.
+
+The keys stored in the database are older than the names shown: good = Best, mid = Economical, avg = Average, bad = Not feasible.
 """
 from __future__ import annotations
 
@@ -28,8 +37,10 @@ from . import lead_fields as F
 from .websearch import plain_name
 from .analytics import from_qindex, qindex, qkey, quarter_of
 
-ORDER = ["bad", "mid", "good"]
-LABEL = {"good": "Good", "mid": "Mid", "bad": "Bad", "": "Not classified"}
+ORDER = ["bad", "avg", "mid", "good"]
+LABEL = {"good": "Best", "mid": "Economical", "avg": "Average", "bad": "Not feasible", "": "Not classified"}
+RULE = "profit-1"  # stored with every class; a lead classed under an older rule is worked out again when the server starts
+ACRE = 43560.0
 
 
 def _window(today: date, n: int, basis: str) -> set[str]:
@@ -71,6 +82,8 @@ def benchmark(layouts: list[Layout], s: dict[str, Any], today: date | None = Non
     peers = [l for l in layouts if l.enabled and l.role != "subject"]
     win = _window(today, max(1, int(s["leads.slow_window_quarters"])), basis)
     prices: list[float] = []
+    sold_n = sum((l.metrics or {}).get("total_sold") or 0 for l in peers if (l.metrics or {}).get("sold_sqft"))
+    sold_sqft = sum((l.metrics or {}).get("sold_sqft") or 0 for l in peers)
     rows: list[dict[str, Any]] = []
     units_recent = 0
     for l in peers:
@@ -113,8 +126,41 @@ def benchmark(layouts: list[Layout], s: dict[str, Any], today: date | None = Non
         "with_sales": sum(1 for r in rows if r["price"]),
         "units_recent": units_recent,
         "window_quarters": len(win),
+        "plot_sqft": round(sold_sqft / sold_n) if sold_n else None,  # the usual plot size nearby, from the sale deeds
         "rows": rows,
     }
+
+
+def saleable_share(s: dict[str, Any]) -> float:
+    """The part of a land that can be sold as plots, 0..1 (26,000 of an acre's 43,560 sqft)."""
+    return float(s["leads.saleable_per_acre"]) / ACRE
+
+
+def profit(ask_per_sqft: float, plot_price: float, s: dict[str, Any]) -> dict[str, Any]:
+    """The client's sum for an outright land. All prices are per sqft of plot, except the land prices per acre."""
+    per_acre, dev = float(s["leads.saleable_per_acre"]), float(s["leads.dev_cost"])
+    sell = plot_price * float(s["leads.sell_pct"]) / 100.0
+    land = ask_per_sqft * ACRE / per_acre
+    cost = land + dev
+    levels = [("good", float(s["leads.profit_best"])), ("mid", float(s["leads.profit_economical"])), ("avg", float(s["leads.profit_average"]))]
+    pct = round((sell / cost - 1) * 100, 1)
+    return {
+        "pct": pct, "cls": next((c for c, least in levels if pct >= least), "bad"),
+        "land_cost": round(land), "dev_cost": round(dev), "total_cost": round(cost), "sell": round(sell),
+        "ask_per_acre": round(ask_per_sqft * ACRE), "saleable_per_acre": round(per_acre),
+        # the highest land price that still gives each level its profit (None: not possible at this selling price)
+        "levels": [{"cls": c, "label": LABEL[c], "profit": least, "sell_at": round(cost * (1 + least / 100)),
+                    "max_per_acre": round(m) if (m := (sell / (1 + least / 100) - dev) * per_acre) > 0 else None} for c, least in levels],
+    }
+
+
+def _pace(lead: dict[str, Any], bench: dict[str, Any], s: dict[str, Any]) -> dict[str, Any] | None:
+    """How many plots this land gives, next to how many sold nearby in the window. Shown only; it does not change the class."""
+    size, extent = bench.get("plot_sqft"), lead.get("extent_sqft")
+    if not size or not extent:
+        return None
+    return {"plots": max(1, round(extent * saleable_share(s) / size)), "plot_sqft": size, "sold_nearby": int(bench.get("units_recent", 0)),
+            "quarters": bench.get("window_quarters"), "unfinished": bench.get("unfinished") or 0}
 
 
 def _down(c: str) -> str:
@@ -122,9 +168,10 @@ def _down(c: str) -> str:
 
 
 def rule(lead: dict[str, Any], bench: dict[str, Any], s: dict[str, Any]) -> dict[str, Any]:
-    """The decision. Returns {cls, ratio_pct, facts[], needs}. cls is '' when it cannot be decided, and `needs` says what is missing."""
+    """The decision. Returns {cls, profit, ratio_pct (JV only), pace, summary, facts[], needs}. cls is '' when it cannot be decided,
+    and `needs` says what is missing."""
     facts: list[str] = []
-    out: dict[str, Any] = {"cls": "", "ratio_pct": None, "facts": facts, "needs": ""}
+    out: dict[str, Any] = {"cls": "", "ratio_pct": None, "profit": None, "pace": _pace(lead, bench, s), "summary": "", "facts": facts, "needs": ""}
     mp = bench.get("market_ppsf")
     web, ec = bench.get("web") or {}, bench.get("ec_ppsf")
     if not mp or (bench.get("price_source") != "web" and bench.get("comparables", 0) < int(s["leads.min_comparables"])):
@@ -146,21 +193,29 @@ def rule(lead: dict[str, Any], bench: dict[str, Any], s: dict[str, Any]) -> dict
         if share is None:
             out["needs"] = "JV: type the landowner's share on the lead page (the chat does not say which side of the ratio is whose)"
             return out
-        saleable = float(s["leads.saleable_pct"])
-        ratio = share * saleable / 100.0
+        ratio = share * saleable_share(s)
         implied = mp * ratio / 100.0
-        facts.append(f"JV: landowner share {share:g}% of about {saleable:g}% saleable land = about Rs {implied:,.0f} per sqft of land, {ratio:.0f}% of the plot price")
+        good, mid = float(s["leads.good_max_pct"]), float(s["leads.mid_max_pct"])
+        cls = "good" if ratio <= good else "mid" if ratio <= mid else "bad"
+        out["ratio_pct"] = round(ratio, 1)
+        facts.append(f"JV: landowner share {share:g}% of about {saleable_share(s) * 100:.0f}% saleable land = about Rs {implied:,.0f} per sqft of land, {ratio:.0f}% of the plot price")
+        facts.append(f"{ratio:.0f}% against the JV limits of {good:g}% and {mid:g}% gives {LABEL[cls]}. This is the older share rule: there is no profit rule for JV yet")
+        out["summary"] = f"JV: the landowner's {share:g}% share works out to {ratio:.0f}% of the nearby plot price (older share rule, no profit rule for JV yet)"
     else:
         ask = lead.get("ask_per_sqft")
         if not ask:
-            out["needs"] = "No asking price per sqft: add the price (or the extent for a total price)" if deal != "JV" else ""
+            out["needs"] = "No asking price per sqft: add the price (or the extent for a total price)"
             return out
-        ratio = ask / mp * 100.0
-        facts.append(f"Asking Rs {ask:,.0f} per sqft of land is {ratio:.0f}% of the nearby plot price")
-    out["ratio_pct"] = round(ratio, 1)
-    good, mid = float(s["leads.good_max_pct"]), float(s["leads.mid_max_pct"])
-    cls = "good" if ratio <= good else "mid" if ratio <= mid else "bad"
-    facts.append(f"{ratio:.0f}% against limits of {good:g}% (Good) and {mid:g}% (Mid) gives {LABEL[cls]}")
+        p = out["profit"] = profit(ask, mp, s)
+        cls = p["cls"]
+        gain = f"{p['pct']:g}% profit" if p["pct"] >= 0 else f"a loss of {-p['pct']:g}%"
+        facts.append(f"Land at Rs {p['ask_per_acre'] / 1e7:.2f} Cr per acre / {p['saleable_per_acre']:,} saleable sqft = Rs {p['land_cost']:,} per sqft of plot. "
+                     f"With Rs {p['dev_cost']:,} development the total cost is Rs {p['total_cost']:,}")
+        if p["sell"] != round(mp):
+            facts.append(f"Selling price: {float(s['leads.sell_pct']):g}% of the nearby plot price = Rs {p['sell']:,}")
+        facts.append(f"Selling at Rs {p['sell']:,} gives {gain}: {LABEL[cls]} ("
+                     + ", ".join(f"{x['label']} from {x['profit']:g}%" for x in p["levels"]) + ")")
+        out["summary"] = f"Total cost Rs {p['total_cost']:,} per sqft of plot, plots nearby sell at about Rs {p['sell']:,}: {gain}"
     if s["leads.slow_check"]:
         need, got = int(s["leads.slow_min_units"]), int(bench.get("units_recent", 0))
         if got < need and bench.get("unfinished"):
@@ -169,6 +224,8 @@ def rule(lead: dict[str, Any], bench: dict[str, Any], s: dict[str, Any]) -> dict
             lowered = _down(cls)
             facts.append(f"Slow nearby sales: {got} plots sold in the last {bench.get('window_quarters')} quarters, fewer than {need}"
                          + (f", so lowered to {LABEL[lowered]}" if lowered != cls else ""))
+            if lowered != cls:
+                out["summary"] += f". Lowered to {LABEL[lowered]} because only {got} plots sold nearby in {bench.get('window_quarters')} quarters"
             cls = lowered
         else:
             facts.append(f"Nearby sales are healthy: {got} plots in the last {bench.get('window_quarters')} quarters")
@@ -178,7 +235,12 @@ def rule(lead: dict[str, Any], bench: dict[str, Any], s: dict[str, Any]) -> dict
         if ft is not None and ft < mn:
             lowered = _down(cls)
             facts.append(f"Narrow road: {ft:g} ft, below {mn:g} ft" + (f", so lowered to {LABEL[lowered]}" if lowered != cls else ""))
+            if lowered != cls:
+                out["summary"] += f". Lowered to {LABEL[lowered]} because the road is only {ft:g} ft"
             cls = lowered
+    if out["pace"]:
+        facts.append(f"This land gives about {out['pace']['plots']:,} plots of {out['pace']['plot_sqft']:,} sqft; nearby layouts sold "
+                     f"{out['pace']['sold_nearby']:,} in the last {out['pace']['quarters']} quarters")
     out["cls"] = cls
     return out
 
@@ -198,7 +260,7 @@ def _gemini_explain(prompt: str, model: str) -> str:
 
 def lead_values(L: Lead) -> dict[str, Any]:
     return {"deal_type": L.deal_type, "ask_per_sqft": L.ask_per_sqft, "landowner_share_pct": L.landowner_share_pct,
-            "road_width": L.road_width, "land_details": L.land_details, "land_extent": L.land_extent}
+            "extent_sqft": L.extent_sqft, "road_width": L.road_width, "land_details": L.land_details, "land_extent": L.land_extent}
 
 
 def classify_lead(db: Session, L: Lead, explain: Callable[[str, str], str] | None = None, today: date | None = None, force: bool = False) -> str:
@@ -217,7 +279,7 @@ def classify_lead(db: Session, L: Lead, explain: Callable[[str, str], str] | Non
     lv = lead_values(L)
     dec = rule(lv, bench, s)
     L.lead_class, L.class_by, L.classified_at = dec["cls"], "auto", now()
-    L.class_metrics = {"bench": bench, "ratio_pct": dec["ratio_pct"], "facts": dec["facts"], "needs": dec["needs"]}
+    L.class_metrics = {"rule": RULE, "bench": bench, **{k: dec[k] for k in ("profit", "ratio_pct", "pace", "facts", "needs")}}
     if dec["cls"]:
         reason = ""
         explain_fn = explain
@@ -229,7 +291,20 @@ def classify_lead(db: Session, L: Lead, explain: Callable[[str, str], str] | Non
                 reason = explain_fn(_explain_prompt(lv, dec), str(s["gemini.model"]))
             except Exception:  # noqa: BLE001 - the rule text below is always a complete answer
                 reason = ""
-        L.class_reason = reason or ". ".join(dec["facts"]) + "."
+        L.class_reason = reason or dec["summary"] + "."
     else:
         L.class_reason = dec["needs"] or "Not enough information to classify"
     return L.lead_class
+
+
+def recheck(db: Session, outdated_only: bool = False) -> int:
+    """Work out the class of every analysed lead again (after a rule or a number in Settings changed). A class set by hand is kept.
+    No Gemini call: the reason is the rule's own sentence. Returns how many leads were looked at."""
+    n = 0
+    for L in db.query(Lead).filter(Lead.analysis_id != "", Lead.class_by != "manual", Lead.ec_status == "review").all():
+        if L.classified_at is None or (outdated_only and (L.class_metrics or {}).get("rule") == RULE):
+            continue  # not classed yet: the background loop does it
+        classify_lead(db, L, explain=lambda _p, _m: "")
+        n += 1
+    db.commit()
+    return n

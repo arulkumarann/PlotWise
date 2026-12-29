@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -10,9 +11,20 @@ from fastapi.staticfiles import StaticFiles
 
 from . import auth
 from .config import ROOT, env
-from .db import init_db
+from .db import init_db, session_scope
 from .routers import analyses, captchas, leads, meta, share, whatsapp
-from .services import lead_worker, pipeline
+from .services import lead_class, lead_log, lead_worker, pipeline
+
+
+def _recheck_old_classes() -> None:
+    """After an update that changed the class rule: leads classed under the old rule follow the new one straight away."""
+    try:
+        with session_scope() as db:
+            n = lead_class.recheck(db, outdated_only=True)
+        if n:
+            lead_log.log("system", f"New class rule: {n} analysed lead(s) were classed again with it", "ok")
+    except Exception:  # noqa: BLE001 - never keep the server from starting
+        logging.getLogger("plotwise.leads").warning("Re-checking lead classes failed", exc_info=True)
 
 
 @asynccontextmanager
@@ -20,6 +32,7 @@ async def lifespan(_app: FastAPI):
     auth.check_startup()
     init_db()
     pipeline.recover_after_restart()
+    _recheck_old_classes()
     lead_worker.start()
     yield
     lead_worker.stop()
