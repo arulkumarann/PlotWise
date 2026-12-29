@@ -251,6 +251,7 @@ def detail(lid: str, db: Session = Depends(get_db)):
             "id": a.id, "name": a.name, "status": a.status, "stage": a.stage, "progress": a.progress, "error": a.error,
             "radius_km": a.radius_km, "running": pipeline.jobs.running(a.id),
             "layouts": [_layout(l, monthly["per_layout"].get(l.id)) for l in lays],
+            "series": [],  # read by pages that were open before the monthly update; can go once they are closed
             "monthly": {k: v for k, v in monthly.items() if k != "per_layout"},
         }
     return {

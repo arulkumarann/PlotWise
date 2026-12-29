@@ -63,7 +63,7 @@ def test_detail_has_the_chat_the_analysis_and_what_the_class_used(client):
     assert d["lead"]["class_label"] == "Economical" and d["lead"]["market_ppsf"] == 9000 and d["lead"]["analysis_status"] == "review"
     assert [(m["direction"], m["evidence"]) for m in d["messages"]] == [("in", True), ("out", False), ("in", False)]
     assert d["messages"][2]["lat"] == 12.9 and d["contact"]["book_name"] == "N S KUMAR" and d["facts"] == ["fact one"]
-    assert d["analysis"]["layouts"][0]["name"] == "Near One" and d["analysis"]["monthly"]["months"] == []  # stored before sales were kept by month
+    assert d["analysis"]["layouts"][0]["name"] == "Near One" and d["analysis"]["monthly"]["months"] == d["analysis"]["series"] == []  # stored before sales were kept by month
     assert [c["cls"] for c in d["classes"]] == ["good", "mid", "avg", "bad", ""]
     assert client.get("/api/leads/nope").status_code == 404
 

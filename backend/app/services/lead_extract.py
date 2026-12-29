@@ -260,6 +260,20 @@ def find_match(leads: list[Any], n: dict[str, Any], ev_ids: list[str] | None = N
     return None
 
 
+def once_each(offers: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Gemini sometimes lists one land twice in one answer: same message, words, size and price. Two different pins make two lands."""
+    out: dict[tuple, dict[str, Any]] = {}
+    for n in offers:
+        key = (frozenset(m.id for m in n["evidence_msgs"]), n.get("extent_sqft"), _norm(n["land_details"]), _norm(n["price_terms"]))
+        old = out.get(key)
+        if old is not None and None not in (old["lat"], n["lat"]) and (old["lat"], old["lon"]) != (n["lat"], n["lon"]):
+            key = (*key, n["lat"], n["lon"])
+            old = out.get(key)
+        if old is None or old["lat"] is None and n["lat"] is not None:
+            out[key] = n
+    return list(out.values())
+
+
 def surest_first(leads: list[Any], offers: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The offers of one reading in the order they should look for their lead: the one that fits a stored lead best goes first (its message,
     then its size, then its words), so another land from the same message cannot take that lead, and with it the analysis and the class."""
@@ -380,6 +394,7 @@ def _read_one(contact: str, resolver, ask) -> dict[str, Any]:
         if sender.get("is_owner") is True:
             n["party_type"] = "Owner"
         ready.append(n)
+    ready = once_each(ready)
     lead_places.settle(ready, by_no.values(), resolver)
     new = upd = 0
     with session_scope() as db:

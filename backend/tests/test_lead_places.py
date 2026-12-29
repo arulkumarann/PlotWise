@@ -200,6 +200,14 @@ def test_an_offer_without_its_message_number_is_not_stored_twice(db):
     assert [len(L.evidence) for L in again.values()] == [1, 1]  # traced to the same messages: not to '18 GROUND' or '300 acres available'
 
 
+def test_one_land_listed_twice_in_one_answer_is_one_lead(db):
+    chat(db, (0, "Sample property sketch"), (5000, "3 plots of 5 acres each, two places"))
+    bare = {**SMALL, "land_details": "Sample property sketch", "extent_value": None, "extent_text": "", "price_amount": None, "price_text": "", "evidence": [1]}
+    five = {**SMALL, "land_details": "5 acres", "extent_value": 5, "extent_text": "5 acres", "evidence": [2]}
+    read(db, bare, dict(bare), {**five, "map_link": LINK}, {**five, "map_link": LINK2}, {**five, "map_link": LINK2})
+    assert sorted((L.land_extent, L.lat) for L in db.query(Lead) if L.lat) == [("5 acres", 12.70), ("5 acres", 12.96)] and db.query(Lead).count() == 3
+
+
 # ------------------------------------------------------------------ Maps links that show no exact spot
 def page(url_after, body):
     def h(req):
