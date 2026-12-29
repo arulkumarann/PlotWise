@@ -29,8 +29,7 @@ def test_quarters():
 def test_first_sale_classification_picks_developer_sales_only():
     es = entries()
     fill_prices(es, DEFAULTS)
-    n = classify_first_sales(es, DEFAULTS)
-    assert n == 4
+    assert classify_first_sales(es, DEFAULTS)["sold"] == 4
     assert [e.serial for e in es if e.is_first_sale] == [2, 3, 4, 5]  # not the land purchase, resale or mortgage
     es2 = entries()
     classify_first_sales(es2, {**DEFAULTS, "analysis.first_sale_rule": "all"})
@@ -91,7 +90,7 @@ def test_workbook_matches_sample_layout():
     assert ws.cell(3, price_col).value == round((1040000 + 634800) / (1300 + 1058))
     assert ws["T3"].value == "-"
     assert ws["C3"].value == "Proj" and ws["Q3"].value.year == 2024
-    assert wb.sheetnames[1:] == ["Locations", "EC entries", "Sources"]
+    assert wb.sheetnames[1:] == ["Sold by month", "Locations", "EC entries", "Sources"]
     assert wb["EC entries"].max_row == 1 + len(es)
 
 

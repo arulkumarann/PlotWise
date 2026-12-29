@@ -7,6 +7,9 @@ export function letter(i: number): string {
 
 export interface MapPoint { id: string; mark: string; name: string; lat: number | null; lon: number | null; distance_km?: number | null }
 
+/** A registered layout that is not in the analysis: a small dot without a letter. */
+export interface Dot { id: string; name: string; lat: number; lon: number }
+
 /** Letters for a list of layouts: the included ones without the subject land, in list order (the same rule the Excel uses). */
 export function marksOf<T extends { id: string; role?: string; enabled?: boolean }>(layouts: T[]): Record<string, string> {
   const out: Record<string, string> = {}

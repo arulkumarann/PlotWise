@@ -1,4 +1,4 @@
-import type { EcStatus, LeadClass } from './api'
+import type { EcStatus, LeadClass, LeftOut } from './api'
 
 /** Subham's four levels, best first. The keys are older than the names. */
 export const LEVELS: LeadClass[] = ['good', 'mid', 'avg', 'bad']
@@ -20,6 +20,13 @@ export const EC_STATUS: Record<EcStatus, { label: string; tone: 'muted' | 'brand
   running: { label: 'Running', tone: 'brand' },
   review: { label: 'Analysed', tone: 'ok' },
   failed: { label: 'Needs attention', tone: 'bad' },
+}
+
+/** Why an EC has more sale deeds than the layout has sales. */
+export function leftOut(l: LeftOut | undefined): string {
+  const bits = [[l?.before, 'before this layout was registered'], [l?.other_layout, 'in other layouts on the same survey numbers'], [l?.resale, 'resales of a plot already counted']] as const
+  const shown = bits.filter(([n]) => n)
+  return shown.length ? `Not counted: ${shown.map(([n, why]) => `${n} ${why}`).join(', ')}` : ''
 }
 
 export const mapsUrl = (lat: number, lon: number) => `https://www.google.com/maps?q=${lat},${lon}`

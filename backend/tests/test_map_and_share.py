@@ -178,12 +178,12 @@ def test_both_excels_can_be_read_in_the_browser_without_login(client, monkeypatc
     d = r.json()
     assert r.headers["content-encoding"] == "gzip" and r.headers["cache-control"] == "no-store" and "noindex" in r.headers["x-robots-tag"]
     assert (d["title"], d["file"]) == ("Final analysis", "PlotWise-final.xlsx") and d["sheets"] == inside["sheets"]
-    assert [s["name"] for s in d["sheets"]] == ["PlotWise data - Plotted", "Locations", "Plots sold (EC)", "Sources"] and not any(s["truncated"] for s in d["sheets"])
+    assert [s["name"] for s in d["sheets"]] == ["PlotWise data - Plotted", "Sold by month", "Locations", "Plots sold (EC)", "Sources"] and not any(s["truncated"] for s in d["sheets"])
     main = d["sheets"][0]
     assert (main["head"], main["left"]) == (2, 3) and len(main["widths"]) == len(main["rows"][0]) and main["widths"][1] == 37
     band, near = main["rows"][2][1], main["rows"][3][2]
     assert band["bg"] == "A8E6A1" and band["h"] == maps_url(12.51, 80.1) and near == {"v": "Near 1", "bg": "F3F6FB", "h": maps_url(12.51, 80.12)}
-    assert d["sheets"][2]["rows"][1][4]["v"] == "04-May-2026" and d["sheets"][1]["rows"][1][4]["v"] == 12.51  # full dates and exact positions
+    assert d["sheets"][3]["rows"][1][4]["v"] == "04-May-2026" and d["sheets"][2]["rows"][1][4]["v"] == 12.51  # full dates and exact positions
     leads = client.get(f"/api/public/{links['leads']['view'].removeprefix('/view/')}/view").json()
     assert leads["sheets"][0]["rows"][1][0]["v"] == "Broker 2" and leads["sheets"][0]["left"] == 1
     assert client.get(f"/api/public/{tok}/view", headers={"accept-encoding": "identity"}).json()["sheets"] == d["sheets"]

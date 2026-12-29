@@ -68,7 +68,7 @@ def test_the_next_nearest_layout_takes_the_place_of_a_wrong_one(village):
         add(db, f"E{i}", 11.3412 + i * 0.002, 77.7171 + i * 0.001, village="Thindal", taluk="Erode", district="Erode")
     add(db, "INTRUDER", 12.6252, 80.1404, village="Thindal", taluk="Erode", district="Erode")  # right beside the pin, but it is an Erode layout
     db.commit()
-    rules = dict(min_age_months=0, min_plots=0, max_layouts=3, one_per_location=True)
+    rules = dict(from_year=2020, min_plots=0, max_layouts=3, one_per_location=True)
     before = T.suggest(T.nearby(db, *PIN, 10), **rules)
     after = T.suggest(T.nearby(db, *PIN, 10, skip=T.wrong_locations(db)), **rules)
     assert "INTRUDER" in before and "INTRUDER" not in after and len(before) == len(after) == 3

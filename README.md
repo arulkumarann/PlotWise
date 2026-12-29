@@ -80,7 +80,7 @@ Everything user-tunable is in **Settings** (schema in `backend/app/settings_sche
 
 ## Tests
 ```powershell
-cd backend; python -m pytest        # 51 tests: parsing, dates, web search, analytics, Excel, API, CAPTCHA flow
+cd backend; python -m pytest        # parsing, dates, web search, analytics, Excel, API, CAPTCHA flow
 cd frontend; npm run build          # typecheck + production build
 ```
 

@@ -2,7 +2,7 @@ import { Component, lazy, Suspense, type ReactNode } from 'react'
 import { ExternalLink, MapPin } from 'lucide-react'
 import clsx from 'clsx'
 import { mapsUrl } from '../lib/leads'
-import type { MapPoint } from '../lib/map'
+import type { Dot, MapPoint } from '../lib/map'
 import { Spinner } from './ui'
 
 const LeafletMap = lazy(() => import('./LeafletMap'))
@@ -31,9 +31,9 @@ export function LocationLink({ lat, lon, name, children = 'Location' }: { lat: n
   )
 }
 
-/** Small map: the lead as a red pin, nearby layouts as A, B, C. */
-export function NearbyMap({ lead, points, active = null, onPick = () => {}, leadWord = 'The lead', className }: {
-  lead: { lat: number | null; lon: number | null; name: string } | null; points: MapPoint[]; active?: string | null; onPick?: (id: string | null) => void; leadWord?: string; className?: string
+/** Small map: the lead as a red pin, nearby layouts as A, B, C, and other registered ones as grey dots. */
+export function NearbyMap({ lead, points, dots = [], active = null, onPick = () => {}, leadWord = 'The lead', className }: {
+  lead: { lat: number | null; lon: number | null; name: string } | null; points: MapPoint[]; dots?: Dot[]; active?: string | null; onPick?: (id: string | null) => void; leadWord?: string; className?: string
 }) {
   const at = lead && lead.lat != null && lead.lon != null ? { lat: lead.lat, lon: lead.lon, name: lead.name } : null
   const placed = points.filter((p) => p.lat != null && p.lon != null)
@@ -41,11 +41,12 @@ export function NearbyMap({ lead, points, active = null, onPick = () => {}, lead
   return (
     <figure className={className}>
       <div className="relative z-0 isolate h-[300px] overflow-hidden rounded-2xl border border-line bg-brand-soft/40">
-        <Guard><Suspense fallback={<div className="grid h-full place-items-center text-brand"><Spinner /></div>}><LeafletMap lead={at} points={placed} active={active} onPick={onPick} /></Suspense></Guard>
+        <Guard><Suspense fallback={<div className="grid h-full place-items-center text-brand"><Spinner /></div>}><LeafletMap lead={at} points={placed} dots={dots} active={active} onPick={onPick} /></Suspense></Guard>
       </div>
       <figcaption className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted">
         {at && <span className="inline-flex items-center gap-1.5"><span className="h-3 w-3 rounded-full border-2 border-white bg-[#e11d48] shadow" />{leadWord} <LocationLink lat={at.lat} lon={at.lon} name={at.name} /></span>}
         {placed.length > 0 && <span className="inline-flex items-center gap-1.5"><span className="h-3 w-3 rounded-full border-2 border-white bg-[#2f5bff] shadow" />Nearby layouts, {placed[0].mark}{placed.length > 1 ? ` to ${placed[placed.length - 1].mark}` : ''}</span>}
+        {dots.length > 0 && <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full border-2 border-white bg-[#64748b] shadow" />Other registered layouts</span>}
         {placed.length < points.length && <span>{points.length - placed.length} without a location</span>}
       </figcaption>
     </figure>

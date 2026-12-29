@@ -1,8 +1,7 @@
 """Leads: the WhatsApp land offers as a sheet and a dashboard. Behind the shared login. Nothing here sends a WhatsApp message."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta
-from statistics import median
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -15,7 +14,8 @@ from ..config import env
 from ..db import get_db
 from ..models import Analysis, ECTask, Layout, Lead, LeadLog, ReraProject, WaContact, WaMessage, now
 from ..serialize import row, rows
-from ..services import final_excel, lead_class, lead_ec, lead_extract, lead_fields as F, lead_worker, leads_excel, maplink, pipeline, wa_media
+from ..services.excel_export import marks
+from ..services import final_excel, lead_class, lead_ec, lead_extract, lead_fields as F, lead_worker, leads_excel, maplink, pace, pipeline, tnrera, wa_media
 from ..settings_schema import effective
 
 router = APIRouter(prefix="/api/leads", tags=["leads"])
@@ -196,18 +196,41 @@ def final():
 
 
 # ------------------------------------------------------------------ one lead
-def _series(layouts: list[Layout]) -> list[dict[str, Any]]:
-    units: dict[str, int] = {}
-    prices: dict[str, list[float]] = {}
-    for l in layouts:
-        m = l.metrics or {}
-        for k, n in (m.get("units") or {}).items():
-            units[k] = units.get(k, 0) + n
-        for k, p in (m.get("ppsf") or {}).items():
-            if p:
-                prices.setdefault(k, []).append(p)
-    keys = sorted(set(units) | set(prices))
-    return [{"q": k.replace("-Q", " Q"), "units": units.get(k, 0), "ppsf": round(median(prices[k])) if k in prices else None} for k in keys]
+def _layout(l: Layout, per_month: float | None) -> dict[str, Any]:
+    m = l.metrics or {}
+    known = bool(m) and not m.get("no_data")
+    return {"id": l.id, "name": l.project_name, "developer": l.developer, "distance_km": l.distance_km, "units": l.launched_units, "registered": m.get("since") or (l.launch_date.isoformat() if l.launch_date else None),
+            "sold": m.get("total_sold") if known else None, "unsure": bool(m.get("unsure") or (known and m.get("partial"))), "left_out": m.get("left_out") or {}, "per_month": per_month,
+            "avg_ppsf": m.get("avg_ppsf"), "current_bsp": l.current_bsp, "last_sale": m.get("last_sale"), "role": l.role, "lat": l.lat, "lon": l.lon}
+
+
+NEARBY_ROWS = 60
+
+
+@router.get("/{lid}/nearby")
+def nearby(lid: str, db: Session = Depends(get_db)):
+    """Every layout registered near the pin since the first year (Settings), nearest first: which ones are in the EC analysis (with their
+    letter), which would be added by running it again, and the registrations of the same villages that have no map location."""
+    L = _get(db, lid)
+    s = effective(db)
+    out: dict[str, Any] = {"from_year": int(s["nearby.from_year"]), "radius_km": float(s["layouts.default_radius_km"]), "max": int(s["nearby.max_layouts"]), "min_plots": int(s["nearby.min_plots"]),
+                           "total": 0, "new": 0, "rows": [], "unplaced": [], "unplaced_total": 0}
+    if L.lat is None or L.lon is None:
+        return out
+    lays = db.query(Layout).filter_by(analysis_id=L.analysis_id).order_by(Layout.sort).all() if L.analysis_id else []
+    letter = marks(lays)
+    mine = {l.rera_no: l for l in lays if l.rera_no}
+    rows, picks = tnrera.pick(db, L.lat, L.lon, out["radius_km"], s)
+
+    def item(p: ReraProject, km: float | None = None) -> dict[str, Any]:
+        l = mine.get(p.reg_no)
+        return {"reg_no": p.reg_no, "name": tnrera.display_name(p), "developer": tnrera.developer(p.promoter), "plots": p.plots, "registered": p.reg_date.isoformat() if p.reg_date else None,
+                "village": p.village, "distance_km": km, "lat": p.lat, "lon": p.lon, "mark": letter.get(l.id, "") if l else "", "state": "in" if l else "new" if p.reg_no in picks else ""}
+
+    loose = tnrera.unplaced(db, rows, out["from_year"])
+    out.update(total=len(rows), new=len(lead_ec.missing_layouts(lays, rows, picks)) if lays else 0, rows=[item(p, d) for d, p in rows[:NEARBY_ROWS]],
+               unplaced=[item(p) for p in loose[:NEARBY_ROWS]], unplaced_total=len(loose))
+    return out
 
 
 @router.get("/{lid}")
@@ -221,13 +244,12 @@ def detail(lid: str, db: Session = Depends(get_db)):
     analysis = None
     if a:
         lays = db.query(Layout).filter_by(analysis_id=a.id, enabled=True).order_by(Layout.sort).all()
+        monthly = pace.nearby([l for l in lays if l.role != "subject"], date.today(), int(s["leads.pace_months"]))
         analysis = {
             "id": a.id, "name": a.name, "status": a.status, "stage": a.stage, "progress": a.progress, "error": a.error,
             "radius_km": a.radius_km, "running": pipeline.jobs.running(a.id),
-            "layouts": [{"id": l.id, "name": l.project_name, "developer": l.developer, "distance_km": l.distance_km, "units": l.launched_units,
-                         "sold": (l.metrics or {}).get("total_sold"), "avg_ppsf": (l.metrics or {}).get("avg_ppsf"), "current_bsp": l.current_bsp,
-                         "last_sale": (l.metrics or {}).get("last_sale"), "role": l.role, "lat": l.lat, "lon": l.lon} for l in lays],
-            "series": _series([l for l in lays if l.role != "subject"]),
+            "layouts": [_layout(l, monthly["per_layout"].get(l.id)) for l in lays],
+            "monthly": {k: v for k, v in monthly.items() if k != "per_layout"},
         }
     return {
         "lead": _out(L, s, a, _unfinished(db, [a.id]).get(a.id, 0) if a else 0), "bench": (L.class_metrics or {}).get("bench"), "facts": (L.class_metrics or {}).get("facts") or [],

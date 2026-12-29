@@ -19,6 +19,9 @@ from .services import lead_class, lead_log, lead_worker, pipeline
 def _recheck_old_classes() -> None:
     """After an update that changed the class rule: leads classed under the old rule follow the new one straight away."""
     try:
+        counted = pipeline.recount_old()
+        if counted:
+            lead_log.log("system", f"Plots sold were counted again for {counted} nearby layouts (only sales of that layout, after its registration)", "ok")
         with session_scope() as db:
             n = lead_class.recheck(db, outdated_only=True)
         if n:

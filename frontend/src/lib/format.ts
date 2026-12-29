@@ -62,6 +62,19 @@ export function dtime(s: string | null | undefined): string {
   return isNaN(+d) ? s : d.toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
 }
 
+/** The local calendar date of a stored UTC timestamp: "26 Nov 2026". */
+export function day(s: string | null | undefined): string {
+  if (!s) return '–'
+  const d = new Date(s + (/[zZ]|[+-]\d\d:?\d\d$/.test(s) ? '' : 'Z'))
+  return isNaN(+d) ? s : d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
+}
+
+/** "2026-11" as "Nov 26". */
+export function month(s: string): string {
+  const [y, m] = s.split('-').map(Number)
+  return y && m ? `${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][m - 1]} ${String(y).slice(2)}` : s
+}
+
 /** The local calendar day (yyyy-mm-dd) of a stored UTC timestamp, so chat day headings match the times shown. */
 export function dayOf(s: string): string {
   const d = new Date(s + (/[zZ]|[+-]\d\d:?\d\d$/.test(s) ? '' : 'Z'))

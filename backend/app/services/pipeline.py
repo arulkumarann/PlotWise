@@ -21,12 +21,12 @@ from sqlalchemy import func
 
 from ..config import env
 from ..db import session_scope
-from ..models import Analysis, CaptchaRequest, ECEntry, ECTask, Event, GeoVillage, Layout, Lead, ReraProject, now
+from ..models import Analysis, AppSetting, CaptchaRequest, ECEntry, ECTask, Event, GeoVillage, Layout, Lead, ReraProject, now
 from ..progress import emit, set_progress
 from ..settings_schema import effective
 from . import ec_dates as D
 from . import area_prices, gemini, geo, tngis, tnrera, websearch
-from .analytics import apply_metrics, classify_first_sales, compute_metrics, drop_other_phases, fill_prices
+from .analytics import COUNT_VERSION, apply_metrics, classify_first_sales, compute_metrics, fill_prices
 from .captcha import broker
 from .ec_parser import ParsedEC, parse_ec_pdf
 from .excel_export import build_workbook
@@ -86,7 +86,17 @@ def _headless() -> bool:
         return bool(effective(db)["browser.headless"])
 
 
-def sync_rera(progress: Callable[[str], None] | None = None) -> int:
+_RERA_READ = "_rera_read_at"  # app_settings row: when the TNRERA list was last read (not a setting, so it never shows on the page)
+
+
+def _old_years_missing(db) -> list[int]:
+    have = {y for (y,) in db.query(ReraProject.year).filter(ReraProject.year.in_(tnrera.OLD_YEARS)).distinct()}
+    return [y for y in tnrera.OLD_YEARS if y not in have]
+
+
+def sync_rera(progress: Callable[[str], None] | None = None, years: list[str] | None = None) -> int:
+    """Read TNRERA's list into the database. `years`: only these of the searchable list (default: all it offers). The plain pages of
+    2020 to 2023 no longer change, so a year is read only while the database has nothing from it."""
     say = progress or (lambda _m: None)
     with _sync_locks["rera"]:
         SYNC["rera"].update(running=True, error="", message="Starting")
@@ -96,16 +106,62 @@ def sync_rera(progress: Callable[[str], None] | None = None) -> int:
             say(m)
 
         try:
-            rows = tnrera.scrape_rera(p, headless=_headless())
+            rows = tnrera.scrape_rera(p, headless=_headless(), years=years)
             with session_scope() as db:
                 n = tnrera.upsert_rera(db, rows)
-            SYNC["rera"].update(updated=datetime.now().isoformat(timespec="seconds"), message=f"{n} layouts cached")
+                missing = _old_years_missing(db)
+                wrong = tnrera.wrong_locations(db) if missing else set()
+                known = [(r.village, r.taluk, r.district, r.lat, r.lon) for r in db.query(ReraProject).filter(
+                    ReraProject.lat.isnot(None), ReraProject.lon.isnot(None)).all() if r.reg_no not in wrong] if missing else []
+            if missing:
+                old = tnrera.fetch_old_years(missing, known, p)
+                with session_scope() as db:
+                    n += tnrera.upsert_rera(db, old)
+            stamp = now().isoformat(timespec="seconds")
+            with session_scope() as db:
+                db.merge(AppSetting(key=_RERA_READ, value=stamp))
+                total = db.query(func.count(ReraProject.reg_no)).scalar() or 0
+            SYNC["rera"].update(updated=datetime.now().isoformat(timespec="seconds"), message=f"{total} layouts cached")
             return n
         except Exception as e:  # noqa: BLE001
             SYNC["rera"]["error"] = str(e)[:300]
             raise
         finally:
             SYNC["rera"]["running"] = False
+
+
+_rera_tried = 0.0
+
+
+def keep_rera_current(start: Callable[[str, Callable], bool] | None = None, clock: Callable[[], float] = time.time) -> bool:
+    """Called by the background loop: reads new registrations by itself once a day (Settings), and the older years while they are missing.
+    A failed try is repeated after an hour. Returns True when a read was started."""
+    global _rera_tried
+    with session_scope() as db:
+        hours = float(effective(db)["nearby.sync_hours"])
+        have = db.query(func.count(ReraProject.reg_no)).scalar() or 0
+        missing = _old_years_missing(db)
+        row = db.get(AppSetting, _RERA_READ)
+        last = datetime.fromisoformat(row.value) if row and row.value else None
+    if hours <= 0 or not have or SYNC["rera"]["running"] or clock() - _rera_tried < 3600:
+        return False  # an empty list is filled by the first analysis or the Sync button
+    if last is not None and not missing and (now() - last).total_seconds() < hours * 3600:
+        return False
+    _rera_tried = clock()
+    today = date.today()
+    years = None if last is None else [str(today.year)] + ([str(today.year - 1)] if today.month == 1 else [])
+
+    def job(_ev) -> None:
+        from . import lead_log
+        try:
+            before = data_counts()["rera"]
+            sync_rera(years=years)
+            total = data_counts()["rera"]
+            lead_log.log("system", f"TNRERA list read: {total - before} new layouts, {total} in all", "ok")
+        except Exception as e:  # noqa: BLE001 - the list we have keeps working
+            lead_log.log("system", f"TNRERA list could not be read, trying again in an hour: {lead_log.safe(e)}", "warn")
+
+    return (start or jobs.start)("sync:rera", job)
 
 
 def sync_geo(progress: Callable[[str], None] | None = None) -> int:
@@ -939,14 +995,37 @@ def recompute_layout(db, lay: Layout, s: dict[str, Any]) -> dict[str, Any]:
     db.flush()  # sessions have autoflush off: make sure just-added entries are visible to the query below
     entries = db.query(ECEntry).filter_by(layout_id=lay.id).all()
     fill_prices(entries, s)
-    classify_first_sales(entries, s)
-    other = drop_other_phases(entries, lay.project_name) if s.get("analysis.same_phase_only", True) else 0
+    r = db.get(ReraProject, lay.rera_no) if lay.rera_no else None
+    info = classify_first_sales(entries, s, lay.project_name, r.promoter if r else lay.developer, r.reg_date if r else None,
+                                lay.launched_units or (r.plots if r else None), list(lay.survey_numbers or []))
     m = compute_metrics(entries, s)
-    m["other_phase_sales"] = other
+    m["left_out"] = {k: info[k] for k in ("before", "other_layout", "resale")}
+    m["unsure"] = info["strict"] or info["over"]  # this EC mixes several layouts and most deeds do not say which: the count may be incomplete
+    since = r.reg_date if r else None
+    # the portal has no computer data at all for some villages: such a search ends as "empty" but it is not "0 sold"
+    searches = [(t.status, D.parse(t.end_date)) for t in db.query(ECTask).filter(ECTask.layout_id == lay.id, ECTask.status != "split").all()
+                if not (t.status == "empty" and (t.message or "").startswith("No portal data"))]
+    until = max((e for st, e in searches if st in ("done", "empty") and e), default=None)
+    m["since"], m["until"] = since.isoformat() if since else None, until.isoformat() if until else None
+    m["partial"] = any(st not in ("done", "empty") and (not since or not e or e >= since) for st, e in searches)
     # No EC arrived for this layout (its searches failed or were skipped): then "0 sold" is not a finding and must not look like one.
-    m["no_data"] = not entries and not db.query(ECTask).filter(ECTask.layout_id == lay.id, ECTask.status.in_(("done", "empty"))).count()
+    m["no_data"] = not entries and not any(st in ("done", "empty") for st, _ in searches)
     apply_metrics(lay, m)
     return m
+
+
+def recount_old() -> int:
+    """After an update that changed how sold plots are counted: every layout with an EC is counted again from its stored deeds."""
+    n = 0
+    with session_scope() as db:
+        for a in db.query(Analysis).filter(Analysis.status.notin_(("preparing", "running"))).all():
+            s = None
+            for lay in db.query(Layout).filter_by(analysis_id=a.id).all():
+                if lay.metrics and lay.metrics.get("v") != COUNT_VERSION:
+                    s = s or effective(db, a.overrides)
+                    recompute_layout(db, lay, s)
+                    n += 1
+    return n
 
 
 def _stage_parse(analysis_id: str, s: dict[str, Any], cancel: threading.Event) -> None:
@@ -1030,7 +1109,8 @@ def make_workbook(analysis_id: str) -> bytes:
         entries: dict[str, list[ECEntry]] = {}
         for e in db.query(ECEntry).filter_by(analysis_id=analysis_id).all():
             entries.setdefault(e.layout_id, []).append(e)
-        return build_workbook(a, lays, entries, s)
+        lead = db.query(Lead).filter_by(analysis_id=analysis_id).first()
+        return build_workbook(a, lays, entries, s, land=(lead.class_metrics or {}).get("pace") if lead else None)
 
 
 # ====================================================================== startup recovery

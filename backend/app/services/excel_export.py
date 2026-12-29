@@ -1,6 +1,7 @@
 """Build the Excel deliverable in the client's sample format (details B-R, absorption, price trend).
 
 `build_workbook` is one analysis. `build_final` is Excel 2 for every analysed lead together: the same columns, one band per lead.
+Two sheets count by month: "Sold by month" (every nearby layout) and "This land by month" (how fast its own plots would sell, and the profit so far).
 Column A holds the letter (A, B, C...) each layout has on the website's map, and the project name opens its location.
 """
 from __future__ import annotations
@@ -14,7 +15,8 @@ from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-from .analytics import from_qindex, parse_qlabel, qindex, qkey, qlabel, quarter_of
+from . import pace
+from .analytics import from_qindex, month_from, month_index, month_key, parse_qlabel, qindex, qkey, qlabel, quarter_of
 
 HEADER_FILL = PatternFill("solid", fgColor="222B35")
 SUB_FILL = PatternFill("solid", fgColor="2F5597")
@@ -94,16 +96,18 @@ def build_workbook(
     entries_by_layout: dict[str, list[Any]],
     settings: dict[str, Any],
     today: date | None = None,
+    land: dict[str, Any] | None = None,
 ) -> bytes:
+    """`land` = the lead's own pace (lead_class metrics), when the analysis belongs to a lead."""
     lat = f"{analysis.subject_lat:.6f}" if analysis.subject_lat is not None else "-"
     lon = f"{analysis.subject_lon:.6f}" if analysis.subject_lon is not None else "-"
     title = str(settings.get("excel.title", "")).format(radius=_num(analysis.radius_km), lat=lat, lon=lon)
-    group = {"label": "", "lat": analysis.subject_lat, "lon": analysis.subject_lon, "fill": None, "layouts": layouts}
+    group = {"label": "", "lat": analysis.subject_lat, "lon": analysis.subject_lon, "fill": None, "layouts": layouts, "pace": land}
     return _build([group], entries_by_layout, settings, title, today, combined=False)
 
 
 def build_final(groups: list[dict[str, Any]], entries_by_layout: dict[str, list[Any]], settings: dict[str, Any], today: date | None = None) -> bytes:
-    """Excel 2 for all analysed leads. Each group: {label, short, lat, lon, fill, layouts} (`short` names the lead in the other sheets). `entries_by_layout` holds the counted sales only:
+    """Excel 2 for all analysed leads. Each group: {label, short, lat, lon, fill, layouts, pace} (`short` names the lead in the other sheets). `entries_by_layout` holds the counted sales only:
     the full ECs run to thousands of rows per lead and stay in each lead's own Excel."""
     return _build(groups, entries_by_layout, settings, "Plotted Development Projects around each analysed lead", today, combined=True)
 
@@ -203,6 +207,8 @@ def _build(groups: list[dict[str, Any]], entries_by_layout: dict[str, list[Any]]
     ws.freeze_panes = f"{get_column_letter(c_detail0 + 2)}3"
 
     named = [(_lead_name(g) if combined else "", l) for g in groups for l in g["layouts"] if l.enabled or not combined]
+    _months_sheet(wb, shown, settings, fname, combined, today)
+    _land_sheet(wb, groups, fname, combined)
     _locations_sheet(wb, shown, fname, combined)
     _entries_sheet(wb, named, entries_by_layout, fname, combined)
     _sources_sheet(wb, named, fname, combined)
@@ -238,6 +244,74 @@ def _sheet_header(ws, headers: list[str], fname: str) -> None:
         ws.column_dimensions[get_column_letter(i)].width = max(11, min(40, len(h) + 4))
     ws.row_dimensions[1].height = 30
     ws.freeze_panes = "A2"
+
+
+MONTHS = 24
+
+
+def _months_sheet(wb: Workbook, shown: list[tuple[dict[str, Any], list[Any], dict[str, str]]], settings: dict[str, Any], fname: str, combined: bool, today: date) -> None:
+    """Plots sold and registered price of every nearby layout, month by month, the latest months first."""
+    ws = wb.create_sheet("Sold by month")
+    last = month_index(month_key(today))
+    months = [last - i for i in range(MONTHS)]
+    names = [date(x // 12, x % 12 + 1, 1).strftime("%b-%y") for x in months]
+    window = int(settings.get("leads.pace_months", 12))
+    head = (["Lead"] if combined else []) + ["On map", "Layout", "Km", "Registered on", "Plots", "Sold so far", f"Sold per month (first {window} months)"]
+    _sheet_header(ws, head + [f"{n}\nsold" for n in names] + [f"{n}\nINR/sqft" for n in names], fname)
+    body, bold = Font(name=fname, size=9), Font(name=fname, size=9, bold=True)
+    r = 2
+    for g, rows, letter in shown:
+        peers = [l for l in rows if l.role != "subject"]
+        speed = pace.nearby(peers, today, window)
+        for l in peers:
+            m = l.metrics or {}
+            known = bool(m) and not m.get("no_data")
+            units, price = m.get("months") or {}, m.get("month_ppsf") or {}
+            sold = "No EC yet" if not known else f"{m.get('total_sold', 0)} (not sure)" if m.get("unsure") else m.get("total_sold", 0)
+            vals = ([_lead_name(g)] if combined else []) + [letter.get(l.id, ""), l.project_name, getattr(l, "distance_km", None), date.fromisoformat(m["since"]) if m.get("since") else l.launch_date, l.launched_units,
+                                                             sold, speed["per_layout"].get(l.id)]
+            vals += [units.get(month_from(x)) for x in months] + [round(p) if (p := price.get(month_from(x))) else None for x in months]
+            for i, v in enumerate(vals, start=1):
+                c = ws.cell(row=r, column=i, value=v)
+                c.font = body
+                c.number_format = "dd-mmm-yyyy" if isinstance(v, date) else "#,##0.##" if isinstance(v, float) else "#,##0"
+                c.alignment = Alignment(horizontal="left" if head[i - 1:i] in (["Lead"], ["Layout"]) else "center")
+            r += 1
+        if speed["each"]:
+            ws.cell(row=r, column=(3 if combined else 2), value=f"Average nearby layout: {speed['each']:.1f} plots a month in its first {window} months").font = bold
+            if combined:
+                ws.cell(row=r, column=1, value=_lead_name(g)).font = body
+            r += 1
+    for i, w in enumerate(([30] if combined else []) + [9, 40, 8, 14, 8, 13, 15], start=1):
+        ws.column_dimensions[get_column_letter(i)].width = w
+    ws.freeze_panes = f"{get_column_letter(4 if combined else 3)}2"
+
+
+def _land_sheet(wb: Workbook, groups: list[dict[str, Any]], fname: str, combined: bool) -> None:
+    """Each lead's own land at the nearby speed: plots sold, price and profit, month by month. Nothing when no lead has one."""
+    lands = [(g, p) for g in groups if (p := g.get("pace") or {}).get("plan")]
+    if not lands:
+        return
+    ws = wb.create_sheet("This land by month")
+    head = (["Lead"] if combined else []) + ["Month", "Plots sold", "Plots sold so far", "Plot price (INR/sqft)", "Profit so far (%)"]
+    _sheet_header(ws, head, fname)
+    body, bold = Font(name=fname, size=9), Font(name=fname, size=9, bold=True)
+    r = 2
+    for g, p in lands:
+        lead = [_lead_name(g)] if combined else []
+        ws.cell(row=r, column=1, value=(lead[0] + ": " if lead else "") + pace.sentence(p)).font = bold
+        r += 1
+        for x in p["plan"]:
+            for i, v in enumerate(lead + [x["n"], x["sold"], x["total"], x["price"], x["profit"]], start=1):
+                c = ws.cell(row=r, column=i, value=v)
+                c.font, c.alignment = body, Alignment(horizontal="left" if combined and i == 1 else "center")
+                c.number_format = "0.0" if i == len(head) else "#,##0"
+            r += 1
+        if p["months"] > len(p["plan"]):
+            ws.cell(row=r, column=1, value=f"... and so on until month {p['months']}").font = body
+            r += 1
+    for i, w in enumerate(([30] if combined else []) + [9, 12, 18, 20, 18], start=1):
+        ws.column_dimensions[get_column_letter(i)].width = w
 
 
 def _locations_sheet(wb: Workbook, shown: list[tuple[dict[str, Any], list[Any], dict[str, str]]], fname: str, combined: bool) -> None:

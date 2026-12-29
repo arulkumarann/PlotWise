@@ -331,31 +331,28 @@ def _seed_rera(rows):
 def test_nearby_marks_suggested_layouts_from_the_settings_rules(client):
     from datetime import date
 
-    from app.services import tnrera
-
-    today = date.today()
-    old = tnrera.months_before(today, 30).isoformat()
-    new = tnrera.months_before(today, 3).isoformat()
+    old, new = "2022-03-01", date.today().isoformat()
     _seed_rera([
         ("R1", "Old big", 12.7500, 80.1800, 50, old),        # suggested
-        ("R2", "Too new", 12.7510, 80.1810, 50, new),        # no sales history yet
+        ("R2", "Brand new", 12.7510, 80.1810, 50, new),      # registered today: it is competition, so it counts
+        ("R9", "Before 2020", 12.7505, 80.1805, 50, "2019-06-01"),  # older than the first year: not shown at all
         ("R3", "Old tiny", 12.7520, 80.1820, 3, old),        # too small
         ("R4", "Sector A", 12.7600, 80.1900, 20, old),       # same spot as Sector B...
         ("R5", "Sector B", 12.7600, 80.1900, 90, old),       # ...the bigger one wins
-        ("R6", "", 12.7700, 80.1700, 40, old),               # unnamed: never auto-picked
+        ("R6", "", 12.7700, 80.1700, 40, old),               # TNRERA has no name for it: still a layout next to the land
         ("R8", "OLD BIG Registration of Layout for House sites with 9 Plots", 12.7800, 80.1500, 30, old),  # same name as R1 once cleaned
         ("R7", "Far away", 13.5000, 80.5000, 40, old),       # outside the radius
     ])
     r = client.get("/api/rera/nearby", params={"lat": 12.75, "lon": 80.18, "radius": 10})
     assert r.status_code == 200
     by = {x["reg_no"]: x["suggested"] for x in r.json()}
-    assert "R7" not in by
-    assert by == {"R1": True, "R2": False, "R3": False, "R4": False, "R5": True, "R6": False, "R8": False}
+    assert "R7" not in by and "R9" not in by
+    assert by == {"R1": True, "R2": True, "R3": False, "R4": False, "R5": True, "R6": True, "R8": False}
 
     # the rules are settings, not code: relaxing them changes the answer
-    client.put("/api/settings", json={"nearby.min_age_months": 0, "nearby.min_plots": 0, "nearby.one_per_location": False, "nearby.max_layouts": 2})
+    client.put("/api/settings", json={"nearby.min_plots": 0, "nearby.one_per_location": False, "nearby.max_layouts": 2})
     by = {x["reg_no"]: x["suggested"] for x in client.get("/api/rera/nearby", params={"lat": 12.75, "lon": 80.18, "radius": 10}).json()}
-    assert [k for k, v in by.items() if v] == ["R1", "R2"]  # nearest two, capped by max_layouts; the duplicate name R8 never appears
+    assert [k for k, v in by.items() if v] == ["R1", "R2"]  # nearest two, capped by max_layouts
 
 
 def test_manual_layout_with_coordinates_gets_distance_and_the_nearer_same_name_match(client, monkeypatch):

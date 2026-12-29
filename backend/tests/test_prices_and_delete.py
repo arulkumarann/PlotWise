@@ -160,10 +160,12 @@ def test_the_analysis_keeps_the_prices_and_does_not_ask_again_for_a_week(db, mon
 # ------------------------------------------------------------------ phases that share a survey number
 def test_a_deed_of_another_phase_is_not_a_sale_of_this_one():
     assert [analytics.phase_of(x) for x in ("CASTLE CITY NEW EXTENSION, PHASE IX", "castle phase vi", "Phase-2", "PHASE XI", "Park Square", "Thottam - II")] == [9, 6, 2, 11, None, None]
-    es = [SimpleNamespace(layout_name=n, is_first_sale=True, overridden=o) for n, o in (("CASTLE PHASE VII", False), ("CASTLE EXTENSON PHASE VI", False), ("", False), ("CASTLE PHASE V", True))]
-    assert analytics.drop_other_phases(es, "CASTLE NEW EXTENSION PHASE VII") == 1
-    assert [e.is_first_sale for e in es] == [True, False, True, True]  # an unnamed deed stays, and so does one a person ticked
-    assert analytics.drop_other_phases(es, "PARK SQUARE") == 0
+    def deed(i, name, ticked=False):
+        return SimpleNamespace(layout_name=name, is_first_sale=ticked, overridden=ticked, nature="Sale deed", property_type="Plot", consideration=5e5, market_value=None,
+                               reg_date=date(2026, 1, i), serial=i, executants=["Castle Homes"], claimants=[f"Buyer {i}"], plot_nos=[str(i)], survey_extent="", area_sqft=1000)
+    es = [deed(1, "CASTLE PHASE VII"), deed(2, "CASTLE EXTENSON PHASE VI"), deed(3, ""), deed(4, "CASTLE PHASE V", True)]
+    info = analytics.classify_first_sales(es, S(), "CASTLE NEW EXTENSION PHASE VII")
+    assert info["other_layout"] == 1 and [e.is_first_sale for e in es] == [True, False, True, True]  # an unnamed deed by the same seller stays, and so does one a person ticked
 
 
 # ------------------------------------------------------------------ several lands in one message

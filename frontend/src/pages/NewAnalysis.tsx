@@ -80,7 +80,7 @@ export default function NewAnalysis() {
   const add = (l: LayoutInput) => { if (l.project_name.trim()) setLayouts((p) => merge(p, [l])) }
   const picked = (r: ReraItem) => layouts.some((l) => l.rera_no === r.reg_no)
   const toggle = (r: ReraItem, on: boolean) => setLayouts((p) => (on ? merge(p, [fromRera(r)]) : p.filter((l) => l.rera_no !== r.reg_no)))
-  const ruleNote = `registered at least ${setting('nearby.min_age_months', 20)} months ago, ${setting('nearby.min_plots', 8)}+ plots, up to ${setting('nearby.max_layouts', 10)}${setting('nearby.one_per_location', true) ? ', one per location' : ''}, nearest first`
+  const ruleNote = `registered since ${setting('nearby.from_year', 2020)}, ${setting('nearby.min_plots', 8)}+ plots, up to ${setting('nearby.max_layouts', 10)}${setting('nearby.one_per_location', true) ? ', one per location' : ''}, nearest first`
   const noRera = (meta?.counts.rera ?? 0) === 0
 
   // Looks up registered layouts around the subject. With `tick`, the ones Settings suggests are added to the selection.

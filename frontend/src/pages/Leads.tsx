@@ -5,7 +5,7 @@ import { motion } from 'framer-motion'
 import { AlertTriangle, Archive, Download, LayoutGrid, MapPin, MessageSquareText, Repeat, RotateCcw, Search, Sheet, Trash2, Users, Wand2, Zap } from 'lucide-react'
 import clsx from 'clsx'
 import { api, type LeadClass, type LeadFilters } from '../lib/api'
-import { ago, gain, inr, num } from '../lib/format'
+import { day, dtime, gain, inr, num } from '../lib/format'
 import { CLASS, LEVELS } from '../lib/leads'
 import { useDebounced } from '../lib/hooks'
 import { ActivityFeed, LiveStatus } from '../components/leads/Activity'
@@ -215,7 +215,7 @@ export default function Leads() {
                             {(l.ec_status === 'preparing' || l.ec_status === 'running') && <ProgressBar value={l.analysis_progress} running height={6} className="mt-2" />}
                             {(l.ec_status === 'failed' || l.ec_status === 'no_pin') && l.ec_note && <p title={l.ec_note} className={clsx('mt-1 max-w-[210px] text-[11px]', l.ec_status === 'failed' ? 'text-bad' : 'text-warn')}>{l.ec_note.length > 110 ? l.ec_note.slice(0, 110) + '…' : l.ec_note}</p>}
                           </td>
-                          <td className="td whitespace-nowrap text-xs text-muted"><p className="flex items-center gap-1"><MessageSquareText size={12} /> {l.msg_count}</p>{l.last_msg_at && <p>{ago(l.last_msg_at)}</p>}</td>
+                          <td className="td whitespace-nowrap text-xs text-muted"><p className="flex items-center gap-1"><MessageSquareText size={12} /> {l.msg_count}</p>{l.last_msg_at && <p title={`Last message: ${dtime(l.last_msg_at)}`}>{day(l.last_msg_at)}</p>}</td>
                           <td className="td"><button className="rounded-full p-2 text-muted transition hover:bg-bad/10 hover:text-bad" aria-label={`Delete ${l.mediator_name || l.mobile}`} onClick={(e) => { e.stopPropagation(); setAsking([l.id]) }}><Trash2 size={14} /></button></td>
                         </motion.tr>
                       )

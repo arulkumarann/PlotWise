@@ -6,7 +6,9 @@ from collections import Counter, defaultdict
 from datetime import date
 from typing import Any, Iterable
 
+from .deed_names import name_match, same_person
 from .tamil import name_key
+from .tnrera import survey_token
 
 # ------------------------------------------------------------------ quarters
 def quarter_of(d: date, basis: str = "calendar") -> tuple[int, int]:
@@ -45,7 +47,23 @@ def quarter_range(start: tuple[int, int], end: tuple[int, int]) -> list[tuple[in
     return [from_qindex(i) for i in range(qindex(*start), qindex(*end) + 1)]
 
 
+# ------------------------------------------------------------------ months
+def month_key(d: date) -> str:
+    return f"{d.year}-{d.month:02d}"
+
+
+def month_index(k: str) -> int:
+    return int(k[:4]) * 12 + int(k[5:7]) - 1
+
+
+def month_from(i: int) -> str:
+    return f"{i // 12}-{i % 12 + 1:02d}"
+
+
 # ------------------------------------------------------------------ classification
+COUNT_VERSION = 2  # how plots sold are counted; layouts counted the older way are counted again when the server starts
+
+
 def _price(e: Any, basis: str) -> float | None:
     c, m = getattr(e, "consideration", None), getattr(e, "market_value", None)
     if basis == "market_value":
@@ -89,26 +107,122 @@ def developer_keys(candidates: list[Any]) -> set[str]:
     return {k for k, n in support.items() if n >= threshold and len(k) >= 3}
 
 
-def classify_first_sales(entries: list[Any], s: dict[str, Any]) -> int:
-    """Set e.is_first_sale for every non-overridden entry. Returns the number of first sales."""
-    cands = [e for e in entries if is_candidate(e, s)]
+def plot_key(p: str) -> str:
+    """'112 A' and '112A' are one plot, and so is '9 EASTERN PART' of plot 9."""
+    t = re.sub(r"\b(?:EASTERN|WESTERN|NORTHERN|SOUTHERN|EAST|WEST|NORTH|SOUTH|PART|PORTION|SIDE|HALF|PLOTS?|NOS?)\b", " ", str(p).upper())
+    t = re.sub(r"[^0-9A-Z]+", "", t)
+    return re.sub(r"^0+(?=\d)", "", t)
+
+
+def own_land(surveys: Iterable[str]) -> list[str]:
+    """The registration's survey numbers in full: ['96/3A', '5A', '112'] -> ['96/3A', '96/5A', '112']."""
+    out, base = [], ""
+    for t in surveys or []:
+        t = re.sub(r"[^0-9A-Z/]", "", re.sub(r"(?i)part|pt", "", survey_token(str(t))).upper())
+        m = re.match(r"(\d+)/(\d*[0-9A-Z]+)", t)
+        if m:
+            base = m.group(1)
+            out.append(f"{base}/{m.group(2)}")
+        elif re.fullmatch(r"\d{1,2}[A-Z][0-9A-Z]*|\d{1,2}", t) and base:
+            out.append(f"{base}/{t}")
+        elif re.fullmatch(r"\d+", t):
+            out.append(t)
+            base = ""
+    return out
+
+
+def on_own_land(extent: str, land: list[str]) -> bool:
+    """Is the plot in this deed cut from one of the registration's survey numbers? 96/3A7 is part of 96/3A, but 1/16 is not part of 1/1."""
+    for d in re.findall(r"\d+/[0-9A-Z]+", (extent or "").upper()):
+        for r in land:
+            if d == r or ("/" not in r and d.split("/")[0] == r):
+                return True
+            if "/" in r and d.startswith(r) and not (r[-1].isdigit() and d[len(r)].isdigit()):
+                return True
+    return False
+
+
+def new_plots(entries: Iterable[Any]) -> dict[int, int]:
+    """id(entry) -> how many plots it sells that no earlier counted deed sold. A deed without a plot number counts as one."""
+    seen: set[str] = set()
+    out: dict[int, int] = {}
+    for e in sorted((x for x in entries if x.is_first_sale and x.reg_date), key=lambda x: (x.reg_date, x.serial or 0)):
+        keys = {k for p in (e.plot_nos or []) if (k := plot_key(p))}
+        out[id(e)] = len(keys - seen) if keys else 1
+        seen |= keys
+    return out
+
+
+def classify_first_sales(entries: list[Any], s: dict[str, Any], project: str = "", promoter: str = "", since: date | None = None,
+                         plots: int | None = None, surveys: Iterable[str] = ()) -> dict[str, Any]:
+    """Set e.is_first_sale for every entry a person has not ticked or unticked. One EC covers whole survey numbers, so it also lists the
+    land's older sales and other layouts on the same numbers. A deed is a sale of this layout when
+
+      1. it is registered on or after the layout's own registration (`since`): plots cannot be sold before it;
+      2. the layout named in the deed, if any, is not another one;
+      3. one thing ties it to this layout: it names it, the seller is the registered promoter, or the plot is cut from the survey
+         numbers in the registration (`surveys`) and its number fits (many deeds leave the name out). Other deeds by those same
+         sellers count too. When nothing at all is tied to it, whoever sells most of the plots is taken as the developer;
+      4. its plot was not sold before (a plot sold again is a resale).
+
+    If that still finds more plots than were registered, only deeds that name the layout or its promoter count. Returns
+    {sold, before, other_layout, resale, strict, over}: over = even then there are too many, so the count cannot be right."""
+    info = {"sold": 0, "before": 0, "other_layout": 0, "resale": 0, "strict": False, "over": False}
     rule = s.get("analysis.first_sale_rule", "developer")
-    dev = developer_keys(cands) if rule == "developer" else set()
-    count = 0
+    land = own_land(surveys)
+    fixed = [e for e in entries if getattr(e, "overridden", False)]
     for e in entries:
-        if getattr(e, "overridden", False):
-            count += 1 if e.is_first_sale else 0
+        if e not in fixed:
+            e.is_first_sale = False
+    pool = []
+    for e in (x for x in entries if x not in fixed and is_candidate(x, s)):
+        if since and e.reg_date < since:
+            info["before"] += 1
             continue
-        ok = False
-        if e in cands:
-            if rule == "all":
-                ok = True
-            else:
-                keys = [name_key(n) for n in (e.executants or [])]
-                ok = any(d in k for d in dev for k in keys)
-        e.is_first_sale = ok
-        count += 1 if ok else 0
-    return count
+        named = name_match(getattr(e, "layout_name", "") or "", project) if project else None
+        if named is not False and s.get("analysis.same_phase_only", True) and project:
+            theirs, ours = phase_of(getattr(e, "layout_name", "") or ""), phase_of(project)
+            if None not in (theirs, ours) and theirs != ours:
+                named = False
+        if named is False and rule != "all":
+            info["other_layout"] += 1
+            continue
+        nos = [int(m.group(0)) for p in (e.plot_nos or []) if (m := re.match(r"\d+", plot_key(p)))]
+        named = bool(named) or (bool(nos) and on_own_land(getattr(e, "survey_extent", "") or "", land) and max(nos) <= (plots or 10**6))
+        pool.append((e, named, bool(promoter) and any(same_person(x, promoter) for x in (e.executants or []))))
+    own = [e for e, named, prom in pool if named or prom]
+    dev = developer_keys(own or [e for e, _, _ in pool]) if rule == "developer" else set()
+
+    def count(strict: bool) -> int:
+        for e in entries:
+            if e not in fixed:
+                e.is_first_sale = False
+        buyers: set[str] = set()
+        info["resale"] = 0
+        for e, named, prom in sorted(pool, key=lambda x: (x[0].reg_date, x[0].serial or 0)):
+            keys = [name_key(n) for n in (e.executants or [])]
+            seller = any(d in k for d in dev for k in keys)
+            ok = rule == "all" or named or prom or (seller and not strict)
+            if ok and rule != "all" and not (seller or prom) and any(k in buyers for k in keys):
+                ok = False  # someone who bought here sells it on
+                info["resale"] += 1
+            if ok:
+                e.is_first_sale = True
+                buyers |= {name_key(n) for n in (e.claimants or []) if n}
+        if rule != "all":
+            fresh = new_plots(entries)
+            for e in (x for x, _, _ in pool if x.is_first_sale):
+                if fresh.get(id(e)) == 0:
+                    e.is_first_sale = False
+                    info["resale"] += 1
+        return sum(new_plots(entries).values())
+
+    n = count(False)
+    if plots and n > plots and rule == "developer" and own:
+        n, info["strict"] = count(True), True
+    info["sold"] = sum(1 for e in entries if e.is_first_sale)
+    info["over"] = bool(plots and n > plots)
+    return info
 
 
 _ROMAN = {"i": 1, "v": 5, "x": 10, "l": 50}
@@ -129,20 +243,6 @@ def phase_of(name: str) -> int | None:
     return sum(-v if i + 1 < len(vals) and v < vals[i + 1] else v for i, v in enumerate(vals))
 
 
-def drop_other_phases(entries: list[Any], project_name: str) -> int:
-    """Phases of one development often share a survey number, so one EC carries all of them: a deed that names another phase is not a
-    sale of this layout. A person's own tick is never changed. Returns how many were left out."""
-    mine, n = phase_of(project_name), 0
-    if mine is None:
-        return 0
-    for e in entries:
-        other = phase_of(getattr(e, "layout_name", "") or "")
-        if e.is_first_sale and not getattr(e, "overridden", False) and other is not None and other != mine:
-            e.is_first_sale = False
-            n += 1
-    return n
-
-
 def fill_prices(entries: Iterable[Any], s: dict[str, Any]) -> None:
     basis = str(s.get("analysis.price_basis", "consideration"))
     for e in entries:
@@ -159,16 +259,24 @@ def compute_metrics(entries: list[Any], s: dict[str, Any]) -> dict[str, Any]:
     basis = str(s.get("excel.quarter_basis", "calendar"))
     price_basis = str(s.get("analysis.price_basis", "consideration"))
     sold = [e for e in entries if e.is_first_sale and e.reg_date]
-    units: dict[str, int] = defaultdict(int)
+    units: dict[str, int] = defaultdict(int)  # by quarter
     val: dict[str, float] = defaultdict(float)
     area: dict[str, float] = defaultdict(float)
+    m_units: dict[str, int] = defaultdict(int)  # the same by month
+    m_val: dict[str, float] = defaultdict(float)
+    m_area: dict[str, float] = defaultdict(float)
+    fresh = new_plots(sold)
     for e in sold:
-        k = qkey(*quarter_of(e.reg_date, basis))
-        units[k] += max(1, len(e.plot_nos or []))
+        k, mk = qkey(*quarter_of(e.reg_date, basis)), month_key(e.reg_date)
+        n = max(1, fresh.get(id(e), 1))
+        units[k] += n
+        m_units[mk] += n
         p = _price(e, price_basis)
         if p and e.area_sqft and e.area_sqft > 0:
             val[k] += p
             area[k] += e.area_sqft
+            m_val[mk] += p
+            m_area[mk] += e.area_sqft
     ppsf = {k: round(val[k] / area[k], 2) for k in area if area[k] > 0}
     sizes = [e.area_sqft for e in sold if e.area_sqft]
     dates = sorted(e.reg_date for e in sold)
@@ -186,8 +294,11 @@ def compute_metrics(entries: list[Any], s: dict[str, Any]) -> dict[str, Any]:
     tot_val = sum(val.values())
     tot_area = sum(area.values())
     return {
+        "v": COUNT_VERSION,
         "units": dict(units),
         "ppsf": ppsf,
+        "months": dict(m_units),
+        "month_ppsf": {k: round(m_val[k] / m_area[k], 2) for k in m_area if m_area[k] > 0},
         "total_sold": total_units,
         "sold_deeds": len(sold),
         "first_sale": dates[0].isoformat() if dates else None,

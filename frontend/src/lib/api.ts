@@ -53,8 +53,10 @@ export interface PlanEntry {
 }
 export interface WebListing { ppsf: number; sqft: number | null; total: number | null; place: string; site: string; url: string }
 export interface WebPrices { median: number | null; low: number | null; high: number | null; n: number; sites: string[]; listings: WebListing[]; at?: string | null; places?: string[] }
+/** Plot sales in the EC that are not counted for the layout. */
+export interface LeftOut { before?: number; other_layout?: number; resale?: number }
 export interface Metrics {
-  no_data?: boolean; other_phase_sales?: number
+  no_data?: boolean; left_out?: LeftOut; unsure?: boolean; partial?: boolean; months?: Record<string, number>
   units?: Record<string, number>; ppsf?: Record<string, number>; total_sold?: number; avg_ppsf?: number | null
   first_sale?: string | null; last_sale?: string | null; size_range?: string; sold_sqft?: number; total_value?: number
 }
@@ -119,7 +121,19 @@ export interface Profit {
   pct: number; cls: LeadClass; land_cost: number; dev_cost: number; total_cost: number; sell: number; ask_per_acre: number; saleable_per_acre: number
   levels: { cls: LeadClass; label: string; profit: number; sell_at: number; max_per_acre: number | null }[]
 }
-export interface Pace { plots: number; plot_sqft: number; sold_nearby: number; quarters: number; unfinished: number }
+/** This land at the speed of nearby layouts. Leads analysed long ago may lack the newer parts until they are worked out again. */
+export interface Pace {
+  plots: number; plot_sqft: number; sold_nearby: number; quarters: number; unfinished: number
+  layouts?: number; each?: number | null; months?: number | null; per_month?: number | null; per_year?: number | null; early?: boolean | null; target?: number
+  plan?: { n: number; sold: number; total: number; price: number | null; profit: number | null }[]
+}
+export interface MonthRow { month: string; sold: number; layouts: number; each: number | null; ppsf: number | null }
+export interface Monthly { each: number | null; layouts: number; no_sales: number; unsure: number; sold: number; window: number; months: MonthRow[] }
+export interface NearbyItem {
+  reg_no: string; name: string; developer: string; plots: number | null; registered: string | null; village: string; distance_km: number | null
+  lat: number | null; lon: number | null; mark: string; state: 'in' | 'new' | ''
+}
+export interface NearbyList { from_year: number; radius_km: number; max: number; min_plots: number; total: number; new: number; rows: NearbyItem[]; unplaced: NearbyItem[]; unplaced_total: number }
 export type EcStatus = 'none' | 'no_pin' | 'queued' | 'preparing' | 'running' | 'review' | 'failed'
 export interface Lead {
   id: string; contact: string; created_at: string; updated_at: string; first_msg_at: string | null; last_msg_at: string | null
@@ -154,8 +168,8 @@ export interface LeadDetail {
   facts: string[]
   analysis: null | {
     id: string; name: string; status: string; stage: string; progress: number; error: string; radius_km: number; running: boolean
-    layouts: { id: string; name: string; developer: string; distance_km: number | null; units: number | null; sold: number | null; avg_ppsf: number | null; current_bsp: string; last_sale: string | null; role: string; lat: number | null; lon: number | null }[]
-    series: { q: string; units: number; ppsf: number | null }[]
+    layouts: { id: string; name: string; developer: string; distance_km: number | null; units: number | null; registered: string | null; sold: number | null; unsure: boolean; left_out: LeftOut; per_month: number | null; avg_ppsf: number | null; current_bsp: string; last_sale: string | null; role: string; lat: number | null; lon: number | null }[]
+    monthly: Monthly
   }
   contact: { wa_id: string; profile_name: string; book_name: string }
   messages: LeadMessage[]
@@ -234,6 +248,7 @@ export const api = {
   extractLeads: () => req<{ ok: boolean; pending: number }>('/api/leads/extract', { method: 'POST' }),
   leadLog: (f: { kind?: string; level?: string; limit?: number } = {}) => req<LogLine[]>(`/api/leads/log${qs(f as LeadFilters)}`),
   lead: (id: string) => req<LeadDetail>(`/api/leads/${id}`),
+  leadNearby: (id: string) => req<NearbyList>(`/api/leads/${id}/nearby`),
   patchLead: (id: string, b: Partial<Lead>) => req<{ lead: Lead; warnings: string[] }>(`/api/leads/${id}`, { method: 'PATCH', body: body(b) }),
   runLeadEc: (id: string, fresh = false) => req<{ ok: boolean; message: string }>(`/api/leads/${id}/ec${fresh ? '?fresh=true' : ''}`, { method: 'POST' }),
   deleteLeads: (ids: string[], withAnalysis: boolean) => req<{ deleted: number; analyses: number }>('/api/leads/delete', { method: 'POST', body: body({ ids, with_analysis: withAnalysis }) }),

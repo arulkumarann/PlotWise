@@ -52,6 +52,43 @@ def _prepare_then_run(aid: str, cancel) -> None:
 _QUIET = ("Lead not found", "An analysis is already running for this lead", "This analysis is already running")
 
 
+def _new_layout(aid: str, sort: int, km: float, p: ReraProject) -> Layout:
+    f = tnrera.rera_to_layout_fields(p)
+    lay = Layout(analysis_id=aid, sort=sort, role="peer", source="rera", distance_km=km, project_name=f["project_name"], developer=f["developer"],
+                 village=f["village"], taluk=f["taluk"], district=f["district"], rera_no=p.reg_no, lat=p.lat, lon=p.lon,
+                 survey_numbers=f["survey_numbers"])
+    lay.provenance = {k: {"source": "rera"} for k in ("project_name", "developer", "village", "taluk", "district", "rera_no", "lat", "lon",
+                                                      "survey_numbers") if getattr(lay, k)}
+    return lay
+
+
+def missing_layouts(lays: list[Layout], rows: list[tuple[float, ReraProject]], picks: set[str]) -> list[tuple[float, ReraProject]]:
+    """The nearby layouts Settings picks that this analysis does not have yet (registered since, or left out by an older rule)."""
+    have = {l.rera_no for l in lays if l.rera_no}
+    return [(d, p) for d, p in rows if p.reg_no in picks and p.reg_no not in have]
+
+
+def add_missing(db, a: Analysis, s: dict[str, Any]) -> int:
+    """Bring an analysis up to date with the layouts around its land: new ones are added, none is removed (their ECs are paid for in
+    CAPTCHAs), and all are put in order of distance, which is what the letters A, B, C follow. Returns how many were added."""
+    lays = db.query(Layout).filter_by(analysis_id=a.id).order_by(Layout.sort).all()
+    rows, picks = tnrera.pick(db, a.subject_lat, a.subject_lon, float(s["layouts.default_radius_km"]), s)
+    new = missing_layouts(lays, rows, picks)
+    for d, p in new:
+        lay = _new_layout(a.id, 0, d, p)
+        db.add(lay)
+        lays.append(lay)
+    order_by_distance(lays)
+    db.flush()
+    return len(new)
+
+
+def order_by_distance(lays: list[Layout]) -> None:
+    """The subject land first, then the layouts from the nearest to the farthest (those without a location last)."""
+    for i, l in enumerate(sorted(lays, key=lambda l: (l.role != "subject", l.distance_km is None, l.distance_km or 0.0, l.sort))):
+        l.sort = i
+
+
 def start_ec(lead_id: str, start_job: Callable[[str, Callable], bool] | None = None, fresh: bool = False) -> tuple[bool, str]:
     """Create the analysis for a lead and start it, or run its analysis again (only the failed searches; fresh = all of them).
     Returns (started, message). A refusal is written to the Activity log."""
@@ -87,17 +124,19 @@ def _start_ec(lead_id: str, start_job: Callable[[str, Callable], bool] | None = 
             L.ec_status, L.ec_note, L.classified_at = "preparing", "", None
             if L.class_by != "manual":
                 L.lead_class, L.class_reason, L.class_metrics = "", "", {}
+            added = add_missing(db, old, effective(db))
             aid, n = old.id, db.query(Layout).filter_by(analysis_id=old.id, enabled=True).count()
             again, again_who = True, _who(L)
         else:
-            again, again_who = False, ""
+            again, again_who, added = False, "", 0
     if again:
         if fresh:
             pipeline.forget_searches(aid)
         if not start_job(aid, lambda ev: _prepare_then_run(aid, ev)):
             return False, "This analysis is already running"
-        lead_log.log("ec", f"{again_who}: EC analysis started again with {n} layouts (finished searches are reused)", "ok", lead_id)
-        return True, f"Started again: {n} layouts"
+        new = f", {added} of them new" if added else ""
+        lead_log.log("ec", f"{again_who}: EC analysis started again with {n} layouts{new} (finished searches are reused)", "ok", lead_id)
+        return True, f"Started again: {n} layouts{new}"
     with session_scope() as db:
         L = db.get(Lead, lead_id)
         s = effective(db)
@@ -105,9 +144,7 @@ def _start_ec(lead_id: str, start_job: Callable[[str, Callable], bool] | None = 
             L.ec_status, L.ec_note = "failed", "The TNRERA list is not downloaded yet: open the Data page and sync it"
             return False, L.ec_note
         radius = float(s["layouts.default_radius_km"])
-        rows = tnrera.nearby(db, L.lat, L.lon, radius, skip=tnrera.wrong_locations(db) if s["nearby.skip_wrong_location"] else ())
-        picks = tnrera.suggest(rows, min_age_months=int(s["nearby.min_age_months"]), min_plots=int(s["nearby.min_plots"]),
-                               max_layouts=int(s["nearby.max_layouts"]), one_per_location=bool(s["nearby.one_per_location"]))
+        rows, picks = tnrera.pick(db, L.lat, L.lon, radius, s)
         chosen = [(d, p) for d, p in rows if p.reg_no in picks]
         if not chosen:
             L.ec_status = "failed"
@@ -120,13 +157,7 @@ def _start_ec(lead_id: str, start_job: Callable[[str, Callable], bool] | None = 
         db.add(a)
         db.flush()
         for i, (d, p) in enumerate(chosen):
-            f = tnrera.rera_to_layout_fields(p)
-            lay = Layout(analysis_id=a.id, sort=i, role="peer", source="rera", distance_km=d, project_name=f["project_name"] or p.reg_no,
-                         developer=f["developer"], village=f["village"], taluk=f["taluk"], district=f["district"], rera_no=p.reg_no,
-                         lat=p.lat, lon=p.lon, survey_numbers=f["survey_numbers"])
-            lay.provenance = {k: {"source": "rera"} for k in ("project_name", "developer", "village", "taluk", "district", "rera_no",
-                                                              "lat", "lon", "survey_numbers") if getattr(lay, k)}
-            db.add(lay)
+            db.add(_new_layout(a.id, i, d, p))
         L.analysis_id, L.ec_status, L.ec_note = a.id, "preparing", ""
         L.lead_class, L.class_by, L.class_reason, L.class_metrics, L.classified_at = "", "", "", {}, None
         aid, n = a.id, len(chosen)

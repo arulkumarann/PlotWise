@@ -12,7 +12,7 @@ from ..config import env
 from ..db import session_scope
 from ..models import now
 from ..settings_schema import effective
-from . import lead_ec, lead_extract, lead_log, wa_media
+from . import lead_ec, lead_extract, lead_log, pipeline, wa_media
 
 log = logging.getLogger("plotwise.leads")
 INTERVAL = 30.0
@@ -47,6 +47,7 @@ def once() -> None:
     _step("Saving media", wa_media.download_pending)  # a received media id only lives for 7 days
     _step("Retrying map links", lead_ec.resolve_pins)
     _step("Moving EC analyses along", lead_ec.tick)
+    _step("Reading new TNRERA registrations", pipeline.keep_rera_current)
     STATE.update(last_pass_at=now().isoformat(), passes=STATE["passes"] + 1)
 
 

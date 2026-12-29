@@ -8,6 +8,7 @@ import { EditableCell } from '../editors'
 import { LocationLink, Mark, NearbyMap } from '../NearbyMap'
 import { Empty } from '../ui'
 import { useLayoutPatch } from './useLayoutPatch'
+import { leftOut } from '../../lib/leads'
 
 type Col = { key: keyof Layout; label: string; type?: 'text' | 'number' | 'date'; w: number; align?: 'left' | 'center' }
 const COLS: Col[] = [
@@ -77,8 +78,8 @@ export function FinalList({ detail }: { detail: Detail }) {
                     </td>
                   )
                 })}
-                <td className="td text-center font-semibold" title={l.metrics.other_phase_sales ? `${l.metrics.other_phase_sales} more sales in this EC belong to other phases and are not counted` : undefined}>
-                  {l.metrics.no_data ? <span className="font-normal text-warn">no EC yet</span> : l.metrics.total_sold ?? 0}</td>
+                <td className="td text-center font-semibold" title={leftOut(l.metrics.left_out) || undefined}>
+                  {l.metrics.no_data ? <span className="font-normal text-warn">no EC yet</span> : <>{l.metrics.total_sold ?? 0}{l.metrics.unsure && <span className="block text-[10px] font-normal text-warn">not sure</span>}</>}</td>
                 <td className="td text-center">{l.metrics.avg_ppsf ? num(l.metrics.avg_ppsf) : '–'}</td>
                 <td className="td text-center">{l.metrics.last_sale ? date(l.metrics.last_sale) : '–'}</td>
               </motion.tr>

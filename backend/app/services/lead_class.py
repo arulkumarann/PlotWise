@@ -12,6 +12,7 @@ the one-line reason afterwards and can never change the class.
     Example: 2 Cr per acre -> 769 + 500 = 1,269 -> sells at 1,904 for 50%.
   Joint venture (JV): the client has not given a profit rule for it, so the older share rule stays:
     landowner share x saleable share of the land, against two limits.
+  The selling speed of the nearby layouts (pace.py) turns the profit into profit per month. It is shown and mentioned, not part of the class.
   Then, if switched on: slow nearby sales and a narrow road each lower the class one step.
 
   website price      = the middle asking price of plots advertised around the land, plus the nearby layouts' own advertised prices
@@ -34,12 +35,13 @@ from sqlalchemy.orm import Session
 from ..models import Analysis, ECTask, Layout, Lead, now
 from ..settings_schema import effective
 from . import lead_fields as F
+from . import pace
 from .websearch import plain_name
 from .analytics import from_qindex, qindex, qkey, quarter_of
 
 ORDER = ["bad", "avg", "mid", "good"]
 LABEL = {"good": "Best", "mid": "Economical", "avg": "Average", "bad": "Not feasible", "": "Not classified"}
-RULE = "profit-1"  # stored with every class; a lead classed under an older rule is worked out again when the server starts
+RULE = "profit-2"  # stored with every class; a lead classed under an older rule is worked out again when the server starts
 ACRE = 43560.0
 
 
@@ -126,6 +128,7 @@ def benchmark(layouts: list[Layout], s: dict[str, Any], today: date | None = Non
         "with_sales": sum(1 for r in rows if r["price"]),
         "units_recent": units_recent,
         "window_quarters": len(win),
+        "monthly": pace.nearby(peers, today, int(s["leads.pace_months"])),
         "plot_sqft": round(sold_sqft / sold_n) if sold_n else None,  # the usual plot size nearby, from the sale deeds
         "rows": rows,
     }
@@ -154,13 +157,17 @@ def profit(ask_per_sqft: float, plot_price: float, s: dict[str, Any]) -> dict[st
     }
 
 
-def _pace(lead: dict[str, Any], bench: dict[str, Any], s: dict[str, Any]) -> dict[str, Any] | None:
-    """How many plots this land gives, next to how many sold nearby in the window. Shown only; it does not change the class."""
+def _pace(lead: dict[str, Any], bench: dict[str, Any], s: dict[str, Any], p: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """How many plots this land gives and how long they take to sell at the nearby speed. Shown only; it does not change the class."""
     size, extent = bench.get("plot_sqft"), lead.get("extent_sqft")
     if not size or not extent:
         return None
-    return {"plots": max(1, round(extent * saleable_share(s) / size)), "plot_sqft": size, "sold_nearby": int(bench.get("units_recent", 0)),
-            "quarters": bench.get("window_quarters"), "unfinished": bench.get("unfinished") or 0}
+    plots = max(1, round(extent * saleable_share(s) / size))
+    m = bench.get("monthly") or {}
+    return {"plots": plots, "plot_sqft": size, "sold_nearby": int(bench.get("units_recent", 0)), "quarters": bench.get("window_quarters"),
+            "unfinished": bench.get("unfinished") or 0, "layouts": m.get("layouts", 0), "no_sales": m.get("no_sales", 0), "unsure": m.get("unsure", 0),
+            "history": m.get("months") or [],
+            **pace.for_land(plots, m, p["pct"] if p else None, p["sell"] if p else None, int(s["leads.sell_within_months"]))}
 
 
 def _down(c: str) -> str:
@@ -207,6 +214,7 @@ def rule(lead: dict[str, Any], bench: dict[str, Any], s: dict[str, Any]) -> dict
             out["needs"] = "No asking price per sqft: add the price (or the extent for a total price)"
             return out
         p = out["profit"] = profit(ask, mp, s)
+        out["pace"] = _pace(lead, bench, s, p)
         cls = p["cls"]
         gain = f"{p['pct']:g}% profit" if p["pct"] >= 0 else f"a loss of {-p['pct']:g}%"
         facts.append(f"Land at Rs {p['ask_per_acre'] / 1e7:.2f} Cr per acre / {p['saleable_per_acre']:,} saleable sqft = Rs {p['land_cost']:,} per sqft of plot. "
@@ -239,15 +247,20 @@ def rule(lead: dict[str, Any], bench: dict[str, Any], s: dict[str, Any]) -> dict
                 out["summary"] += f". Lowered to {LABEL[lowered]} because the road is only {ft:g} ft"
             cls = lowered
     if out["pace"]:
-        facts.append(f"This land gives about {out['pace']['plots']:,} plots of {out['pace']['plot_sqft']:,} sqft; nearby layouts sold "
-                     f"{out['pace']['sold_nearby']:,} in the last {out['pace']['quarters']} quarters")
+        said = pace.sentence(out["pace"])
+        if said:
+            facts.append(f"{said} (average of {out['pace']['layouts']} layouts, first {bench['monthly']['window']} months after registration)")
+            out["summary"] += f". {said}"
+        else:
+            facts.append(f"This land gives about {out['pace']['plots']:,} plots of {out['pace']['plot_sqft']:,} sqft; nearby layouts sold "
+                         f"{out['pace']['sold_nearby']:,} in the last {out['pace']['quarters']} quarters")
     out["cls"] = cls
     return out
 
 
 def _explain_prompt(lead: dict[str, Any], decision: dict[str, Any]) -> str:
-    return ("Write ONE short plain sentence (max 30 words) telling a land buyer why this land lead was classed "
-            f"{LABEL[decision['cls']]}. Use only these facts, no new numbers, do not change the class.\n"
+    return ("Write ONE or TWO short plain sentences (max 45 words) telling a land buyer why this land lead was classed "
+            f"{LABEL[decision['cls']]}, and how soon its plots would sell if the facts say so. Use only these facts, no new numbers, do not change the class.\n"
             f"Lead: {lead.get('land_details', '')[:200]} ({lead.get('land_extent', '')}).\n- " + "\n- ".join(decision["facts"]))
 
 
@@ -264,12 +277,13 @@ def lead_values(L: Lead) -> dict[str, Any]:
 
 
 def classify_lead(db: Session, L: Lead, explain: Callable[[str, str], str] | None = None, today: date | None = None, force: bool = False) -> str:
-    """Work out and store the class from the lead's analysis. A class set by hand is kept unless force=True."""
-    if L.class_by == "manual" and not force:
-        return L.lead_class
+    """Work out and store the class from the lead's analysis. A class set by hand is kept unless force=True; only its numbers are renewed."""
+    by_hand = L.class_by == "manual" and not force
     s = effective(db)
     a = db.get(Analysis, L.analysis_id) if L.analysis_id else None
     if a is None:
+        if by_hand:
+            return L.lead_class
         L.lead_class, L.class_by, L.class_reason = "", "", "No EC analysis yet"
         L.class_metrics = {}
         return ""
@@ -278,8 +292,10 @@ def classify_lead(db: Session, L: Lead, explain: Callable[[str, str], str] | Non
     bench = benchmark(lays, s, today, a.area_price, unfinished)
     lv = lead_values(L)
     dec = rule(lv, bench, s)
-    L.lead_class, L.class_by, L.classified_at = dec["cls"], "auto", now()
     L.class_metrics = {"rule": RULE, "bench": bench, **{k: dec[k] for k in ("profit", "ratio_pct", "pace", "facts", "needs")}}
+    if by_hand:
+        return L.lead_class
+    L.lead_class, L.class_by, L.classified_at = dec["cls"], "auto", now()
     if dec["cls"]:
         reason = ""
         explain_fn = explain
@@ -299,12 +315,12 @@ def classify_lead(db: Session, L: Lead, explain: Callable[[str, str], str] | Non
 
 def recheck(db: Session, outdated_only: bool = False) -> int:
     """Work out the class of every analysed lead again (after a rule or a number in Settings changed). A class set by hand is kept.
-    No Gemini call: the reason is the rule's own sentence. Returns how many leads were looked at."""
+    No Gemini call: the reason is the rule's own sentence. Returns how many classes were worked out."""
     n = 0
-    for L in db.query(Lead).filter(Lead.analysis_id != "", Lead.class_by != "manual", Lead.ec_status == "review").all():
+    for L in db.query(Lead).filter(Lead.analysis_id != "", Lead.ec_status == "review").all():
         if L.classified_at is None or (outdated_only and (L.class_metrics or {}).get("rule") == RULE):
             continue  # not classed yet: the background loop does it
         classify_lead(db, L, explain=lambda _p, _m: "")
-        n += 1
+        n += L.class_by != "manual"
     db.commit()
     return n

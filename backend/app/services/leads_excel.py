@@ -39,6 +39,10 @@ EXTRA: list[tuple[str, str, int]] = [
     ("LEAD CLASS", "class_label", 14),
     ("WHY", "class_reason", 54),
     ("PROFIT %", "profit_pct", 11),
+    ("PLOTS FROM THIS LAND", "plots", 12),
+    ("PLOTS SOLD PER MONTH BY A NEARBY LAYOUT (AVERAGE)", "sold_month", 19),
+    ("MONTHS TO SELL ALL PLOTS", "sell_months", 13),
+    ("PROFIT % PER MONTH", "profit_month", 12),
     ("TOTAL COST (INR PER SQFT OF PLOT)", "total_cost", 17),
     ("NEARBY PLOT PRICE (INR PER SQFT)", "market", 16),
     ("PRICE FROM", "price_from", 20),
@@ -80,6 +84,7 @@ def values(L: Lead, repeat_min: int = 2) -> dict[str, Any]:
     p = (L.class_metrics or {}).get("profit") or {}
     best = next((x["max_per_acre"] for x in p.get("levels") or [] if x["cls"] == "good"), None)
     asking = _asking(L)
+    speed = (L.class_metrics or {}).get("pace") or {}
     v = {a: getattr(L, a, "") or "" for _, a, _ in TEMPLATE}
     v["pin_url"] = pin_link(L)
     v["party_type"] = (L.party_type or "").upper()
@@ -87,6 +92,7 @@ def values(L: Lead, repeat_min: int = 2) -> dict[str, Any]:
     v.update(class_label=LABEL.get(L.lead_class, ""), class_reason=L.class_reason or "", asking=asking or "",
              profit_pct=p.get("pct", ""), total_cost=p.get("total_cost", ""), ask_cr=round(asking * ACRE / 1e7, 2) if asking and L.deal_type != "JV" else "",
              max_cr=round(best / 1e7, 2) if best else "",
+             plots=speed.get("plots") or "", sold_month=round(speed["each"], 1) if speed.get("each") else "", sell_months=speed.get("months") or "", profit_month=speed.get("per_month") or "",
              market=bench.get("market_ppsf") or "", price_from=_price_from(bench), ec_text=EC_TEXT.get(L.ec_status, ""),
              repeat=f"Yes, {L.offer_count} times" if (L.offer_count or 1) >= repeat_min else "")
     return v

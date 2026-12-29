@@ -112,7 +112,7 @@ def villages(zone: str, district: str, sro: str, db: Session = Depends(get_db)):
 # ------------------------------------------------------------------ layout discovery
 def _rera_item(p: ReraProject, dist: float | None = None, score: float | None = None) -> dict[str, Any]:
     return {
-        "reg_no": p.reg_no, "project_name": tnrera.clean_name(p.project_name), "registered_as": p.project_name, "developer": tnrera._developer_from_promoter(p.promoter),
+        "reg_no": p.reg_no, "project_name": tnrera.display_name(p), "registered_as": p.project_name, "developer": tnrera.developer(p.promoter),
         "village": p.village, "taluk": p.taluk, "district": p.district, "plots": p.plots, "lat": p.lat, "lon": p.lon,
         "reg_date": p.reg_date.isoformat() if p.reg_date else None, "survey_numbers": p.survey_numbers or [],
         "distance_km": dist, "score": score,
@@ -127,10 +127,7 @@ def rera_search(q: str = Query(min_length=2), db: Session = Depends(get_db)):
 @router.get("/rera/nearby")
 def rera_nearby(lat: float, lon: float, radius: float = 10, db: Session = Depends(get_db)):
     """Registered layouts within `radius` km, nearest first. `suggested` marks the ones the Settings rules pick."""
-    s = effective(db)
-    rows = tnrera.nearby(db, lat, lon, radius, skip=tnrera.wrong_locations(db) if s["nearby.skip_wrong_location"] else ())
-    picks = tnrera.suggest(rows, min_age_months=int(s["nearby.min_age_months"]), min_plots=int(s["nearby.min_plots"]),
-                           max_layouts=int(s["nearby.max_layouts"]), one_per_location=bool(s["nearby.one_per_location"]))
+    rows, picks = tnrera.pick(db, lat, lon, radius, effective(db))
     return [{**_rera_item(p, dist=d), "suggested": p.reg_no in picks} for d, p in rows]
 
 

@@ -1,17 +1,18 @@
 import { Fragment, useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Bar, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { AlertTriangle, ArrowLeft, Archive, Download, ExternalLink, FileSpreadsheet, FileText, Globe, Lock, MapPin, Mic, Play, Repeat, RotateCcw, Sheet, Trash2 } from 'lucide-react'
 import clsx from 'clsx'
-import { api, type Lead, type LeadMessage, type Pace, type Profit } from '../lib/api'
-import { crore, dayOf, dtime, gain, inr, num } from '../lib/format'
-import { CLASS, LEVELS, mapsUrl } from '../lib/leads'
+import { api, type Lead, type LeadMessage, type Profit } from '../lib/api'
+import { crore, date, dayOf, dtime, gain, inr, num } from '../lib/format'
+import { CLASS, LEVELS, leftOut, mapsUrl } from '../lib/leads'
 import { useCaptchas } from '../lib/hooks'
 import { CaptchaCard } from '../components/Captcha'
 import { ClassPill, EcPill } from '../components/leads/bits'
 import { WorkbookView } from '../components/WorkbookView'
 import { DeleteLeads, WebPriceList } from '../components/leads/dialogs'
+import { LandMonths, NearbyMonths } from '../components/leads/Monthly'
+import { NearbyLayouts } from '../components/leads/NearbyLayouts'
 import { LocationLink, Mark, NearbyMap } from '../components/NearbyMap'
 import { marksOf } from '../lib/map'
 import { ProgressBar, Spinner, useToast } from '../components/ui'
@@ -55,7 +56,7 @@ function Gauge({ ratio, good, mid }: { ratio: number; good: number; mid: number 
 }
 
 /** Subham's sum: land + development = cost, against what plots nearby sell at, and the most the land is worth. */
-function ProfitSum({ p, pace, web }: { p: Profit; pace: Pace | null; web: boolean }) {
+function ProfitSum({ p, web }: { p: Profit; web: boolean }) {
   const lim = Object.fromEntries(p.levels.map((l) => [l.cls, l.profit])) as Record<string, number>
   const top = Math.max(lim.good * 1.5, p.pct * 1.12, 30)
   const at = (v: number) => `${Math.max(0, Math.min(100, (v / top) * 100))}%`
@@ -89,7 +90,6 @@ function ProfitSum({ p, pace, web }: { p: Profit; pace: Pace | null; web: boolea
         <tr><td className="py-1.5 pr-3 text-muted">They ask</td><td className="whitespace-nowrap py-1.5 text-right font-mono text-muted">{crore(p.ask_per_acre)} per acre</td></tr>
       </tbody></table>
 
-      {pace && <p className="mt-4 rounded-xl bg-ink/[0.04] p-3 text-xs text-muted"><strong className="text-ink">Can it sell within a year?</strong> This land gives about {num(pace.plots)} plots of {num(pace.plot_sqft)} sqft. Nearby layouts sold {num(pace.sold_nearby)} plots in the last {pace.quarters} quarters{pace.unfinished > 0 ? ' (some EC searches did not finish, so it may be more)' : ''}. Shown for you to judge; it does not change the class.</p>}
     </div>
   )
 }
@@ -137,6 +137,8 @@ export default function LeadDetail() {
     queryKey: ['lead', id], queryFn: () => api.lead(id),
     refetchInterval: (q) => (q.state.data && ['preparing', 'running'].includes(q.state.data.lead.ec_status) ? 2500 : 8000),
   })
+  // every registered layout around the pin: read apart from the lead, which refreshes every few seconds
+  const around = useQuery({ queryKey: ['lead-nearby', id, d.data?.lead.lat, d.data?.lead.lon, d.data?.analysis?.layouts.length], queryFn: () => api.leadNearby(id), enabled: d.data?.lead.lat != null && d.data?.lead.lon != null, staleTime: 60_000 })
   const xl = useQuery({ queryKey: ['lead-xl', d.data?.analysis?.id], queryFn: () => api.analysisPreview(d.data!.analysis!.id), enabled: showXl && !!d.data?.analysis && d.data.analysis.status !== 'draft' })
 
   const refresh = () => { qc.invalidateQueries({ queryKey: ['lead', id] }); qc.invalidateQueries({ queryKey: ['leads'] }); qc.invalidateQueries({ queryKey: ['leads-summary'] }) }
@@ -172,6 +174,8 @@ export default function LeadDetail() {
   const c = CLASS[L.lead_class]
   const nearest = A?.layouts.filter((l) => l.role !== 'subject') ?? []
   const marks = marksOf(nearest)
+  const fresh = A && !busy ? around.data?.new ?? 0 : 0  // layouts that running the analysis again would add
+  const dots = (around.data?.rows ?? []).filter((r) => r.state !== 'in' && r.lat != null && r.lon != null).map((r) => ({ id: r.reg_no, name: `${r.name} · ${r.distance_km} km`, lat: r.lat!, lon: r.lon! }))
 
   return (
     <div className="grid gap-6">
@@ -189,7 +193,7 @@ export default function LeadDetail() {
           <div className="flex flex-wrap items-center gap-2">
             <button className="btn btn-primary" disabled={!canRun || run.isPending} title={canRun ? '' : busy ? 'Already running' : 'Add the pin location first'} onClick={() => run.mutate(false)}>
               {run.isPending ? <Spinner /> : L.ec_status === 'review' || L.ec_status === 'failed' ? <RotateCcw size={14} /> : <Play size={14} />}
-              {L.unfinished_searches > 0 && !busy ? `Retry ${L.unfinished_searches} failed search${L.unfinished_searches === 1 ? '' : 'es'}` : L.ec_status === 'review' ? 'Update analysis' : L.ec_status === 'failed' ? 'Retry analysis' : 'Run EC analysis'}
+              {fresh > 0 ? `Add ${fresh} new layout${fresh === 1 ? '' : 's'}${L.unfinished_searches > 0 ? `, retry ${L.unfinished_searches}` : ''}` : L.unfinished_searches > 0 && !busy ? `Retry ${L.unfinished_searches} failed search${L.unfinished_searches === 1 ? '' : 'es'}` : L.ec_status === 'review' ? 'Update analysis' : L.ec_status === 'failed' ? 'Retry analysis' : 'Run EC analysis'}
             </button>
             {A && !busy && <button className="btn btn-ghost" disabled={run.isPending} title="Search every layout on the portal again" onClick={() => confirm('Start over? Every EC is searched again, so every CAPTCHA has to be typed again. To repeat only what failed, use the blue button.') && run.mutate(true)}>Start over</button>}
             <button className="btn btn-ghost" onClick={() => save.mutate({ archived: !L.archived }, { onSuccess: () => { if (!L.archived) nav('/app') } })}><Archive size={13} /> {L.archived ? 'Restore' : 'Archive'}</button>
@@ -214,7 +218,7 @@ export default function LeadDetail() {
               </div>
               <div className="mt-4 flex items-center gap-3"><span className="display text-5xl leading-none">{c.label}</span>{L.class_by === 'manual' && <span className="chip">set by hand</span>}</div>
               <p className="mt-3 text-sm">{L.class_reason || (A ? 'Will be worked out when the EC analysis finishes.' : L.lat == null ? 'Add the pin location. The EC analysis starts from it, and the class comes from the analysis.' : 'Run the EC analysis to classify this lead.')}</p>
-              {L.profit && <ProfitSum p={L.profit} pace={L.pace} web={L.price_source === 'web'} />}
+              {L.profit && <ProfitSum p={L.profit} web={L.price_source === 'web'} />}
               {!L.profit && L.ratio_pct != null && (
                 <div className="mt-5"><p className="mb-2 text-xs text-muted">Landowner's share works out to <strong className="text-ink">{L.ratio_pct.toFixed(0)}%</strong> of the {inr(L.market_ppsf)} per sqft {L.price_source === 'web' ? 'websites ask for plots nearby' : 'registered in nearby sale deeds'}</p><Gauge ratio={L.ratio_pct} good={good} mid={mid} /></div>
               )}
@@ -222,6 +226,8 @@ export default function LeadDetail() {
               {facts.length > 0 && <details className="mt-4 text-xs text-muted"><summary className="cursor-pointer font-semibold hover:text-ink">How this was worked out</summary><ul className="mt-2 grid gap-1.5">{facts.map((f) => <li key={f} className="flex gap-2"><span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-muted" />{f}</li>)}</ul></details>}
             </div>
           </section>
+
+          {A && <LandMonths pace={L.pace} monthly={A.monthly} />}
 
           {bench && (bench.web?.n ?? 0) > 0 && bench.web && (
             <section className="card p-6">
@@ -250,38 +256,24 @@ export default function LeadDetail() {
                 {mine.length > 0 && (
                   <div className="mt-4 rounded-2xl border border-warn/30 bg-warn/[0.07] p-4"><p className="mb-3 text-sm font-semibold text-warn">{mine.length} CAPTCHA{mine.length > 1 ? 's' : ''} waiting for you</p><div className="max-w-[290px]"><CaptchaCard item={mine[0]} /></div></div>
                 )}
-                {nearest.length > 0 && <NearbyMap className="mt-5" lead={{ lat: L.lat, lon: L.lon, name: L.mediator_name || L.mobile || 'this lead' }} points={nearest.map((l) => ({ ...l, mark: marks[l.id] }))} active={spot} onPick={setSpot} />}
+                {nearest.length > 0 && <NearbyMap className="mt-5" lead={{ lat: L.lat, lon: L.lon, name: L.mediator_name || L.mobile || 'this lead' }} points={nearest.map((l) => ({ ...l, mark: marks[l.id] }))} dots={dots} active={spot} onPick={setSpot} />}
                 {nearest.length > 0 && (
                   <div className="mt-5 overflow-x-auto">
-                    <table className="w-full min-w-[520px] border-collapse">
-                      <thead><tr>{['Nearby layout', 'Location', 'Plots', 'Sold', 'Avg ₹/sqft', 'Last sale'].map((h) => <th key={h} className="th">{h}</th>)}</tr></thead>
+                    <table className="w-full min-w-[680px] border-collapse">
+                      <thead><tr>{['Nearby layout', 'Location', 'Registered', 'Plots', 'Sold', 'Sold a month', 'Avg ₹/sqft', 'Last sale'].map((h) => <th key={h} className="th">{h}</th>)}</tr></thead>
                       <tbody>
                         {nearest.map((l) => (
                           <tr key={l.id} onMouseEnter={() => setSpot(l.id)} onMouseLeave={() => setSpot(null)} className={clsx('transition', spot === l.id && 'bg-brand/10')}>
                             <td className="td"><div className="flex items-start gap-2.5"><Mark on={spot === l.id}>{marks[l.id]}</Mark><div className="min-w-0"><p className="font-semibold">{l.name}</p><p className="text-[11px] text-muted">{l.developer}</p></div></div></td>
-                            <td className="td whitespace-nowrap">{l.distance_km != null && <p className="font-mono">{l.distance_km} km</p>}<LocationLink lat={l.lat} lon={l.lon} name={l.name} children="Map" /></td><td className="td font-mono">{num(l.units)}</td><td className="td font-mono">{num(l.sold)}</td>
+                            <td className="td whitespace-nowrap">{l.distance_km != null && <p className="font-mono">{l.distance_km} km</p>}<LocationLink lat={l.lat} lon={l.lon} name={l.name} children="Map" /></td><td className="td whitespace-nowrap font-mono text-xs">{date(l.registered)}</td><td className="td font-mono">{num(l.units)}</td>
+                            <td className="td font-mono" title={leftOut(l.left_out) || undefined}>{l.sold == null ? <span className="font-sans text-xs text-warn">No EC yet</span> : num(l.sold)}{l.unsure && <span className="block font-sans text-[10px] text-warn">not sure</span>}</td><td className="td font-mono">{num(l.per_month, 1)}</td>
                             <td className="td font-mono">{inr(l.avg_ppsf)}</td><td className="td whitespace-nowrap font-mono text-xs">{l.last_sale ?? '–'}</td></tr>
                         ))}
                       </tbody>
                     </table>
                   </div>
                 )}
-                {A.series.length > 0 && (
-                  <div className="mt-5">
-                    <p className="label mb-2">Nearby sales per quarter</p>
-                    <ResponsiveContainer width="100%" height={210}>
-                      <ComposedChart data={A.series} margin={{ top: 6, right: 6, left: -12, bottom: 0 }}>
-                        <CartesianGrid strokeDasharray="3 5" stroke="rgb(var(--line))" vertical={false} />
-                        <XAxis dataKey="q" tick={{ fontSize: 10, fill: 'rgb(var(--muted))' }} tickLine={false} axisLine={false} interval="preserveStartEnd" />
-                        <YAxis yAxisId="u" tick={{ fontSize: 10, fill: 'rgb(var(--muted))' }} tickLine={false} axisLine={false} allowDecimals={false} />
-                        <YAxis yAxisId="p" orientation="right" tick={{ fontSize: 10, fill: 'rgb(var(--muted))' }} tickLine={false} axisLine={false} tickFormatter={(v) => `₹${v}`} />
-                        <Tooltip contentStyle={{ borderRadius: 14, border: '1px solid rgb(var(--line))', background: 'rgb(var(--card))', fontSize: 12 }} />
-                        <Bar yAxisId="u" dataKey="units" name="Plots sold" fill="rgb(47 91 255)" radius={[6, 6, 0, 0]} maxBarSize={28} />
-                        <Line yAxisId="p" type="monotone" dataKey="ppsf" name="Middle price / sqft" stroke="rgb(217 119 6)" strokeWidth={2} dot={{ r: 2.5 }} connectNulls />
-                      </ComposedChart>
-                    </ResponsiveContainer>
-                  </div>
-                )}
+                <NearbyMonths monthly={A.monthly} />
                 <div className="mt-5 flex flex-wrap gap-2">
                   {['review', 'done'].includes(A.status) && <button className="btn btn-ghost btn-sm" onClick={() => websites.mutate()} disabled={websites.isPending || A.running} title="No CAPTCHA needed">{A.running ? <Spinner /> : <Globe size={13} />} {A.running ? 'Reading websites' : 'Refresh website prices'}</button>}
                   {['review', 'done'].includes(A.status) && <a className="btn btn-primary btn-sm" href={api.exportUrl(A.id)} download><Download size={13} /> This lead's Excel</a>}
@@ -290,6 +282,8 @@ export default function LeadDetail() {
               </>
             )}
           </section>
+
+          {around.data && <NearbyLayouts data={around.data} analysed={!!A && !busy} />}
         </div>
 
         {/* ----------------------------------------------------------- the lead sheet row (editable) + chat */}

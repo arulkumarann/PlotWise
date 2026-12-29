@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
-import { spread, type MapPoint } from '../lib/map'
+import { spread, type Dot, type MapPoint } from '../lib/map'
 
 // Names come from chats and websites, so they only ever go in as text, never as HTML.
 function el(cls: string, text: string): HTMLElement {
@@ -12,7 +12,7 @@ function el(cls: string, text: string): HTMLElement {
 }
 
 /** The map itself (loaded only when a page shows one). The lead is the red pin, layouts are lettered circles. */
-export default function LeafletMap({ lead, points, active, onPick }: { lead: { lat: number; lon: number; name: string } | null; points: MapPoint[]; active: string | null; onPick: (id: string | null) => void }) {
+export default function LeafletMap({ lead, points, dots, active, onPick }: { lead: { lat: number; lon: number; name: string } | null; points: MapPoint[]; dots: Dot[]; active: string | null; onPick: (id: string | null) => void }) {
   const box = useRef<HTMLDivElement>(null)
   const map = useRef<L.Map | null>(null)
   const markers = useRef<Record<string, L.Marker>>({})
@@ -74,6 +74,16 @@ export default function LeafletMap({ lead, points, active, onPick }: { lead: { l
     m.on('zoomend', settle)
     return () => { m.off('zoomend', settle); group.remove() }
   }, [sig]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Grey dots lie under the letters and do not change what part of the map is shown.
+  const dotSig = JSON.stringify(dots)
+  useEffect(() => {
+    const m = map.current
+    if (!m) return
+    const group = L.layerGroup().addTo(m)
+    dots.forEach((d) => L.circleMarker([d.lat, d.lon], { radius: 5, color: '#fff', weight: 1.5, fillColor: '#64748b', fillOpacity: 1 }).bindTooltip(el('', d.name), { direction: 'top' }).addTo(group))
+    return () => { group.remove() }
+  }, [dotSig]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     Object.entries(markers.current).forEach(([id, mk]) => {

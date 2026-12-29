@@ -41,6 +41,9 @@ def label(i: int, L: Lead) -> str:
     if p:
         bits.append(f"total cost INR {p['total_cost']:,} per sqft of plot")
         bits.append(f"{p['pct']:g}% profit" if p["pct"] >= 0 else f"{-p['pct']:g}% loss")
+    speed = (L.class_metrics or {}).get("pace") or {}
+    if speed.get("months"):
+        bits.append(f"{speed['plots']:,} plots, about {speed['months']} months to sell")
     bits.append(LABEL.get(L.lead_class, ""))
     return f"{i}. " + " | ".join(b for b in bits if b)
 
@@ -49,7 +52,8 @@ def build() -> bytes:
     with session_scope() as db:
         groups, sales = [], {}
         for i, (L, a, lays) in enumerate(analysed(db), 1):
-            groups.append({"label": label(i, L), "short": f"{i}. {L.mediator_name or L.mobile or 'Lead'}", "lat": a.subject_lat, "lon": a.subject_lon, "fill": FILL.get(L.lead_class, FILL[""]), "layouts": lays})
+            groups.append({"label": label(i, L), "short": f"{i}. {L.mediator_name or L.mobile or 'Lead'}", "lat": a.subject_lat, "lon": a.subject_lon, "fill": FILL.get(L.lead_class, FILL[""]), "layouts": lays,
+                           "pace": (L.class_metrics or {}).get("pace")})
             for e in db.query(ECEntry).filter_by(analysis_id=a.id, is_first_sale=True).all():
                 sales.setdefault(e.layout_id, []).append(e)
         return build_final(groups, sales, effective(db))

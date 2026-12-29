@@ -110,7 +110,8 @@ def test_jv_keeps_the_older_share_rule_and_says_so(share, cls):  # share x 59.7%
 def test_plots_from_this_land_next_to_plots_sold_nearby():
     b = {**BENCH, "plot_sqft": 1200, "units_recent": 204}
     r = C.rule({"deal_type": "OR", "ask_per_sqft": 2500, "extent_sqft": 2 * PER_ACRE}, b, S())
-    assert r["pace"] == {"plots": 43, "plot_sqft": 1200, "sold_nearby": 204, "quarters": 4, "unfinished": 0} and "about 43 plots" in r["facts"][-1]
+    assert {k: r["pace"][k] for k in ("plots", "plot_sqft", "sold_nearby", "quarters", "months")} == {"plots": 43, "plot_sqft": 1200, "sold_nearby": 204, "quarters": 4, "months": None}
+    assert "about 43 plots" in r["facts"][-1]
     assert C.rule({"deal_type": "OR", "ask_per_sqft": 2500}, b, S())["pace"] is None  # size of the land not known: nothing is guessed
     ls = nearby3()
     ls[0].metrics["sold_sqft"], ls[1].metrics["sold_sqft"] = 8 * 1000, 3 * 1500  # the third layout has no plot sizes
@@ -375,5 +376,5 @@ def test_a_new_rule_or_number_reclasses_analysed_leads_but_never_one_set_by_hand
     waiting = mk_lead(db, contact="919000000023", analysis_id="a1", ec_status="running")
     assert C.recheck(db, outdated_only=True) == 1
     assert a.lead_class == "good" and a.class_metrics["profit"]["total_cost"] == 4688
-    assert hand.lead_class == "mid" and hand.class_metrics == old and waiting.classified_at is None
+    assert (hand.lead_class, hand.class_by) == ("mid", "manual") and hand.class_metrics["profit"]["total_cost"] == 4688 and waiting.classified_at is None
     assert C.recheck(db, outdated_only=True) == 0 and C.recheck(db) == 1  # already on the new rule; a changed number looks at it again

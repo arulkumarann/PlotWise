@@ -1,6 +1,10 @@
-"""TNRERA registered-layout list: scrape once into the DB, then search locally (name / radius)."""
+"""TNRERA registered-layout list: scrape into the DB, then search locally (name / radius).
+
+TNRERA keeps the years in two places: 2024 onwards in a searchable list, 2023 and older as plain pages (`OLD_URL`) written by hand in
+another format, with map locations as degrees, minutes and seconds."""
 from __future__ import annotations
 
+import html
 import math
 import re
 import statistics
@@ -14,6 +18,9 @@ from ..models import ReraProject
 from .browser import browser_session
 
 LIST_URL = "https://rera.tn.gov.in/registered-layout/tn"
+OLD_URL = "https://www.rera.tn.gov.in/cms/reg_projects_tamilnadu/Normal_Layout/{year}.php"
+FIRST_YEAR = 2020  # the client counts layouts registered from this year
+OLD_YEARS = (2020, 2021, 2022, 2023)  # the plain pages; they no longer change, so they are read once
 
 
 # ---------------------------------------------------------------- parsing (pure)
@@ -43,6 +50,16 @@ def norm_name(s: str) -> str:
 
 
 
+# 'New Survey No.', 'R.S.Nos.', 'T.S.No:' ... in front of a survey number, with or without spaces
+_NUMBER_WORDS = re.compile(r"^(?:old|new|town|re|survey|sy|numbers?|nos?|[srtfn]\s*\.|s\s*f|[rt]\s*s|s|[\s.:,&\-\u2013\u2014\u2019'(])+(?=\d)", re.I)
+
+
+def survey_token(t: str) -> str:
+    """'R.S.Nos.289/2A1A' -> '289/2A1A': the number without the words before it."""
+    t = re.sub(r"^.*?(?:\bs|survey|s\.?\s*f\.?)\.?\s*(?:nos?|numbers?)\s*[.:\-]*\s*(?=\d)", "", t or "", flags=re.I)  # 'comprisedinSurveyNo:592/2'
+    return _NUMBER_WORDS.sub("", t)
+
+
 _SURVEY_PREFIX = re.compile(r"^\s*(?:(?:S\.?\s*F\.?|S\.?|Survey)\s*\.?\s*(?:Nos?|no)\.?\s*[:.\-]?\s*)+", re.I)
 _PLACE_CUT = re.compile(r"\s+(?:Town\s+Panchayat|Panchayat|Village|Municipality|Corporation)\b|/|\(", re.I)
 
@@ -53,11 +70,12 @@ def _parse_place(details: str) -> tuple[list[str], str, str, str]:
     Seen in the wild: '... comprised in S.Nos 1/2A, 3 of Karanai Panchayat/Village, Thiruporur Taluk, X District'
     and '... comprised in S.F.Nos: 12/1E, 13/2A – Nerkundram Village,Anambakkam Panchayat – Uthiramerur Taluk, Y District'.
     """
-    m = re.search(r"comprised\s+in\s+(.+)$", details, re.I)
+    m = (re.search(r"compris(?:ed|ing)\s+(?:in\s+)?(?=\D{0,40}\d)(.+)$", details, re.I)
+         or re.search(r"\b((?:(?:Old|New|Town|Re)[\s.]*)?(?:Survey|(?:[RT]\s*\.?\s*)?S\s*\.?\s*(?:F\s*\.?)?)\s*Nos?\s*[.:]?\s*\d.+)$", details, re.I))
     if not m:
         return [], "", "", ""
     body = m.group(1)
-    split = re.split(r"\s+(?:of|[\u2013\u2014-])\s+(?=[A-Za-z])", body, maxsplit=1)
+    split = re.split(r"\s*\b(?:of|at)\s+(?=[A-Za-z'\u2018\u201c\"])|\s+[\u2013\u2014-]\s+(?=[A-Za-z])|,\s*(?=[A-Za-z][A-Za-z .]*\bVillage\b)", body, maxsplit=1)
     s = split[0]
     place = split[1] if len(split) > 1 else ""
     for _ in range(3):
@@ -66,7 +84,7 @@ def _parse_place(details: str) -> tuple[list[str], str, str, str]:
             break
         s = s2
     surveys = [t.strip(" .&") for t in re.split(r"[,;&]|\band\b", s) if re.search(r"\d", t)]
-    surveys = [re.sub(r"\s+", "", t) for t in surveys]
+    surveys = [u for t in surveys if (u := survey_token(re.sub(r"\s+", "", t)))]
     parts = [p.strip() for p in place.split(",") if p.strip()]
     village = _PLACE_CUT.split(parts[0])[0].strip(" .") if parts else ""
     taluk = district = ""
@@ -75,7 +93,8 @@ def _parse_place(details: str) -> tuple[list[str], str, str, str]:
             seg = re.split(r"\s+[\u2013\u2014-]\s+", p)[-1]  # 'Anambakkam Panchayat – Uthiramerur Panchayat Union/Taluk'
             taluk = re.split(r"\s+(?:Panchayat|Taluk)|/", seg, flags=re.I)[0].strip(" .")
         if not district and re.search(r"\bDistrict", p, re.I):
-            district = re.sub(r"\s*District.*$", "", p, flags=re.I).strip(" .")
+            district = re.sub(r"\s*District.*$", "", p, flags=re.I)
+            district = re.sub(r"^.*\bTaluk\b\s*(?:&|and\b)?\s*(?=\S)|\s*(?:&|\band)\s*$", "", district, flags=re.I).strip(" .&")  # 'Karur Taluk & District'
     return surveys, village, taluk, district
 
 
@@ -84,7 +103,7 @@ def base_surveys(tokens: list[str]) -> list[str]:
     survey, with or without a letter: ['996/1A2','1A3','1B','2'] is all survey 996, not survey 1 or 2."""
     bases: list[str] = []
     prev_slash = False
-    for t in tokens:
+    for t in map(survey_token, tokens):  # lists saved before the words were cut off still work
         if "/" in t:
             b = re.sub(r"\D.*$", "", t.split("/")[0])
             prev_slash = True
@@ -103,6 +122,22 @@ def base_surveys(tokens: list[str]) -> list[str]:
     return bases
 
 
+def plots_in(details: str) -> int | None:
+    """How many plots a registration is for: 'Total 109 Plots', 'with 86 Regular Plots + 23 EWS Plots', 'Total No. of Plots - 202'."""
+    t = " ".join((details or "").split())
+    for rx in (r"\bwith\s+(\d+)\s+Plots?\b(?!\s*\+\s*\d+\s+EWS)", r"\btotal(?:ly)?\s*(?:no\.?\s*of\s*)?(?:plots?)?\s*[-:\u2013]?\s*(\d+)\s*(?:nos?\.?\s*of\s*)?(?:plots?\b|\)|$)",
+               r"\btotal\s*(?:no\.?\s*of\s*)?plots?\s*[-:\u2013]?\s*(\d+)"):
+        m = re.search(rx, t, re.I)
+        if m:
+            return int(m.group(1)) or None
+    parts = [int(n) for n in re.findall(r"\b(\d+)\s+(?:Regular|EWS|Residential|LIG|Unsold)\s+Plots?\b", t, re.I)]
+    parts = parts or [int(n) for n in re.findall(r"\bPlots?\s*[-:\u2013]\s*(\d+)\b(?!\s*,)", t, re.I)][:2]
+    if parts:
+        return sum(parts) or None
+    m = re.search(r"\b(\d+)\s+(?:house\s+sites|Plots?)\b", t, re.I)
+    return (int(m.group(1)) or None) if m else None
+
+
 def parse_rera_row(cells: list[str]) -> dict[str, Any] | None:
     if len(cells) < 5:
         return None
@@ -118,10 +153,8 @@ def parse_rera_row(cells: list[str]) -> dict[str, Any] | None:
     nm = re.search(r"Project Name:\s*(.+?)(?:\s+Registration for|$)", details)
     if nm:
         name = nm.group(1).strip(" .")
-    plots = None
     pm = re.search(r"with\s+(\d+)\s+Plots?", details, re.I)
-    if pm:
-        plots = int(pm.group(1))
+    plots = int(pm.group(1)) if pm else plots_in(details)
     surveys, village, taluk, district = _parse_place(details)
     other = " ".join(cells[6].split()) if len(cells) > 6 else ""
     lat = lon = None
@@ -158,6 +191,121 @@ def parse_rera_row(cells: list[str]) -> dict[str, Any] | None:
         "completion_date": completion,
         "description": details[:1200],
     }
+
+
+# ---------------------------------------------------------------- the plain pages of 2020 to 2023
+_DEG = r"(\d{1,2})\s*[\u00b0\u00ba.]\s*-?\s*(\d{1,2})\s*[\u2019\u2018\u2032'`\u201d\"]"
+_DMS = re.compile(_DEG + r"\s*(\d{1,2}(?:\.\d+)?)")
+_LATLON = re.compile(r"Lat\w*\s*[-:\u2013]?\s*(.{4,40}?)[;,]?\s*Long?\w*\s*[-:\u2013]?\s*(.{4,40})", re.I)
+
+
+def old_location(text: str) -> list[tuple[float, float]]:
+    """What a hand-typed location may mean, likeliest first; [] when it is missing or too rough to place a layout.
+
+    '12\u00b040\u201955.6\u201dN' is degrees, minutes, seconds. Many were typed as a decimal number with the same marks: '12\u00ba86\u201986.2\u201d' can only
+    be 12.86862, while '13\u00b008\u201915.1\u201d' can be either, so both are returned. Degrees and minutes alone ('13\u00b06\u2019') are up to 2 km off: left out."""
+    m = _LATLON.search(text or "")
+    if not m:
+        return []
+    plain = [re.match(r"\s*(\d{1,2}\.\d{4,})", g) for g in m.groups()]
+    if all(plain):
+        return [(round(float(plain[0].group(1)), 6), round(float(plain[1].group(1)), 6))]
+    parts = [_DMS.match(g.strip()) for g in m.groups()]
+    if not all(parts):
+        return []
+    out = []
+    if all(int(p.group(2)) < 60 and float(p.group(3)) < 60 for p in parts):
+        out.append(tuple(round(int(p.group(1)) + int(p.group(2)) / 60 + float(p.group(3)) / 3600, 6) for p in parts))
+    if all(len(p.group(2)) == 2 and len(p.group(3).split(".")[0]) == 2 for p in parts):
+        out.append(tuple(round(float(f"{p.group(1)}.{p.group(2)}{p.group(3).replace('.', '')}"), 6) for p in parts))
+    return out
+
+
+def parse_old_row(cells: list[str]) -> dict[str, Any] | None:
+    """One line of a 2020-2023 page, in the same shape as parse_rera_row, plus `places` (the possible locations) and `replaces`
+    (an earlier registration this one revises)."""
+    if len(cells) < 5:
+        return None
+    reg_cell, details = cells[1], " ".join(cells[3].split())
+    m = re.search(r"(?:TNRERA|TN)/[\w/]+", reg_cell)
+    d = re.search(r"dated\s+(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})", reg_cell)
+    if not m or not d:
+        return None
+    try:
+        reg_date = date(int(d.group(3)), int(d.group(2)), int(d.group(1)))
+    except ValueError:
+        return None
+    nm = (re.search(r"Project\s+Name\s*[:-]?\s*[\u201c\u201d\u2018\"']+\s*(.+?)\s*[\u201c\u201d\"]", details, re.I)
+          or re.search(r"Project\s+Name\s*[:-]?\s*(.+?)\s+[-\u2013]\s+(?=Regist|Regular|Layout|Sub|Group)", details, re.I))
+    name = nm.group(1).strip(" .,\u2018\u2019\u201c\u201d\"'") if nm else ""
+    surveys, village, taluk, district = _parse_place(details)
+    done = re.search(r"(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})", cells[5] if len(cells) > 5 else "")
+    completion = None
+    if done:
+        try:
+            completion = date(int(done.group(3)), int(done.group(2)), int(done.group(1)))
+        except ValueError:
+            pass
+    earlier = re.search(r"earlier\s+Registration.*?((?:TNRERA|TN)/[\w/]+)", reg_cell, re.I)
+    tail = " ".join(cells[5:])
+    return {
+        "reg_no": m.group(0), "reg_date": reg_date, "year": reg_date.year, "promoter": " ".join(cells[2].split()),
+        "project_name": name[:300], "name_norm": norm_name(name)[:300], "plots": plots_in(details), "survey_numbers": surveys,
+        "village": village[:160], "taluk": taluk[:160], "district": district[:160], "lat": None, "lon": None,
+        "status": "Completed" if re.search(r"\bCompleted\b", tail) else "", "completion_date": completion, "description": details[:1200],
+        "places": old_location(" ".join(cells[6:])), "replaces": earlier.group(1) if earlier else "",
+    }
+
+
+def _cells(row: str) -> list[str]:
+    text = lambda c: html.unescape(" ".join(re.sub(r"<[^>]+>", " ", re.sub(r"(?s)<!--.*?-->", " ", c)).split()))  # noqa: E731
+    return [text(c) for c in re.findall(r"(?is)<t[dh][^>]*>(.*?)</t[dh]>", row)]
+
+
+def parse_old_page(page: str) -> list[dict[str, Any]]:
+    """Every registration of one plain page. `replaces` names an older one it revises (fetch_old_years drops those)."""
+    rows = {p["reg_no"]: p for r in re.findall(r"(?is)<tr[^>]*>(.*?)</tr>", page) if (p := parse_old_row(_cells(r)))}
+    return list(rows.values())
+
+
+def settle_places(rows: list[dict[str, Any]], known: list[tuple[str, str, str, float, float]]) -> list[dict[str, Any]]:
+    """Pick each old layout's location. Where the typed number can be read in two ways, the reading nearer to the other layouts of the
+    same village (else taluk, district) wins; `known` = (village, taluk, district, lat, lon) of layouts whose location is certain."""
+    points = [("", la, lo, _place_keys(v, t, d)) for v, t, d, la, lo in known]
+    points += [("", *r["places"][0], _place_keys(r["village"], r["taluk"], r["district"])) for r in rows if len(r["places"]) == 1 and _in_state(*r["places"][0])]
+    middle = _middles(points)
+    for r in rows:
+        places = [p for p in r.pop("places") if _in_state(*p)]
+        if not places:
+            continue
+        keys = _place_keys(r["village"], r["taluk"], r["district"])
+        m = next((middle[(lv, keys[lv])] for lv, _, _ in _PLACE_LIMITS if (lv, keys[lv]) in middle), None)
+        r["lat"], r["lon"] = min(places, key=lambda p: haversine_km(*p, *m)) if m else places[0]
+    return rows
+
+
+def fetch_old_years(years: Collection[int], known: list[tuple[str, str, str, float, float]], progress: Callable[[str], None] | None = None) -> list[dict[str, Any]]:
+    import httpx
+
+    say, rows = progress or (lambda _m: None), []
+    for y in sorted(years):
+        say(f"Reading year {y}")
+        r = httpx.get(OLD_URL.format(year=y), timeout=120, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0"})
+        r.raise_for_status()
+        try:
+            page = r.content.decode("utf-8")
+        except UnicodeDecodeError:
+            page = r.content.decode("cp1252", "replace")
+        got = parse_old_page(page)
+        if not got:
+            raise RuntimeError(f"TNRERA's page for {y} has no layouts in it")
+        say(f"Year {y}: {len(got)} layouts")
+        rows += got
+    gone = {r["replaces"] for r in rows if r["replaces"]}
+    rows = [r for r in rows if r["reg_no"] not in gone]
+    for r in rows:
+        r.pop("replaces")
+    return settle_places(rows, known)
 
 
 # ---------------------------------------------------------------- scraping
@@ -271,6 +419,32 @@ def _place_key(name: str) -> str:
 _PLACE_LIMITS = (("village", 4, 10.0), ("taluk", 8, 30.0), ("district", 8, 80.0))
 
 
+def _place_keys(village: str, taluk: str, district: str) -> dict[str, tuple[str, ...]]:
+    v, t, d = _place_key(village), _place_key(taluk), _place_key(district)
+    return {"village": (v, t) if v and t else (), "taluk": (t, d) if t else (), "district": (d,) if d else ()}
+
+
+def _in_state(lat: float, lon: float) -> bool:
+    return 8.0 <= lat <= 13.7 and 76.0 <= lon <= 80.5
+
+
+def _middles(points: list[tuple[str, float, float, dict[str, tuple[str, ...]]]]) -> dict[tuple[str, tuple[str, ...]], tuple[float, float]]:
+    """Where each village, taluk and district is, from its layouts: only when enough of them agree."""
+    middle: dict[tuple[str, tuple[str, ...]], tuple[float, float]] = {}
+    for level, least, limit in _PLACE_LIMITS:
+        groups: dict[tuple[str, ...], list[tuple[float, float]]] = {}
+        for _, lat, lon, keys in points:
+            if keys[level]:
+                groups.setdefault(keys[level], []).append((lat, lon))
+        for k, pts in groups.items():
+            if len(pts) < least:
+                continue
+            m = (statistics.median(p[0] for p in pts), statistics.median(p[1] for p in pts))
+            if sum(haversine_km(*p, *m) <= limit for p in pts) * 2 > len(pts):  # most of them must agree on where the place is
+                middle[(level, k)] = m
+    return middle
+
+
 def wrong_locations(db: Session) -> set[str]:
     """Registrations whose map location on TNRERA cannot be right: outside Tamil Nadu, a rough number such as 11.0, 77.0, or far from the
     other layouts of the same village (else taluk, else district). A layout with nothing to compare it with is not called wrong."""
@@ -280,23 +454,11 @@ def wrong_locations(db: Session) -> set[str]:
     good: list[tuple[str, float, float, dict[str, tuple[str, ...]]]] = []
     for reg, lat, lon, village, taluk, district in rows:
         rough = all(abs(v * 10 - round(v * 10)) < 1e-6 for v in (lat, lon))
-        if rough or not (8.0 <= lat <= 13.7 and 76.0 <= lon <= 80.5):
+        if rough or not _in_state(lat, lon):
             wrong.add(reg)
             continue
-        v, t, d = _place_key(village), _place_key(taluk), _place_key(district)
-        good.append((reg, lat, lon, {"village": (v, t) if v and t else (), "taluk": (t, d) if t else (), "district": (d,) if d else ()}))
-    middle: dict[tuple[str, tuple[str, ...]], tuple[float, float]] = {}
-    for level, least, limit in _PLACE_LIMITS:
-        groups: dict[tuple[str, ...], list[tuple[float, float]]] = {}
-        for _, lat, lon, keys in good:
-            if keys[level]:
-                groups.setdefault(keys[level], []).append((lat, lon))
-        for k, pts in groups.items():
-            if len(pts) < least:
-                continue
-            m = (statistics.median(p[0] for p in pts), statistics.median(p[1] for p in pts))
-            if sum(haversine_km(*p, *m) <= limit for p in pts) * 2 > len(pts):  # most of them must agree on where the place is
-                middle[(level, k)] = m
+        good.append((reg, lat, lon, _place_keys(village, taluk, district)))
+    middle = _middles(good)
     for reg, lat, lon, keys in good:
         for level, _, limit in _PLACE_LIMITS:  # the closest place that can be compared decides
             m = middle.get((level, keys[level]))
@@ -339,23 +501,20 @@ def clean_name(name: str, limit: int = 150) -> str:
     return (cut or raw)[:limit].strip()
 
 
-def months_before(today: date, months: int) -> date:
-    """`today` minus whole calendar months (day clamped to the month's length)."""
-    y, m = divmod(today.year * 12 + (today.month - 1) - months, 12)
-    m += 1
-    last = [31, 29 if y % 4 == 0 and (y % 100 or y % 400 == 0) else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1]
-    return date(y, m, min(today.day, last))
+def display_name(p: ReraProject) -> str:
+    """The layout's name; TNRERA has none for some, so those are named by their survey number and village."""
+    name = clean_name(p.project_name)
+    if name:
+        return name
+    where = ", ".join(x for x in (f"S.No. {p.survey_numbers[0]}" if p.survey_numbers else "", p.village) if x)
+    return f"Layout at {where}"[:150] if where else f"Layout {p.reg_no}"
 
 
-def suggest(rows: list[tuple[float, ReraProject]], *, min_age_months: int, min_plots: int, max_layouts: int,
-            one_per_location: bool, today: date | None = None) -> set[str]:
-    """Which nearby layouts are worth an EC search: named, old enough to have sales, big enough to matter.
-    `rows` is nearest-first; returns the reg_no of the picks (at most `max_layouts`, nearest first)."""
-    cutoff = months_before(today or date.today(), min_age_months)
+def suggest(rows: list[tuple[float, ReraProject]], *, from_year: int, min_plots: int, max_layouts: int, one_per_location: bool) -> set[str]:
+    """Which nearby layouts get an EC search: the nearest ones registered since `from_year`, however new, except tiny ones.
+    A layout whose plot count TNRERA does not state is kept. `rows` is nearest-first; returns the reg_no of at most `max_layouts` picks."""
     eligible = [(d, p) for d, p in rows
-                if (p.project_name or "").strip()
-                and (min_age_months <= 0 or (p.reg_date is not None and p.reg_date <= cutoff))
-                and (p.plots or 0) >= min_plots]
+                if (p.reg_date is None or p.reg_date.year >= from_year) and (p.plots is None or p.plots >= min_plots)]
     if one_per_location:
         best: dict[tuple[float, float], ReraProject] = {}
         for _, p in eligible:
@@ -366,11 +525,32 @@ def suggest(rows: list[tuple[float, ReraProject]], *, min_age_months: int, min_p
     seen: set[str] = set()  # one development registered twice under the same name: keep the nearest
     picks: list[ReraProject] = []
     for _, p in eligible:
-        key = clean_name(p.project_name).lower()
+        key = display_name(p).lower()
         if key not in seen:
             seen.add(key)
             picks.append(p)
     return {p.reg_no for p in picks[:max_layouts]}
+
+
+def pick(db: Session, lat: float, lon: float, radius_km: float, s: dict[str, Any]) -> tuple[list[tuple[float, ReraProject]], set[str]]:
+    """(every registered layout since the first year within the radius, nearest first; the reg_no of those that get an EC search).
+    The one place that applies the rules in Settings, Nearby layouts."""
+    from_year = int(s["nearby.from_year"])
+    rows = nearby(db, lat, lon, radius_km, limit=1000, skip=wrong_locations(db) if s["nearby.skip_wrong_location"] else ())
+    rows = [(d, p) for d, p in rows if p.reg_date is None or p.reg_date.year >= from_year]
+    return rows, suggest(rows, from_year=from_year, min_plots=int(s["nearby.min_plots"]), max_layouts=int(s["nearby.max_layouts"]),
+                         one_per_location=bool(s["nearby.one_per_location"]))
+
+
+def unplaced(db: Session, rows: list[tuple[float, ReraProject]], from_year: int, within_km: float = 2.0) -> list[ReraProject]:
+    """Registrations of the land's own villages for which TNRERA gives no map location, so their distance is unknown. The villages are
+    those of the layouts within `within_km`."""
+    here = {k for d, p in rows if d <= within_km and (k := _place_keys(p.village, p.taluk, p.district)["village"])}
+    if not here:
+        return []
+    out = [p for p in db.query(ReraProject).filter(ReraProject.lat.is_(None), ReraProject.year >= from_year).all()
+           if _place_keys(p.village, p.taluk, p.district)["village"] in here]
+    return sorted(out, key=lambda p: p.reg_date or date.min, reverse=True)
 
 
 def rank_by_proximity(hits: list[tuple[float, ReraProject]], lat: float, lon: float) -> list[tuple[float, ReraProject]]:
@@ -385,8 +565,8 @@ def rank_by_proximity(hits: list[tuple[float, ReraProject]], lat: float, lon: fl
 
 def rera_to_layout_fields(p: ReraProject) -> dict[str, Any]:
     return {
-        "developer": _developer_from_promoter(p.promoter),
-        "project_name": clean_name(p.project_name),
+        "developer": developer(p.promoter),
+        "project_name": display_name(p),
         "rera_no": p.reg_no,
         "launched_units": p.plots,
         "survey_numbers": list(p.survey_numbers or []),
@@ -401,7 +581,7 @@ def rera_to_layout_fields(p: ReraProject) -> dict[str, Any]:
     }
 
 
-def _developer_from_promoter(promoter: str) -> str:
+def developer(promoter: str) -> str:
     # "M/s.MATRIX SHELTERS, Door No.12/6, ..." -> "MATRIX SHELTERS" ; "A PADMANABAN, Door No..." -> "A PADMANABAN"
     first = re.split(r",|\bDoor\b|\bNo\.?\s*\d", promoter or "", maxsplit=1)[0]
     first = re.sub(r"^\s*M/s\.?\s*", "", first, flags=re.I).strip(" .")
