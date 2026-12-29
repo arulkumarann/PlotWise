@@ -1,6 +1,7 @@
+import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { Activity, AlertTriangle, CheckCircle2, CircleDot, ScrollText } from 'lucide-react'
+import { Activity, AlertTriangle, CheckCircle2, ChevronDown, CircleDot, ScrollText } from 'lucide-react'
 import clsx from 'clsx'
 import { api, type LeadsSummary, type LogLine } from '../../lib/api'
 import { clock, since } from '../../lib/format'
@@ -60,18 +61,28 @@ export function LiveStatus({ s }: { s: LeadsSummary }) {
   )
 }
 
-/** The latest few log lines, live, with a link to the full log. */
+const OPEN_KEY = 'pw-activity-open'
+
+/** The latest log lines, live. Minimized to the newest line until you open it; the choice is remembered in this browser. */
 export function ActivityFeed({ limit = 8 }: { limit?: number }) {
+  const [open, setOpen] = useState(() => localStorage.getItem(OPEN_KEY) === '1')
   const q = useQuery({ queryKey: ['lead-log', 'feed', limit], queryFn: () => api.leadLog({ limit }), refetchInterval: 2500 })
+  const toggle = () => { localStorage.setItem(OPEN_KEY, open ? '0' : '1'); setOpen(!open) }
+  const last = q.data?.[0]
   return (
-    <div className="card p-5">
-      <div className="mb-2 flex items-center justify-between gap-3">
-        <p className="label flex items-center gap-2"><ScrollText size={13} /> Activity</p>
+    <div className="card min-w-0 p-5">
+      <div className="flex items-center justify-between gap-3">
+        <button type="button" onClick={toggle} aria-expanded={open} aria-controls="activity-lines" title={open ? 'Minimize' : 'Show the latest activity'} className="label flex items-center gap-2 transition hover:text-brand">
+          <ScrollText size={13} /> Activity <ChevronDown size={14} className={clsx('transition-transform', open && 'rotate-180')} />
+        </button>
         <Link to="/app/logs" className="font-mono text-[11px] uppercase tracking-[0.14em] text-brand hover:underline">Open the full log</Link>
       </div>
-      {q.isLoading ? <div className="grid h-16 place-items-center text-brand"><Spinner /></div>
-        : q.data && q.data.length > 0 ? <ul className="divide-y divide-line/40">{q.data.map((l) => <LogRow key={l.id} l={l} />)}</ul>
-        : <p className="py-2 text-sm text-muted">Nothing has happened yet. When messages are read, media is saved or an EC analysis moves, it shows here.</p>}
+      <div id="activity-lines">
+        {q.isLoading ? <div className="mt-3 text-brand"><Spinner /></div>
+          : !last ? <p className="mt-3 truncate text-sm text-muted">Nothing has happened yet.</p>
+          : open ? <ul className="mt-2 max-h-64 divide-y divide-line/40 overflow-y-auto pr-2">{q.data!.map((l) => <LogRow key={l.id} l={l} />)}</ul>
+          : <p className="mt-3 flex items-center gap-2 text-sm text-muted" title={last.message}><span className={clsx('h-2 w-2 shrink-0 rounded-full', (LEVEL[last.level] ?? LEVEL.info).dot)} /><span className="shrink-0 font-mono text-[11px]">{clock(last.ts)}</span><span className="truncate">{last.message}</span></p>}
+      </div>
     </div>
   )
 }
