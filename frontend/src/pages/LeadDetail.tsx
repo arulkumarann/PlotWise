@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, ArrowLeft, Archive, Copy, Download, ExternalLink, FileSpreadsheet, FileText, Globe, Lock, MapPin, Mic, Play, Repeat, RotateCcw, Sheet, Trash2 } from 'lucide-react'
+import { MessageSquareText, AlertTriangle, ArrowLeft, Archive, Copy, Download, ExternalLink, FileSpreadsheet, FileText, Globe, Lock, MapPin, Mic, Play, Repeat, RotateCcw, Sheet, Trash2 } from 'lucide-react'
 import clsx from 'clsx'
 import { api, type Lead, type LeadMessage, type Needed, type Profit } from '../lib/api'
 import { crore, date, dayOf, dtime, gain, inr, num } from '../lib/format'
@@ -116,7 +116,7 @@ function NeededSum({ n }: { n: Needed }) {
 function Media({ m }: { m: LeadMessage }) {
   const url = m.media_url ? api.mediaUrl(m.media_url) : ''
   if (m.media_status === 'ok' && url) {
-    if (m.type === 'image') return <a href={url} target="_blank" rel="noreferrer"><img src={url} alt={m.text || 'photo'} loading="lazy" className="max-h-60 rounded-xl border border-line" /></a>
+    if (m.type === 'image') return <a href={url} target="_blank" rel="noreferrer"><img src={url} alt={m.text || 'photo'} loading="lazy" className="h-60 min-w-[8rem] max-w-full rounded-xl border border-line bg-ink/5 object-contain" /></a>
     if (m.type === 'audio') return <audio controls preload="none" src={url} className="h-10 w-full max-w-xs" />
     return <a href={url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-2 text-sm font-semibold text-brand underline"><FileText size={15} /> Open {m.text || 'the file'}</a>
   }
@@ -159,12 +159,13 @@ export default function LeadDetail() {
   })
   // the chat opens at the messages this lead was read from. Only the chat box scrolls, and only when the lead is opened, not at every refresh
   const openAt = d.data ? chatStart(d.data.messages) : ''
-  useLayoutEffect(() => {
+  const toUsed = (behavior: ScrollBehavior) => {
     const box = chat.current
     const msg = openAt && box?.querySelector<HTMLElement>(`[data-msg="${openAt}"]`)
-    if (box && msg) box.scrollTop = Math.max(0, msg.offsetTop - 44)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, !!d.data])
+    if (box && msg) box.scrollTo({ top: Math.max(0, msg.offsetTop - 44), behavior })
+  }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useLayoutEffect(() => toUsed('instant'), [id, !!d.data])
   // every registered layout around the pin: read apart from the lead, which refreshes every few seconds
   const around = useQuery({ queryKey: ['lead-nearby', id, d.data?.lead.lat, d.data?.lead.lon, d.data?.analysis?.layouts.length], queryFn: () => api.leadNearby(id), enabled: d.data?.lead.lat != null && d.data?.lead.lon != null, staleTime: 60_000 })
   const xl = useQuery({ queryKey: ['lead-xl', d.data?.analysis?.id], queryFn: () => api.analysisPreview(d.data!.analysis!.id), enabled: showXl && !!d.data?.analysis && d.data.analysis.status !== 'draft' })
@@ -393,8 +394,9 @@ export default function LeadDetail() {
           </section>
 
           <section className="card p-6">
-            <div className="mb-4 flex items-center justify-between gap-3"><p className="label">Chat · {messages.length} messages</p><p className="text-[11px] text-muted">Outlined messages were used to fill this lead</p></div>
-            <div ref={chat} className="relative grid max-h-[620px] gap-2.5 overflow-y-auto pr-1">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-2"><p className="label">Chat · {messages.length} messages</p>
+              {messages.some((m) => m.evidence) && <button type="button" className="btn btn-ghost btn-sm" title="Outlined messages were used to fill this lead" onClick={() => toUsed('smooth')}><MessageSquareText size={12} /> Go to used messages</button>}</div>
+            <div ref={chat} className="relative grid max-h-[620px] gap-2.5 overflow-y-auto px-1">
               {messages.map((m, i) => {
                 const day = dayOf(m.ts)
                 const sep = i === 0 || dayOf(messages[i - 1].ts) !== day
