@@ -335,12 +335,16 @@ def recompute(aid: str, db: Session = Depends(get_db)):
 # ------------------------------------------------------------------ entries
 @router.get("/analyses/{aid}/entries")
 def entries(aid: str, layout_id: str | None = None, db: Session = Depends(get_db)):
-    _get(db, aid)
+    """Every EC entry. `own` says why it belongs to the layout itself; empty = something else on the same survey number."""
+    a = _get(db, aid)
     q = db.query(ECEntry).filter_by(analysis_id=aid)
     if layout_id:
         q = q.filter_by(layout_id=layout_id)
     items = q.order_by(ECEntry.reg_date, ECEntry.serial).all()
-    return rows(items)
+    s, own = effective(db, a.overrides), {}
+    for lay in db.query(Layout).filter_by(analysis_id=aid).all():
+        own.update(pipeline.own_entries(db, lay, [e for e in items if e.layout_id == lay.id], s))
+    return [{**r, "own": own.get(r["id"], "")} for r in rows(items)]
 
 
 @router.patch("/entries/{eid}")

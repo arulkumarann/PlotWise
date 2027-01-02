@@ -214,6 +214,32 @@ def classify_first_sales(entries: list[Any], s: dict[str, Any], project: str = "
     return info
 
 
+def belongs(entries: Iterable[Any], s: dict[str, Any], project: str = "", promoter: str = "", plots: int | None = None, surveys: Iterable[str] = ()) -> dict[str, str]:
+    """{entry id: why it belongs to this layout}. An EC covers whole survey numbers, so it also lists houses, flats and other layouts there.
+    Any kind of deed can belong to the layout, not only its plot sales: a loan on one of its plots, or how its land was bought."""
+    land = own_land(surveys)
+    out: dict[str, str] = {}
+    for e in entries:
+        name = getattr(e, "layout_name", "") or ""
+        named = name_match(name, project) if project else None
+        if named is not False and s.get("analysis.same_phase_only", True) and project:
+            theirs, ours = phase_of(name), phase_of(project)
+            if None not in (theirs, ours) and theirs != ours:
+                named = False
+        nos = [int(m.group(0)) for p in (e.plot_nos or []) if (m := re.match(r"\d+", plot_key(p)))]
+        if e.is_first_sale:
+            out[e.id] = "counted"
+        elif named:
+            out[e.id] = "name"
+        elif named is False:
+            continue
+        elif promoter and any(same_person(x, promoter) for x in [*(e.executants or []), *(e.claimants or [])]):
+            out[e.id] = "promoter"
+        elif on_own_land(getattr(e, "survey_extent", "") or "", land) and not (nos and plots and max(nos) > plots):
+            out[e.id] = "survey"
+    return out
+
+
 _ROMAN = {"i": 1, "v": 5, "x": 10, "l": 50}
 _PHASE = re.compile(r"\b(?:phase|ph)\b[\s.:\-\u2013]*([ivxl]{1,7}|\d{1,3})\b", re.I)
 

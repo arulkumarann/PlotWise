@@ -27,7 +27,7 @@ from ..progress import emit, set_progress
 from ..settings_schema import effective
 from . import ec_dates as D
 from . import area_prices, ec_gaps, gemini, geo, lead_class, plan_check, tngis, tnrera, websearch
-from .analytics import COUNT_VERSION, apply_metrics, classify_first_sales, compute_metrics, fill_prices
+from .analytics import COUNT_VERSION, apply_metrics, belongs, classify_first_sales, compute_metrics, fill_prices
 from .captcha import broker
 from .ec_parser import ParsedEC, parse_ec_pdf
 from .excel_export import build_workbook
@@ -1129,6 +1129,12 @@ def recompute_layout(db, lay: Layout, s: dict[str, Any]) -> dict[str, Any]:
     return m
 
 
+def own_entries(db, lay: Layout, entries: list[ECEntry], s: dict[str, Any]) -> dict[str, str]:
+    """{entry id: why} for the EC entries that are about this layout itself."""
+    r = db.get(ReraProject, lay.rera_no) if lay.rera_no else None
+    return belongs(entries, s, lay.project_name, r.promoter if r else lay.developer, lay.launched_units or (r.plots if r else None), list(lay.survey_numbers or []))
+
+
 def recount_old() -> int:
     """After an update that changed how sold plots are counted: every layout with an EC is counted again from its stored deeds."""
     n = 0
@@ -1225,7 +1231,8 @@ def make_workbook(analysis_id: str) -> bytes:
         for e in db.query(ECEntry).filter_by(analysis_id=analysis_id).all():
             entries.setdefault(e.layout_id, []).append(e)
         lead = db.query(Lead).filter_by(analysis_id=analysis_id).first()
-        return build_workbook(a, lays, entries, s, land=(lead.class_metrics or {}).get("pace") if lead else None)
+        own = {k: v for l in lays for k, v in own_entries(db, l, entries.get(l.id, []), s).items()}
+        return build_workbook(a, lays, entries, s, land=(lead.class_metrics or {}).get("pace") if lead else None, own=own)
 
 
 # ====================================================================== startup recovery

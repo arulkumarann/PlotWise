@@ -94,6 +94,7 @@ export interface ECEntryRow {
   consideration: number | null; market_value: number | null; property_type: string; area_sqft: number | null
   plot_nos: string[]; price_per_sqft: number | null; is_first_sale: boolean; overridden: boolean; village: string
   survey_extent: string; layout_name: string
+  own?: '' | 'counted' | 'name' | 'promoter' | 'survey'  // why it is about this layout; '' = something else on the same survey number
 }
 export interface CaptchaItem {
   id: string; analysis_id: string; analysis_name: string; label: string; attempt: number; created_at: string

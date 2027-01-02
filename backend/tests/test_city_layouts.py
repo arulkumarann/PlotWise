@@ -231,3 +231,28 @@ def test_an_unrelated_house_on_the_same_city_number_is_not_a_sold_plot():
 def test_plots_on_the_town_number_or_by_the_promoter_are_counted():
     assert sold(deed("1", "Somebody", "91/3 - 1200 SQUARE FEET", ["7"]), deed("2", "Promoter Homes", "91 - 1200 SQUARE FEET", ["8"])) == ["1", "2"]
     assert sold(deed("1", "Same Seller", "91 - 1200 SQUARE FEET", ["7"]), deed("2", "Same Seller", "91 - 1200 SQUARE FEET", ["8"])) == ["1", "2"]
+
+
+# ------------------------------------------------------------------ which entries are about the layout itself
+def test_entries_about_the_layout_come_first_and_say_why(db, client):
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    db.query(ReraProject).update({"promoter": "Promoter Homes", "plots": 21})
+    db.add(Layout(id="l1", analysis_id="a1", project_name="Test Avenue", rera_no="TN/29/Layout/1/2025", launched_units=21, survey_numbers=["T.S. 91/3", "T.S. 91/4", "56/2"]))
+    rows = [("1/2024", "Somebody", "91 - 410 SQUARE FEET", [], ""), ("2/2024", "Somebody", "91/3 - 3678 SQUARE FEET", ["21"], ""), ("3/2024", "Somebody", "91 - 1200 SQUARE FEET", ["3"], "Test Avenue"),
+            ("4/2024", "Promoter Homes", "91 - 1200 SQUARE FEET", ["9"], ""), ("5/2024", "Promoter Homes", "91/3 - 1200 SQUARE FEET", ["5"], "Green Meadows"),
+            ("6/2024", "Somebody", "91/3 - 1200 SQUARE FEET", ["377"], ""), ("7/2024", "Somebody", "91/30 - 1200 SQUARE FEET", ["2"], "")]
+    for i, (doc, seller, survey, plots, name) in enumerate(rows):
+        e = deed(doc, seller, survey, plots, id=f"e{i}", analysis_id="a1", layout_id="l1", layout_name=name)
+        e.nature = "Deposit of Title Deeds"
+        db.add(e)
+    db.commit()
+    own = {e["doc_no"]: e["own"] for e in client.get("/api/analyses/a1/entries?layout_id=l1").json()}
+    assert own == {"1/2024": "", "2/2024": "survey", "3/2024": "name", "4/2024": "promoter", "5/2024": "", "6/2024": "", "7/2024": ""}
+    assert client.patch("/api/entries/e0", json={"is_first_sale": True}).status_code == 200  # a person says it counts
+    assert {e["doc_no"]: e["own"] for e in client.get("/api/analyses/a1/entries").json()}["1/2024"] == "counted"
+    ws = load_workbook(BytesIO(P.make_workbook("a1")))["EC entries"]
+    got = [(r[2], r[-1]) for r in ws.iter_rows(min_row=2, values_only=True)]
+    assert [d for d, a in got if a == "This layout"] == ["1/2024", "2/2024", "3/2024", "4/2024"] == [d for d, _ in got[:4]] and len(got) == 7

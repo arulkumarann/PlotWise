@@ -97,13 +97,15 @@ def build_workbook(
     settings: dict[str, Any],
     today: date | None = None,
     land: dict[str, Any] | None = None,
+    own: dict[str, str] | None = None,
 ) -> bytes:
-    """`land` = the lead's own pace (lead_class metrics), when the analysis belongs to a lead."""
+    """`land` = the lead's own pace (lead_class metrics), when the analysis belongs to a lead. `own` = the EC entries that are about the
+    layout itself (analytics.belongs): they are listed before the others of the same survey numbers."""
     lat = f"{analysis.subject_lat:.6f}" if analysis.subject_lat is not None else "-"
     lon = f"{analysis.subject_lon:.6f}" if analysis.subject_lon is not None else "-"
     title = str(settings.get("excel.title", "")).format(radius=_num(analysis.radius_km), lat=lat, lon=lon)
     group = {"label": "", "lat": analysis.subject_lat, "lon": analysis.subject_lon, "fill": None, "layouts": layouts, "pace": land}
-    return _build([group], entries_by_layout, settings, title, today, combined=False)
+    return _build([group], entries_by_layout, settings, title, today, combined=False, own=own)
 
 
 def build_final(groups: list[dict[str, Any]], entries_by_layout: dict[str, list[Any]], settings: dict[str, Any], today: date | None = None) -> bytes:
@@ -112,7 +114,8 @@ def build_final(groups: list[dict[str, Any]], entries_by_layout: dict[str, list[
     return _build(groups, entries_by_layout, settings, "Plotted Development Projects around each analysed lead", today, combined=True)
 
 
-def _build(groups: list[dict[str, Any]], entries_by_layout: dict[str, list[Any]], settings: dict[str, Any], title: str, today: date | None, combined: bool) -> bytes:
+def _build(groups: list[dict[str, Any]], entries_by_layout: dict[str, list[Any]], settings: dict[str, Any], title: str, today: date | None, combined: bool,
+           own: dict[str, str] | None = None) -> bytes:
     today = today or date.today()
     fname = str(settings.get("excel.font", "Century Gothic"))
     empty = str(settings.get("excel.empty_marker", "-"))
@@ -210,7 +213,7 @@ def _build(groups: list[dict[str, Any]], entries_by_layout: dict[str, list[Any]]
     _months_sheet(wb, shown, settings, fname, combined, today)
     _land_sheet(wb, groups, fname, combined)
     _locations_sheet(wb, shown, fname, combined)
-    _entries_sheet(wb, named, entries_by_layout, fname, combined)
+    _entries_sheet(wb, named, entries_by_layout, fname, combined, own)
     _sources_sheet(wb, named, fname, combined)
 
     buf = io.BytesIO()
@@ -336,22 +339,25 @@ def _locations_sheet(wb: Workbook, shown: list[tuple[dict[str, Any], list[Any], 
         ws.column_dimensions[get_column_letter(i)].width = w
 
 
-def _entries_sheet(wb: Workbook, layouts: list[tuple[str, Any]], entries: dict[str, list[Any]], fname: str, combined: bool) -> None:
+def _entries_sheet(wb: Workbook, layouts: list[tuple[str, Any]], entries: dict[str, list[Any]], fname: str, combined: bool,
+                   own: dict[str, str] | None = None) -> None:
     ws = wb.create_sheet("Plots sold (EC)" if combined else "EC entries")
     headers = ["Layout", "Sr", "Document", "Registered", "Nature", "Seller(s)", "Seller(s) EN", "Buyer(s)", "Buyer(s) EN",
                "Consideration (INR)", "Market value (INR)", "Property", "Plot no.", "Area (sqft)", "INR / sqft",
-               "First sale", "Village", "Survey / extent", "Layout (in deed)", "Prior docs"]
+               "First sale", "Village", "Survey / extent", "Layout (in deed)", "Prior docs"] + (["About"] if own is not None else [])
     x = 1 if combined else 0  # the Lead column in front
     _sheet_header(ws, (["Lead"] if combined else []) + headers, fname)
     body = Font(name=fname, size=9)
     r = 2
     for lead, lay in layouts:
-        for e in sorted(entries.get(lay.id, []), key=lambda x: (x.reg_date or date.min, x.serial)):
+        for e in sorted(entries.get(lay.id, []), key=lambda x: (own is not None and x.id not in own, x.reg_date or date.min, x.serial)):
             vals = [lay.project_name, e.serial, e.doc_no, e.reg_date, e.nature, "; ".join(e.executants or []),
                     "; ".join(e.executants_en or []), "; ".join(e.claimants or []), "; ".join(e.claimants_en or []),
                     e.consideration, e.market_value, e.property_type, ", ".join(e.plot_nos or []), e.area_sqft,
                     e.price_per_sqft, "Yes" if e.is_first_sale else "", e.village, e.survey_extent, e.layout_name,
                     ", ".join(e.pr_numbers or [])]
+            if own is not None:
+                vals.append("This layout" if e.id in own else "Other, same survey number")
             if combined:
                 ws.cell(row=r, column=1, value=lead).font = body
             for i, v in enumerate(vals, start=1):
@@ -362,7 +368,7 @@ def _entries_sheet(wb: Workbook, layouts: list[tuple[str, Any]], entries: dict[s
                 if i in (10, 11, 14, 15):
                     c.number_format = "#,##0"
             r += 1
-    widths = {"Lead": 30, "Layout": 36, "Nature": 16, "Seller(s)": 32, "Seller(s) EN": 32, "Buyer(s)": 32, "Buyer(s) EN": 32, "Survey / extent": 30, "Layout (in deed)": 30}
+    widths = {"Lead": 30, "Layout": 36, "Nature": 16, "Seller(s)": 32, "Seller(s) EN": 32, "Buyer(s)": 32, "Buyer(s) EN": 32, "Survey / extent": 30, "Layout (in deed)": 30, "About": 24}
     for i, h in enumerate((["Lead"] if combined else []) + headers, start=1):
         if h in widths:
             ws.column_dimensions[get_column_letter(i)].width = widths[h]
