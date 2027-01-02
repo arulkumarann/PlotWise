@@ -34,7 +34,7 @@ def seed(n: int, cls: str, archived: bool = False, metrics: bool = True, name: s
         db.add(Layout(id=f"y{n}", analysis_id=aid, project_name=f"Typed {n}", sort=3, metrics=m))
         db.add(ECEntry(analysis_id=aid, layout_id=f"x{n}", serial=1, doc_no="1/2026", reg_date=date(2026, 5, 4), nature="Sale", claimants=["Buyer A"], is_first_sale=True))
         db.add(ECEntry(analysis_id=aid, layout_id=f"x{n}", serial=2, doc_no="2/2026", reg_date=date(2026, 5, 5), nature="Mortgage", is_first_sale=False))
-        L = Lead(**{**dict(contact=f"91900000004{n}", mediator_name=name or f"Broker {n}", mobile=f"900000004{n}", deal_type="OR", land_details="Testur main road",
+        L = Lead(**{**dict(contact=f"91900000004{n}", mediator_name=name or f"Broker {n}", mobile=f"900000004{n}", deal_type="OR", land_details=f"Testur {'ABC'[n % 3]} road, near the lake",
                            ask_per_sqft=2250, lead_class=cls, analysis_id=aid, archived=archived, last_msg_at=datetime(2026, 12, n + 1),
                            class_metrics={"bench": {"market_ppsf": 2871}, "profit": lead_class.profit(2250, 2871, DEFAULTS)}), **lead})
         db.add(L)
@@ -81,7 +81,7 @@ def test_final_excel_has_every_analysed_lead_best_first(client):
     ws = wb.worksheets[0]
     b = [ws.cell(i, 2).value for i in range(3, ws.max_row + 1)]
     bands = [v for v in b if v and "|" in v]
-    assert [v.split(" | ")[0] for v in bands] == ["1. Broker 2", "2. Broker 1", "3. Broker 3"]
+    assert [v.split(" | ")[0] for v in bands] == ["1. Testur C road", "2. Testur B road", "3. Testur A road"]
     assert "9000000042" in bands[0] and "asks INR 2,250 per sqft" in bands[0] and "plots nearby INR 2,871 per sqft" in bands[0] and bands[0].endswith("total cost INR 4,270 per sqft of plot | 32.8% loss | Best")
     assert ws["B3"].fill.fgColor.rgb.endswith("A8E6A1") and ws["B3"].hyperlink.target == maps_url(12.52, 80.1)
     assert [(ws.cell(i, 1).value, ws.cell(i, 3).value) for i in (4, 5)] == [("A", "Near 2"), ("B", "Typed 2")]
@@ -89,8 +89,8 @@ def test_final_excel_has_every_analysed_lead_best_first(client):
     assert ws.cell(4, q).value == 3 and ws.cell(7, q).value == 2
     sold = [[c.value for c in row] for row in wb["Plots sold (EC)"].iter_rows(min_row=2)]
     assert len(sold) == 3 and sold[0][1] == "Near 2" and sold[0][8] == "Buyer A"  # counted sales only, with the names
-    assert {row[2].value for row in wb["Locations"].iter_rows(min_row=2)} == {"Near 1", "Near 2", "Near 3", "Typed 1", "Typed 2", "Typed 3"} | {"1. Broker 2", "2. Broker 1", "3. Broker 3"}
-    assert {row[0] for row in sold} == {"1. Broker 2", "2. Broker 1", "3. Broker 3"}  # a short name, not the whole band text in every row
+    assert {row[2].value for row in wb["Locations"].iter_rows(min_row=2)} == {"Near 1", "Near 2", "Near 3", "Typed 1", "Typed 2", "Typed 3"} | {"1. Testur C road", "2. Testur B road", "3. Testur A road"}
+    assert {row[0] for row in sold} == {"1. Testur C road", "2. Testur B road", "3. Testur A road"}  # a short name, not the whole band text in every row
 
 
 def test_final_excel_without_any_analysis_still_opens(client):

@@ -320,7 +320,8 @@ class Lead(Base):
     party_type: Mapped[str] = mapped_column(String(12), default="Mediator")  # Mediator | Owner
     mode: Mapped[str] = mapped_column(String(12), default="")  # Outbound (Subham wrote first) | Inbound
     deal_type: Mapped[str] = mapped_column(String(4), default="")  # OR (outright) | JV (joint venture) | "" unknown
-    land_extent: Mapped[str] = mapped_column(String(80), default="")  # as stated: "1.25 Acres", "8 grounds"
+    land_extent: Mapped[str] = mapped_column(String(80), default="")  # as stated: "1.25 acres", "8 grounds"
+    place: Mapped[str] = mapped_column(String(120), default="")  # the village or area: with the size it is what the lead is called
     land_details: Mapped[str] = mapped_column(Text, default="")  # place, landmark, road name, remarks
     road_width: Mapped[str] = mapped_column(String(60), default="")
     frontage: Mapped[str] = mapped_column(String(60), default="")

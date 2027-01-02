@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from ..db import get_db, session_scope
 from ..models import Lead, ShareLink, now
-from ..services import final_excel, leads_excel
+from ..services import final_excel, lead_doubles, leads_excel
 from ..settings_schema import effective
 from .leads import SHEET_MIME, _query as all_leads
 
@@ -37,7 +37,7 @@ _locks = {k: threading.Lock() for k in FILES}
 
 def _leads_xlsx() -> bytes:
     with session_scope() as db:
-        return leads_excel.build(all_leads(db, None, None, None, None, False).all(), int(effective(db)["leads.repeat_min"]))
+        return leads_excel.build(all_leads(db, None, None, None, None, False).all(), int(effective(db)["leads.repeat_min"]), lead_doubles.of_all(db))
 
 
 def _file(kind: str) -> bytes:

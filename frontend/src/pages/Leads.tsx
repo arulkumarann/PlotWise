@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { motion } from 'framer-motion'
-import { AlertTriangle, Archive, Download, LayoutGrid, MapPin, MessageSquareText, Repeat, RotateCcw, Search, Sheet, Trash2, Users, Wand2, Zap } from 'lucide-react'
+import { AlertTriangle, Archive, Copy, Download, LayoutGrid, MapPin, MessageSquareText, Repeat, RotateCcw, Search, Sheet, Trash2, Users, Wand2, Zap } from 'lucide-react'
 import clsx from 'clsx'
 import { api, type LeadClass, type LeadFilters } from '../lib/api'
 import { day, dtime, gain, inr, num } from '../lib/format'
@@ -85,7 +85,7 @@ export default function Leads() {
 
   return (
     <div className="grid gap-6">
-      {asking && toDelete.length > 0 && <DeleteLeads names={toDelete.map((l) => l.mediator_name || l.mobile || 'this lead')} analyses={toDelete.filter((l) => l.analysis_id).length} busy={del.isPending} onCancel={() => setAsking(null)} onDelete={(w) => del.mutate({ ids: asking, withAnalysis: w })} />}
+      {asking && toDelete.length > 0 && <DeleteLeads names={toDelete.map((l) => l.title)} analyses={toDelete.filter((l) => l.analysis_id).length} busy={del.isPending} onCancel={() => setAsking(null)} onDelete={(w) => del.mutate({ ids: asking, withAnalysis: w })} />}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <p className="label mb-2">WhatsApp leads</p>
@@ -196,10 +196,11 @@ export default function Leads() {
                       return (
                         <motion.tr key={l.id} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: Math.min(i, 12) * 0.02 }}
                           onClick={() => nav(`/app/leads/${l.id}`)} className="cursor-pointer transition hover:brightness-95" style={{ background: c.tint, boxShadow: `inset 4px 0 0 ${c.ring}` }}>
-                          <td className="td" onClick={(e) => e.stopPropagation()}><input type="checkbox" aria-label={`Select ${l.mediator_name || l.mobile}`} className="h-4 w-4 accent-[rgb(var(--brand))]" checked={picked.has(l.id)} onChange={(e) => pick(l.id, e.target.checked)} /></td>
-                          <td className="td"><p className="font-semibold">{l.mediator_name || l.mobile || 'Unknown'}</p><p className="font-mono text-[11px] text-muted">{l.mobile}{l.mode && ` · ${l.mode}`}</p></td>
+                          <td className="td" onClick={(e) => e.stopPropagation()}><input type="checkbox" aria-label={`Select ${l.title}`} className="h-4 w-4 accent-[rgb(var(--brand))]" checked={picked.has(l.id)} onChange={(e) => pick(l.id, e.target.checked)} /></td>
+                          <td className="td max-w-[240px]"><p className="line-clamp-2 font-semibold" title={l.title}>{l.title}</p><p className="truncate text-[11px] text-muted">{l.mediator_name || 'Unknown'}</p><p className="font-mono text-[11px] text-muted">{l.mobile}{l.mode && ` · ${l.mode}`}</p></td>
                           <td className="td"><ClassPill cls={l.lead_class} label={l.class_label} />{l.class_by === 'manual' && <p className="mt-1 text-[10px] text-muted">set by hand</p>}</td>
                           <td className="td"><span className="chip !px-2 !py-0.5 font-mono text-[11px]">{l.deal_type || '?'}</span>{l.repeat && <span className="chip ml-1 !border-warn/40 !bg-warn/10 !px-2 !py-0.5 text-warn" title="Same land sent again"><Repeat size={11} /> {l.offer_count}x</span>}
+                            {l.doubles.length > 0 && <span className="chip mt-1 !border-warn/40 !bg-warn/10 !px-2 !py-0.5 text-warn" title={`The same land also came from ${l.doubles.map((d) => d.from).join(', ')}`}><Copy size={11} /> Double: {l.doubles[0].from.slice(0, 18)}{l.doubles.length > 1 && ` +${l.doubles.length - 1}`}</span>}
                             <p className="mt-1 text-xs text-muted">{l.party_type}</p></td>
                           <td className="td max-w-[280px]"><p className="line-clamp-2">{l.land_details || '–'}</p><p className="mt-0.5 flex items-center gap-1 font-mono text-[11px] text-muted">{l.land_extent || 'extent not stated'}{l.lat != null && <MapPin size={11} className="text-brand" />}</p></td>
                           <td className="td max-w-[200px]"><p className="line-clamp-2 text-[13px]">{l.price_terms || '–'}</p>{l.ask_per_sqft != null && <p className="font-mono text-[11px] text-muted">{inr(l.ask_per_sqft)}/sqft</p>}</td>
@@ -217,7 +218,7 @@ export default function Leads() {
                             {(l.ec_status === 'failed' || l.ec_status === 'no_pin') && l.ec_note && <p title={l.ec_note} className={clsx('mt-1 max-w-[210px] text-[11px]', l.ec_status === 'failed' ? 'text-bad' : 'text-warn')}>{l.ec_note.length > 110 ? l.ec_note.slice(0, 110) + '…' : l.ec_note}</p>}
                           </td>
                           <td className="td whitespace-nowrap text-xs text-muted"><p className="flex items-center gap-1"><MessageSquareText size={12} /> {l.msg_count}</p>{l.last_msg_at && <p title={`Last message: ${dtime(l.last_msg_at)}`}>{day(l.last_msg_at)}</p>}</td>
-                          <td className="td"><button className="rounded-full p-2 text-muted transition hover:bg-bad/10 hover:text-bad" aria-label={`Delete ${l.mediator_name || l.mobile}`} onClick={(e) => { e.stopPropagation(); setAsking([l.id]) }}><Trash2 size={14} /></button></td>
+                          <td className="td"><button className="rounded-full p-2 text-muted transition hover:bg-bad/10 hover:text-bad" aria-label={`Delete ${l.title}`} onClick={(e) => { e.stopPropagation(); setAsking([l.id]) }}><Trash2 size={14} /></button></td>
                         </motion.tr>
                       )
                     })}

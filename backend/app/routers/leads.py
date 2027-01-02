@@ -15,7 +15,7 @@ from ..db import get_db
 from ..models import Analysis, ECTask, Layout, Lead, LeadLog, ReraProject, WaContact, WaMessage, now
 from ..serialize import row, rows
 from ..services.excel_export import marks
-from ..services import ec_gaps, final_excel, lead_class, lead_ec, lead_extract, lead_fields as F, lead_worker, leads_excel, maplink, pace, pipeline, plan_check, tnrera, wa_media
+from ..services import ec_gaps, final_excel, lead_class, lead_doubles, lead_ec, lead_extract, lead_fields as F, lead_text, lead_worker, leads_excel, maplink, pace, pipeline, plan_check, tnrera, wa_media
 from ..settings_schema import effective
 
 router = APIRouter(prefix="/api/leads", tags=["leads"])
@@ -33,6 +33,7 @@ class LeadPatch(BaseModel):
     mode: str | None = None
     deal_type: str | None = None
     land_extent: str | None = None
+    place: str | None = None
     land_details: str | None = None
     road_width: str | None = None
     frontage: str | None = None
@@ -75,8 +76,10 @@ def _unfinished(db: Session, aids: list[str]) -> dict[str, int]:
     return dict(q.group_by(ECTask.analysis_id).all())
 
 
-def _out(L: Lead, s: dict[str, Any], a: Analysis | None = None, unfinished: int = 0) -> dict[str, Any]:
+def _out(L: Lead, s: dict[str, Any], a: Analysis | None = None, unfinished: int = 0, doubles: list[Any] | None = None) -> dict[str, Any]:
     d = row(L, exclude=("evidence", "class_metrics"))
+    d["title"] = lead_text.title(L)
+    d["doubles"] = [{"id": o.id, "title": lead_text.title(o), "from": lead_doubles.who(o), "analysed": o.ec_status == "review"} for o in doubles or []]
     d["unfinished_searches"] = unfinished
     d["price_source"] = ((L.class_metrics or {}).get("bench") or {}).get("price_source", "")
     d["class_label"] = lead_class.label(L)
@@ -111,7 +114,7 @@ def _query(db: Session, cls: str | None, status: str | None, deal: str | None, q
         qs = qs.filter(Lead.deal_type == ("" if deal == "unknown" else deal))
     if q:
         like = f"%{q.strip()}%"
-        qs = qs.filter(or_(Lead.mediator_name.ilike(like), Lead.mobile.ilike(like), Lead.land_details.ilike(like), Lead.price_terms.ilike(like),
+        qs = qs.filter(or_(Lead.mediator_name.ilike(like), Lead.mobile.ilike(like), Lead.place.ilike(like), Lead.land_details.ilike(like), Lead.price_terms.ilike(like),
                            Lead.land_extent.ilike(like), Lead.notes.ilike(like)))
     return qs.order_by(func.coalesce(Lead.last_msg_at, Lead.created_at).desc(), Lead.created_at.desc())
 
@@ -124,7 +127,8 @@ def list_leads(cls: str | None = None, status: str | None = None, deal: str | No
     leads = _query(db, cls, status, deal, q, archived).all()
     an = _analyses(db, leads)
     bad = _unfinished(db, list(an))
-    return [_out(L, s, an.get(L.analysis_id), bad.get(L.analysis_id, 0)) for L in leads]
+    same = lead_doubles.of_all(db)
+    return [_out(L, s, an.get(L.analysis_id), bad.get(L.analysis_id, 0), same.get(L.id)) for L in leads]
 
 
 @router.get("/summary")
@@ -181,13 +185,13 @@ def activity(kind: str | None = None, level: str | None = None, limit: int = 200
 @router.get("/preview")
 def preview(cls: str | None = None, status: str | None = None, deal: str | None = None, q: str | None = None, db: Session = Depends(get_db)):
     s = effective(db)
-    return leads_excel.sheet(_query(db, cls, status, deal, q, False).all(), int(s["leads.repeat_min"]))
+    return leads_excel.sheet(_query(db, cls, status, deal, q, False).all(), int(s["leads.repeat_min"]), lead_doubles.of_all(db))
 
 
 @router.get("/export.xlsx")
 def export(cls: str | None = None, status: str | None = None, deal: str | None = None, q: str | None = None, db: Session = Depends(get_db)):
     s = effective(db)
-    data = leads_excel.build(_query(db, cls, status, deal, q, False).all(), int(s["leads.repeat_min"]))
+    data = leads_excel.build(_query(db, cls, status, deal, q, False).all(), int(s["leads.repeat_min"]), lead_doubles.of_all(db))
     name = f"PlotWise-leads-{datetime.now():%Y-%m-%d}.xlsx"
     return Response(data, media_type=SHEET_MIME, headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
@@ -259,7 +263,7 @@ def detail(lid: str, db: Session = Depends(get_db)):
             "monthly": {k: v for k, v in monthly.items() if k != "per_layout"},
         }
     return {
-        "lead": _out(L, s, a, _unfinished(db, [a.id]).get(a.id, 0) if a else 0), "bench": (L.class_metrics or {}).get("bench"), "facts": (L.class_metrics or {}).get("facts") or [],
+        "lead": _out(L, s, a, _unfinished(db, [a.id]).get(a.id, 0) if a else 0, lead_doubles.of_all(db).get(L.id)), "bench": (L.class_metrics or {}).get("bench"), "facts": (L.class_metrics or {}).get("facts") or [],
         "analysis": analysis,
         "contact": {"wa_id": L.contact, "profile_name": contact.profile_name if contact else "", "book_name": contact.book_name if contact else ""},
         "messages": [{"id": m.id, "direction": m.direction, "ts": m.ts.isoformat(), "type": m.type, "text": m.text, "lat": m.lat, "lon": m.lon,

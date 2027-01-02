@@ -15,7 +15,7 @@ from ..progress import emit
 from ..settings_schema import effective
 import time
 
-from . import lead_class, lead_log, maplink, pipeline, tnrera
+from . import lead_class, lead_log, lead_text, maplink, pipeline, tnrera
 
 # ec_status values: none (no pin yet) is shown as no_pin
 ACTIVE = ("preparing", "running")
@@ -140,8 +140,8 @@ def _start_ec(lead_id: str, start_job: Callable[[str, Callable], bool] | None = 
             L.ec_note = (f"No registered layouts within {radius:g} km passed the rules in Settings, "
                          "Nearby layouts. Widen the radius or relax the rules, then try again")
             return False, L.ec_note
-        who = L.mediator_name or L.mobile or "lead"
-        a = Analysis(name=f"Lead: {who}"[:190], subject_name=_place(L), subject_lat=L.lat, subject_lon=L.lon, radius_km=radius,
+        who = _who(L)
+        a = Analysis(name=f"Lead: {lead_text.title(L)}"[:190], subject_name=_place(L), subject_lat=L.lat, subject_lon=L.lon, radius_km=radius,
                      status="preparing", then_run=True)
         db.add(a)
         db.flush()
@@ -183,7 +183,21 @@ def delete_leads(ids: list[str], with_analysis: bool = False) -> dict[str, int]:
 
 
 def _who(L: Lead) -> str:
-    return (L.mediator_name or "").strip() or f"…{(L.mobile or '')[-4:]}"
+    """How a lead is named in the Activity log: the land, and who sent it (never the whole number)."""
+    return f"{lead_text.title(L)} ({(L.mediator_name or '').strip() or '…' + (L.mobile or '')[-4:]})"
+
+
+def name_by_land() -> int:
+    """Analyses that were named after the broker are renamed after the land. A name somebody typed is left alone."""
+    n = 0
+    with session_scope() as db:
+        for L in db.query(Lead).filter(Lead.analysis_id != "").all():
+            a = db.get(Analysis, L.analysis_id)
+            old, new = f"Lead: {L.mediator_name or L.mobile or 'lead'}"[:190], f"Lead: {lead_text.title(L)}"[:190]
+            if a is not None and a.name == old and new != old:
+                a.name = new
+                n += 1
+    return n
 
 
 def sync_lead(db, L: Lead, explain=None, notes: list | None = None) -> bool:

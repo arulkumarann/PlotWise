@@ -14,9 +14,9 @@ UNIT_SQFT: dict[str, float] = {
 SCALE_INR: dict[str, float] = {"crore": 1e7, "lakh": 1e5, "thousand": 1e3, "rupee": 1.0}
 
 _UNIT_WORDS: list[tuple[str, str]] = [  # (regex on a lower-cased word, canonical unit). Order matters.
-    (r"acers?|acres?|acr|ac", "acre"),
+    (r"acers?|acres?|acares?|acrs?|ac", "acre"),
     (r"cents?|cnt", "cent"),
-    (r"grounds?|gr|kuzhi|mani", "ground"),
+    (r"grounds?|grd?s?|kuzhi|mani", "ground"),
     (r"sq\.?\s?ft|sqft|sft|square\s?feet|square\s?foot", "sqft"),
     (r"sq\.?\s?m|sqm|square\s?met(?:er|re)s?", "sqm"),
     (r"(?:sq\.?\s?)?(?:yards?|yds?)|sqyds?|gajam|gaj", "sqyd"),  # "4000 sq yard" (see _prep: the words are read one at a time)
@@ -63,7 +63,7 @@ def _prep(text: str) -> str:
 def parse_extent(text: str) -> float | None:
     """'1.25 Acres', '8 grounds', '11 ACER DRY LAND', '2 acres 50 cents', '4000 sq yard' -> square feet (parts are added)."""
     total, found = 0.0, False
-    for m in re.finditer(_NUM + r"\s*([a-zA-Z][a-zA-Z.\s]{0,12}?)(?=\d|[^a-zA-Z.\s]|\s|$)", _prep(text)):
+    for m in re.finditer(_NUM + r"\.?\s*([a-zA-Z][a-zA-Z.\s]{0,12}?)(?=\d|[^a-zA-Z.\s]|\s|$)", _prep(text)):
         num = m.group(1)
         for word in re.findall(r"[a-zA-Z.]+", m.group(2)):
             sq = extent_to_sqft(_f(num), _canon(word, _UNIT_WORDS) or "")
@@ -72,6 +72,41 @@ def parse_extent(text: str) -> float | None:
                 found = True
                 break
     return round(total, 1) if found else None
+
+
+_UNIT_NAMES = {"acre": ("acre", "acres"), "cent": ("cent", "cents"), "ground": ("ground", "grounds"), "sqft": ("sqft", "sqft"), "sqyd": ("sq yard", "sq yards"),
+               "sqm": ("sq metre", "sq metres"), "hectare": ("hectare", "hectares")}
+
+
+def unit_text(value: Any, unit: Any) -> str:
+    """1.25 and 'acre' -> '1.25 acres'."""
+    u = _canon(str(unit or ""), _UNIT_WORDS) or str(unit or "").lower().strip()
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return ""
+    return f"{v:g} {_UNIT_NAMES[u][v != 1]}" if u in _UNIT_NAMES and v > 0 else ""
+
+
+def tidy_extent(text: str) -> str:
+    """'44.acr', '15grd', '11 ACER' -> '44 acres', '15 grounds', '11 acres'. A text that says more than one number and a unit stays as it is."""
+    t = " ".join((text or "").split())
+    m = re.fullmatch(r"\W*(\d[\d,]*(?:\.\d+)?)[\W_]*([a-zA-Z]+(?:[\s.]+[a-zA-Z]+)?)\W*", _prep(t))
+    return (unit_text(m.group(1).replace(",", ""), m.group(2)) if m else "") or t
+
+
+def size_text(sqft: float) -> str:
+    """A size known only in square feet, in the unit people use for it."""
+    return f"{round(sqft / UNIT_SQFT['acre'], 2):g} acres" if sqft >= UNIT_SQFT["acre"] else f"{round(sqft / UNIT_SQFT['ground'], 1):g} grounds" if sqft >= UNIT_SQFT["ground"] else f"{round(sqft):,} sqft"
+
+
+def price_text(amount: Any, scale: Any, basis: Any) -> str:
+    """1.4, 'crore', 'per_ground' -> '1.4 crore per ground'."""
+    s = _canon(str(scale or ""), _SCALE_WORDS) or str(scale or "").lower().strip()
+    if s not in SCALE_INR or amount_to_inr(amount, scale) is None:
+        return ""
+    unit = {"per_acre": " per acre", "per_ground": " per ground", "per_cent": " per cent", "per_sqft": " per sqft", "total": " in total"}.get(str(basis or "").lower(), "")
+    return (f"₹{float(amount):,.10g}" if s == "rupee" else f"{float(amount):g} {s}") + unit
 
 
 def amount_to_inr(amount: Any, scale: Any) -> float | None:

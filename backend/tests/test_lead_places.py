@@ -58,7 +58,7 @@ FORWARDED = [(0, 12.98, 79.94), (0, "Test Town B 2.75acre. Per acre 3.5crs"), (1
 def test_two_lands_and_two_locations_sent_together_get_one_each(db):
     chat(db, *FORWARDED)
     got = read(db, {**SMALL, "evidence": [1, 2, 3], "pin_message": 1, "map_link": LINK}, {**BIG, "evidence": [5]})  # what Gemini made of it
-    a, b = got["2.75acre"], got["40acre"]
+    a, b = got["2.75 acres"], got["40 acres"]
     assert (a.lat, a.lon, a.pin_url, a.pin_source) == (12.98, 79.94, "", "whatsapp_pin")
     assert (b.lat, b.lon, b.pin_url, b.pin_source) == (12.96, 79.97, LINK, "link") and not a.pin_options and not b.pin_options
 
@@ -69,7 +69,7 @@ def test_reading_the_chat_again_never_makes_a_second_lead(db):
     ids = {L.id for L in first.values()}
     again = read(db, {**SMALL, "evidence": [1, 2, 3], "pin_message": 1, "map_link": LINK}, {**BIG, "evidence": [3, 5], "map_link": LINK})
     assert {L.id for L in again.values()} == ids and db.query(Lead).count() == 2
-    assert again["2.75acre"].lat == 12.98 and again["40acre"].lat == 12.96
+    assert again["2.75 acres"].lat == 12.98 and again["40 acres"].lat == 12.96
 
 
 def test_an_older_wrong_location_is_corrected_not_doubled(db):
@@ -78,7 +78,7 @@ def test_an_older_wrong_location_is_corrected_not_doubled(db):
     db.add(Lead(id="old", contact=A, land_extent="2.75acre", extent_sqft=2.75 * 43560, land_details="Test Town B. Dry land. Single owner.", lat=12.96, lon=79.97, pin_url=LINK, evidence=ids[1:3]))
     db.commit()
     got = read(db, {**SMALL, "evidence": [1, 2, 3], "pin_message": 1, "map_link": LINK}, {**BIG, "evidence": [5]})
-    assert db.query(Lead).count() == 2 and got["2.75acre"].id == "old" and got["2.75acre"].lat == 12.98 and got["40acre"].lat == 12.96
+    assert db.query(Lead).count() == 2 and got["2.75 acres"].id == "old" and got["2.75 acres"].lat == 12.98 and got["40 acres"].lat == 12.96
 
 
 def test_when_the_order_cannot_be_known_a_person_chooses(db, client):
@@ -87,29 +87,29 @@ def test_when_the_order_cannot_be_known_a_person_chooses(db, client):
     for L in got.values():
         assert L.lat is None and [(o["lat"], o["url"]) for o in L.pin_options] == [(12.98, ""), (12.96, LINK)]
     lead_ec.tick()
-    d = client.get(f"/api/leads/{got['40acre'].id}").json()["lead"]
+    d = client.get(f"/api/leads/{got['40 acres'].id}").json()["lead"]
     assert d["ec_status"] == "no_pin" and d["ec_note"] == "2 locations were sent together: choose the right one" and len(d["pin_options"]) == 2
     d = client.patch(f"/api/leads/{d['id']}", json={"lat": 12.96, "lon": 79.97, "pin_url": LINK}).json()["lead"]
     assert (d["lat"], d["pin_options"], d["ec_status"]) == (12.96, [], "queued")
     again = read(db, {**SMALL, "evidence": [1, 3], "pin_message": 1}, {**BIG, "evidence": [2, 4], "map_link": LINK})
-    assert again["40acre"].lat == 12.96 and not again["40acre"].pin_options  # the choice stays
+    assert again["40 acres"].lat == 12.96 and not again["40 acres"].pin_options  # the choice stays
 
 
 def test_one_land_with_two_locations_is_asked_and_three_lands_keep_what_is_clear(db):
     chat(db, (0, 12.98, 79.94), (1, LINK), (2, "Test Town B 2.75acre"))
     got = read(db, {**SMALL, "evidence": [1, 2, 3], "pin_message": 1, "map_link": LINK})
-    assert got["2.75acre"].lat is None and len(got["2.75acre"].pin_options) == 2
+    assert got["2.75 acres"].lat is None and len(got["2.75 acres"].pin_options) == 2
 
 
 def test_a_link_inside_the_lands_own_message_stays_with_it(db):
     chat(db, (0, f"Test Town B 2.75acre single owner dry land near the lake {LINK2}"), (1, 12.98, 79.94), (2, LINK), (3, "Test Town. 40acre."))
     got = read(db, {**SMALL, "evidence": [1], "map_link": LINK2}, {**BIG, "evidence": [2, 4], "pin_message": 2})
-    assert got["2.75acre"].pin_url == LINK2 and got["2.75acre"].lat == 12.70
+    assert got["2.75 acres"].pin_url == LINK2 and got["2.75 acres"].lat == 12.70
 
 
 def test_a_pin_and_a_link_to_the_same_spot_are_one_location(db):
     chat(db, (0, 12.9601, 79.9701), (1, LINK), (2, "Test Town. 40acre."))
-    L = read(db, {**BIG, "evidence": [1, 2, 3], "pin_message": 1, "map_link": LINK})["40acre"]
+    L = read(db, {**BIG, "evidence": [1, 2, 3], "pin_message": 1, "map_link": LINK})["40 acres"]
     assert (L.lat, L.pin_url) == (12.9601, LINK) and not L.pin_options
 
 
@@ -117,7 +117,7 @@ def test_a_link_that_cannot_be_read_yet_goes_to_the_right_land_and_is_retried(db
     dead = "https://maps.app.goo.gl/noanswer"
     chat(db, (0, 12.98, 79.94), (0, "Test Town B 2.75acre"), (1, dead), (2, "Test Town. 40acre."))
     got = read(db, {**SMALL, "evidence": [1, 2, 3], "pin_message": 1, "map_link": dead}, {**BIG, "evidence": [4]})
-    assert got["40acre"].pin_url == dead and got["40acre"].lat is None and got["2.75acre"].pin_url == ""
+    assert got["40 acres"].pin_url == dead and got["40 acres"].lat is None and got["2.75 acres"].pin_url == ""
 
 
 def test_the_same_spot_with_another_size_is_another_land(db):
@@ -210,7 +210,7 @@ def test_the_last_messages_of_an_old_land_do_not_make_a_new_one(db):
     db.commit()
     rest = {**BIG, "land_details": "Another name", "extent_value": 40, "extent_text": "Total 40 acres", "price_text": "", "price_amount": None}
     again = read(db, {**rest, "evidence": [1, 2], "map_link": LINK}, {**SMALL, "evidence": [3]})
-    assert set(again) == {"45 acres", "2.75acre"} and again["45 acres"].id == first["45 acres"].id
+    assert set(again) == {"45 acres", "2.75 acres"} and again["45 acres"].id == first["45 acres"].id
     assert again["45 acres"].land_details == "Test Hill near the lake" and again["45 acres"].ask_per_sqft == first["45 acres"].ask_per_sqft
     db.add(WaMessage(key="new", contact=A, direction="in", ts=T0 + timedelta(seconds=9900), type="text", text="Test Hill: price now 4cr per acre", extract_status="pending"))
     db.commit()
@@ -223,7 +223,7 @@ def test_one_land_listed_twice_in_one_answer_is_one_lead(db):
     bare = {**SMALL, "land_details": "Sample property sketch", "extent_value": None, "extent_text": "", "price_amount": None, "price_text": "", "evidence": [1]}
     five = {**SMALL, "land_details": "5 acres", "extent_value": 5, "extent_text": "5 acres", "evidence": [2]}
     read(db, bare, dict(bare), {**five, "map_link": LINK}, {**five, "map_link": LINK2}, {**five, "map_link": LINK2})
-    assert sorted((L.land_extent, L.lat) for L in db.query(Lead) if L.lat) == [("5 acres", 12.70), ("5 acres", 12.96)] and db.query(Lead).count() == 3
+    assert sorted((L.land_extent, L.lat) for L in db.query(Lead) if L.lat) == [("5 acres", 12.70), ("5 acres", 12.96)] and db.query(Lead).count() == 2  # the sketch has no size and no price
 
 
 # ------------------------------------------------------------------ Maps links that show no exact spot

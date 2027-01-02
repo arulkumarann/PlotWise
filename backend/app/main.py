@@ -13,7 +13,7 @@ from . import auth
 from .config import ROOT, env
 from .db import init_db, session_scope
 from .routers import analyses, captchas, leads, meta, share, whatsapp
-from .services import lead_class, lead_log, lead_worker, pipeline, tnrera
+from .services import lead_class, lead_ec, lead_log, lead_worker, pipeline, tnrera
 
 
 def _recheck_old_classes() -> None:
@@ -40,12 +40,20 @@ def _city_registrations() -> None:
         logging.getLogger("plotwise.leads").warning("Reading the city registrations again failed", exc_info=True)
 
 
+def _names() -> None:
+    try:
+        lead_ec.name_by_land()
+    except Exception:  # noqa: BLE001 - only names: never keep the server from starting
+        logging.getLogger("plotwise.leads").warning("Renaming the analyses failed", exc_info=True)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     auth.check_startup()
     init_db()
     interrupted = pipeline.recover_after_restart()
     _city_registrations()
+    _names()
     _recheck_old_classes()
     pipeline.resume(interrupted)
     lead_worker.start()

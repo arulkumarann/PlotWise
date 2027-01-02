@@ -293,7 +293,7 @@ def test_start_makes_an_analysis_around_the_pin_with_nearby_layouts(db):
     db.expire_all()
     L = db.get(Lead, L.id)
     a = db.get(Analysis, L.analysis_id)
-    assert (a.subject_lat, a.subject_lon, a.status) == (12.9, 80.2, "preparing") and a.name == "Lead: Test"
+    assert (a.subject_lat, a.subject_lon, a.status) == (12.9, 80.2, "preparing") and a.name == "Lead: Test Nagar"
     lays = db.query(Layout).filter_by(analysis_id=a.id).order_by(Layout.sort).all()
     assert [l.rera_no for l in lays] == ["TN/Layout/0/2020", "TN/Layout/1/2020", "TN/Layout/2/2020"]  # nearest first
     assert all(l.source == "rera" and l.distance_km and l.provenance["rera_no"]["source"] == "rera" for l in lays)

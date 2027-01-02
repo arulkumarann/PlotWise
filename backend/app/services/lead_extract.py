@@ -21,7 +21,7 @@ from ..config import env
 from ..db import session_scope
 from ..models import Lead, LeadDeleted, WaContact, WaMessage, now
 from ..settings_schema import effective
-from . import gemini, lead_fields as F, lead_log, lead_places, maplink
+from . import gemini, lead_fields as F, lead_log, lead_places, lead_text, maplink
 
 _lock = threading.Lock()
 _FAIL: dict[str, float] = {}  # sender -> when the last attempt failed
@@ -35,9 +35,9 @@ HALT_S = 300
 _HALT_UNTIL = 0.0
 
 # fields the extractor fills; anything in lead.edited is left alone
-AUTO_FIELDS = ("mediator_name", "party_type", "deal_type", "land_extent", "land_details", "road_width", "frontage",
+AUTO_FIELDS = ("mediator_name", "party_type", "deal_type", "land_extent", "place", "land_details", "road_width", "frontage",
                "price_terms", "pin_url", "extent_sqft", "ask_per_sqft", "landowner_share_pct", "advance_inr", "lat", "lon", "pin_source")
-EDITABLE = ("mediator_name", "mobile", "party_type", "mode", "deal_type", "land_extent", "land_details", "road_width", "frontage",
+EDITABLE = ("mediator_name", "mobile", "party_type", "mode", "deal_type", "land_extent", "place", "land_details", "road_width", "frontage",
             "price_terms", "pin_url", "vc_remarks", "meeting_schedule", "notes", "extent_sqft", "ask_per_sqft",
             "landowner_share_pct", "advance_inr", "lat", "lon")
 
@@ -81,7 +81,10 @@ Find every DISTINCT piece of land the SENDER offers to SUBHAM. Ignore greetings,
 If nothing is offered, return {"sender": {"name": null, "is_owner": null}, "offers": []}.
 
 Rules:
+- Fill every field the chat answers. Look for it in ALL messages of the SENDER about that land, before and after the offer: the price, size, place, road width, frontage, advance or location often comes in a message of its own. List each of those messages in evidence.
 - Use only what the chat says. Never guess and never calculate: copy numbers as written and give the unit separately. Use null for anything not stated.
+- Write every text field in clean, correct English: fix spelling mistakes and short forms ("11 ACER DRY LAND" -> "11 acres, dry land", "frontege 40 feets" -> "40 feet"), translate Tamil, leave out emojis and greetings. Never change, add, drop or convert a number.
+- Place names: correct the spelling only when you are sure it is the same place ("Padapai" -> "Padappai"). Never replace a place by another one. When you are not sure, keep the name exactly as written.
 - One offer per distinct land. A later message that corrects a price or size, or gives a total area, a location or details without naming another place, belongs to the same offer. Messages from SUBHAM are questions or negotiation, so do not read his numbers as an offer.
 - Copy any Google Maps link exactly. A line like "[map pin 12.9, 80.1]" is a pin the sender dropped: give its message number in pin_message.
 - One location (map pin or Maps link) belongs to one land. Messages with the same time can be listed in the wrong order, so when several lands are sent together never give one land two different locations.
@@ -93,10 +96,11 @@ Return ONLY this JSON:
 {"sender": {"name": string|null, "is_owner": true|false|null},
  "offers": [{
    "evidence": [message numbers the facts come from],
-   "land_details": string|null,        // place, village, landmark, road name, any remark about the land (English, keep names as written)
+   "place": string|null,               // only the village or area the land is in, the most exact one the chat names, without district or state: "Padappai"
+   "land_details": string|null,        // the place again, landmark, road name, and every remark about the land (soil, approval, title, facing, distance)
    "extent_value": number|null, "extent_unit": "acre"|"cent"|"ground"|"sqft"|"sqyd"|"sqm"|"hectare"|null, "extent_text": string|null,
    "deal_type": "OR"|"JV"|null,        // OR = outright sale, JV = joint venture / development share
-   "price_text": string|null,          // the price, or ratio and advance, as the sender wrote it
+   "price_text": string|null,          // the price, or ratio and advance, with the sender's numbers and units: "1.40 crore per ground"
    "price_amount": number|null, "price_scale": "crore"|"lakh"|"thousand"|"rupee"|null,
    "price_basis": "per_acre"|"per_ground"|"per_cent"|"per_sqft"|"total"|null,
    "advance_amount": number|null, "advance_scale": "crore"|"lakh"|"thousand"|"rupee"|null,
@@ -131,32 +135,41 @@ def _trace(raw: dict[str, Any], by_no: dict[int, WaMessage]) -> list[WaMessage]:
     of them). Without it the same land would be stored a second time on the next reading."""
     quoted = [q for q in (_norm(_clean(raw.get(k))) for k in ("extent_text", "price_text", "land_details", "road_width_text", "frontage_text")) if len(q) > 2]
     best: tuple[int, Any] = (0, None)
+
+    def said(q: str, text: str) -> bool:
+        words = set(q.split())  # typos are fixed in what Gemini writes, so most of the words is enough
+        return bool(re.search(rf"(?<!\w){re.escape(q)}", text)) or len(words) > 2 and len(words & set(text.split())) >= 0.6 * len(words)
+
     for m in by_no.values():
         if m.direction == "in" and m.text:
             text = _norm(m.text)
-            score = sum(1 for q in quoted if re.search(rf"(?<!\w){re.escape(q)}", text))
+            score = sum(1 for q in quoted if said(q, text))
             if score and score >= best[0]:
                 best = (score, m)
     return [best[1]] if best[1] is not None else []
 
 
 def normalize(raw: dict[str, Any], by_no: dict[int, WaMessage], settings: dict[str, Any],
-              resolver: Callable[[str], tuple[Any, str, str]] = maplink.pin_for) -> dict[str, Any]:
+              resolver: Callable[[str], tuple[Any, str, str]] = maplink.pin_for,
+              known: Callable[[Any], set[str]] = lead_text.villages) -> dict[str, Any]:
+    """One offer of Gemini's answer -> the lead's fields. The units, prices and shares are worked out here, and a number or a place that is
+    not in the sender's messages is not taken over."""
+    source = "\n".join(m.text for m in by_no.values() if m.direction == "in" and m.text)
+    have = lead_text.numbers(source) | {v for v in (_num(raw.get(k)) for k in ("extent_value", "price_amount", "advance_amount", "landowner_share_pct")) if v is not None}
     ev_nos = [n for n in (raw.get("evidence") or []) if isinstance(n, int) and n in by_no]
     ev = [by_no[n] for n in ev_nos] or _trace(raw, by_no)
     out: dict[str, Any] = {"evidence_msgs": ev}
 
     # extent
     sq = F.extent_to_sqft(raw.get("extent_value"), raw.get("extent_unit"))
-    ext_text = _clean(raw.get("extent_text"))
-    if not ext_text and raw.get("extent_value") and raw.get("extent_unit"):
-        ext_text = f"{raw['extent_value']} {raw['extent_unit']}"
+    stated = F.unit_text(raw.get("extent_value"), raw.get("extent_unit"))
+    ext_text = F.tidy_extent(lead_text.typed(_clean(raw.get("extent_text")), have, stated)) or stated
     if sq is None and ext_text:
         sq = F.parse_extent(ext_text)
     out["land_extent"], out["extent_sqft"] = ext_text, sq
 
     # price / JV
-    price_text = _clean(raw.get("price_text"))
+    price_text = lead_text.typed(_clean(raw.get("price_text")), have, F.price_text(raw.get("price_amount"), raw.get("price_scale"), raw.get("price_basis")))
     deal = str(raw.get("deal_type") or "").upper()
     deal = deal if deal in ("OR", "JV") else ""
     ratio = F.parse_ratio(price_text)
@@ -173,9 +186,11 @@ def normalize(raw: dict[str, Any], by_no: dict[int, WaMessage], settings: dict[s
     out["ask_per_sqft"] = ask if deal != "JV" else None
     out["landowner_share_pct"] = F.landowner_share(ratio, str(settings.get("leads.jv_ratio_order", "ask")), raw.get("landowner_share_pct")) if deal == "JV" else None
 
-    out["land_details"] = _clean(raw.get("land_details"))
-    out["road_width"] = _clean(raw.get("road_width_text"))
-    out["frontage"] = _clean(raw.get("frontage_text"))
+    place, details = lead_text.right_places([_clean(raw.get("place")), _clean(raw.get("land_details"))], source, known)
+    out["place"] = lead_text.stated_place(place, source)[:120]
+    out["land_details"] = lead_text.typed_parts(details, have) or out["place"]
+    out["road_width"] = lead_text.typed(_clean(raw.get("road_width_text")), have)
+    out["frontage"] = lead_text.typed(_clean(raw.get("frontage_text")), have)
     out["confidence"] = _num(raw.get("confidence"))
 
     # pin: a WhatsApp map pin beats a link beats coordinates typed in the text
@@ -196,7 +211,20 @@ def normalize(raw: dict[str, Any], by_no: dict[int, WaMessage], settings: dict[s
         else:
             out["pin_url"] = link or used
     out["map_link"], out["pin_options"] = link, []
+    out["evidence_msgs"] = _with_sources(out, ev, by_no)
     return out
+
+
+def _with_sources(out: dict[str, Any], ev: list[WaMessage], by_no: dict[int, WaMessage]) -> list[WaMessage]:
+    """The messages of an offer, plus the one the size or the price stands in when Gemini forgot to name it. Only when it can be no other."""
+    got = list(ev)
+    for text in (out["land_extent"], out["price_terms"]):
+        want = lead_text.numbers(text)
+        if want and not want <= set().union(*(lead_text.numbers(m.text) for m in got if m.text)):
+            where = [m for m in by_no.values() if m.direction == "in" and m.text and want <= lead_text.numbers(m.text)]
+            if len(where) == 1:
+                got.append(where[0])
+    return got
 
 
 # ------------------------------------------------------------------ matching and merging
@@ -299,7 +327,7 @@ def _class_inputs(L: Lead) -> tuple:
 def upsert(db: Session, contact: str, n: dict[str, Any], settings: dict[str, Any], contact_row: WaContact | None,
            first_dir: str, total_msgs: int, taken: set[str] | None = None, shown: set[str] | None = None) -> tuple[Lead | None, bool]:
     """Store one offer. Returns (lead, created), or (None, False) when there is nothing to store: a lead you deleted that nobody has offered
-    again since, or the last few messages of a land stored long ago. `shown` = the messages Gemini saw (only the latest of a long chat)."""
+    again since, the last few messages of a land stored long ago, or a land without a size and without a price. `shown` = the messages Gemini saw (only the latest of a long chat)."""
     ev: list[WaMessage] = n.pop("evidence_msgs", [])
     leads = db.query(Lead).filter_by(contact=contact).order_by(Lead.created_at).all()
     ev_ids = [m.id for m in ev]
@@ -308,6 +336,8 @@ def upsert(db: Session, contact: str, n: dict[str, Any], settings: dict[str, Any
     if ev_ids and not (L is not None and whole(L)) and any(set(ev_ids) <= set(x.evidence or []) and not whole(x) for x in leads):
         return None, False  # nothing new, and its first message is too old to be shown: what is left would look like another, poorer offer
     created = L is None
+    if created and not _has_terms(n):
+        return None, False
     if created:
         gone = find_match(db.query(LeadDeleted).filter_by(contact=contact).all(), n, ev_ids)
         if gone is not None and not any(m.created_at > gone.deleted_at for m in ev):
@@ -352,6 +382,13 @@ def upsert(db: Session, contact: str, n: dict[str, Any], settings: dict[str, Any
 def _meaningful(n: dict[str, Any]) -> bool:
     """Skip an 'offer' with no land in it (Gemini sometimes lists a greeting)."""
     return bool(n.get("land_details") or n.get("land_extent") or n.get("pin_url") or n.get("lat") is not None or n.get("price_terms"))
+
+
+def _has_terms(n: dict[str, Any]) -> bool:
+    """The size or the price is known. Without both it is not an offer yet: no new lead is made from it. The chat is read again with the next
+    message, so the land becomes a lead as soon as one of them is sent, with the location and details that came before."""
+    price = n.get("ask_per_sqft") or n.get("landowner_share_pct") or n.get("advance_inr") or re.search(r"\d", n.get("price_terms") or "")
+    return bool(n.get("extent_sqft") or re.search(r"\d", n.get("land_extent") or "") or price)
 
 
 def pending_contacts(db: Session, quiet_s: float = 0) -> list[str]:
@@ -400,19 +437,20 @@ def _read_one(contact: str, resolver, ask) -> dict[str, Any]:
         ready.append(n)
     ready = once_each(ready)
     lead_places.settle(ready, by_no.values(), resolver)
-    new = upd = 0
+    new = upd = bare = 0
     with session_scope() as db:
         taken: set[str] = set()
         for n in surest_first(db.query(Lead).filter_by(contact=contact).all(), ready):
             L, created = upsert(db, contact, n, s, row, first_dir, total, taken, {m.id for m in by_no.values()})
             if L is None:
+                bare += 0 if _has_terms(n) else 1
                 continue
             db.flush()
             taken.add(L.id)
             new, upd = new + (1 if created else 0), upd + (0 if created else 1)
         if pending_ids:
             db.query(WaMessage).filter(WaMessage.id.in_(pending_ids)).update({"extract_status": "done"}, synchronize_session=False)
-    return {"label": label, "msgs": len(by_no), "new": new, "updated": upd, "pins": sum(1 for n in ready if n.get("lat") is not None),
+    return {"label": label, "msgs": len(by_no), "new": new, "updated": upd, "bare": bare, "pins": sum(1 for n in ready if n.get("lat") is not None),
             "unpinned_links": sum(1 for n in ready if n.get("lat") is None and n.get("pin_url"))}
 
 
@@ -487,12 +525,13 @@ def run(limit_contacts: int | None = None, resolver: Callable[[str], tuple[Any, 
                 stats["empty"] += 0 if (r["new"] or r["updated"]) else 1
                 LAST["done"] += 1
                 LAST["current"] = r["label"]
+            left = f". {r['bare']} land(s) left out: no size and no price yet" if r["bare"] else ""
             if r["new"] or r["updated"]:
                 bits = [f"{r['new']} new lead(s)" if r["new"] else "", f"{r['updated']} updated" if r["updated"] else ""]
                 pin = f", {r['pins']} with a pin" if r["pins"] else (f", map link could not be opened yet (will retry)" if r["unpinned_links"] else "")
-                lead_log.log("read", f"{r['label']}: {r['msgs']} messages -> " + ", ".join(b for b in bits if b) + pin, "ok")
+                lead_log.log("read", f"{r['label']}: {r['msgs']} messages -> " + ", ".join(b for b in bits if b) + pin + left, "ok")
             else:
-                lead_log.log("read", f"{r['label']}: {r['msgs']} messages -> no land offer", "info")
+                lead_log.log("read", f"{r['label']}: {r['msgs']} messages -> no land offer" + left, "info")
 
         with ThreadPoolExecutor(max_workers=parallel) as pool:
             for f in as_completed([pool.submit(work, c) for c in todo]):

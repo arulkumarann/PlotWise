@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, ArrowLeft, Archive, Download, ExternalLink, FileSpreadsheet, FileText, Globe, Lock, MapPin, Mic, Play, Repeat, RotateCcw, Sheet, Trash2 } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, Archive, Copy, Download, ExternalLink, FileSpreadsheet, FileText, Globe, Lock, MapPin, Mic, Play, Repeat, RotateCcw, Sheet, Trash2 } from 'lucide-react'
 import clsx from 'clsx'
 import { api, type Lead, type LeadMessage, type Needed, type Profit } from '../lib/api'
 import { crore, date, dayOf, dtime, gain, inr, num } from '../lib/format'
@@ -203,7 +203,7 @@ export default function LeadDetail() {
 
   return (
     <div className="grid gap-6">
-      {asking && <DeleteLeads names={[L.mediator_name || L.mobile || 'this lead']} analyses={A ? 1 : 0} busy={del.isPending} onCancel={() => setAsking(false)} onDelete={(w) => del.mutate(w)} />}
+      {asking && <DeleteLeads names={[L.title]} analyses={A ? 1 : 0} busy={del.isPending} onCancel={() => setAsking(false)} onDelete={(w) => del.mutate(w)} />}
       <div>
         <Link to="/app" className="mb-4 inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.2em] text-muted hover:text-brand"><ArrowLeft size={13} /> All leads</Link>
         <div className="flex flex-wrap items-start justify-between gap-4">
@@ -211,8 +211,12 @@ export default function LeadDetail() {
             <div className="mb-3 flex flex-wrap items-center gap-2"><ClassPill cls={L.lead_class} label={L.class_label} /><EcPill status={L.ec_status} />
               {L.repeat && <span className="chip !border-warn/40 !bg-warn/10 text-warn"><Repeat size={12} /> Sent {L.offer_count} times</span>}
               {L.archived && <span className="chip">Archived</span>}</div>
-            <h1 className="display text-5xl leading-[0.95] sm:text-6xl">{L.mediator_name || L.mobile || 'Lead'}</h1>
-            <p className="mt-2 text-muted">{L.mobile}{contact.book_name && contact.book_name !== L.mediator_name ? ` · saved as ${contact.book_name}` : ''}{contact.profile_name ? ` · WhatsApp name ${contact.profile_name}` : ''} · {L.mode || 'mode unknown'}</p>
+            <h1 className={clsx('display leading-[1.02]', L.title.length > 34 ? 'text-3xl sm:text-4xl' : 'text-4xl sm:text-5xl')}>{L.title}</h1>
+            <p className="mt-2 text-muted">{L.mediator_name && <><strong className="text-ink">{L.mediator_name}</strong> · </>}{L.mobile}{contact.book_name && contact.book_name !== L.mediator_name ? ` · saved as ${contact.book_name}` : ''}{contact.profile_name ? ` · WhatsApp name ${contact.profile_name}` : ''} · {L.mode || 'mode unknown'}</p>
+            {L.doubles.length > 0 && (
+              <p className="mt-3 inline-flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-warn/40 bg-warn/10 px-3 py-2 text-xs"><Copy size={13} className="shrink-0 text-warn" /><strong>Looks like the same land, sent by someone else:</strong>
+                {L.doubles.map((x) => <Link key={x.id} to={`/app/leads/${x.id}`} className="font-semibold text-brand underline">{x.from}{x.analysed ? ' (EC analysis is done there)' : ''}</Link>)}</p>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button className="btn btn-primary" disabled={!canRun || run.isPending} title={canRun ? '' : busy ? 'Already running' : 'Add the pin location first'} onClick={() => run.mutate(false)}>
@@ -289,7 +293,7 @@ export default function LeadDetail() {
                 {mine.length > 0 && (
                   <div className="mt-4 rounded-2xl border border-warn/30 bg-warn/[0.07] p-4"><p className="mb-3 text-sm font-semibold text-warn">{mine.length} CAPTCHA{mine.length > 1 ? 's' : ''} waiting for you</p><div className="max-w-[290px]"><CaptchaCard item={mine[0]} /></div></div>
                 )}
-                {nearest.length > 0 && <NearbyMap className="mt-5" lead={{ lat: L.lat, lon: L.lon, name: L.mediator_name || L.mobile || 'this lead' }} points={nearest.map((l) => ({ ...l, mark: marks[l.id] }))} dots={dots} active={spot} onPick={setSpot} />}
+                {nearest.length > 0 && <NearbyMap className="mt-5" lead={{ lat: L.lat, lon: L.lon, name: L.title }} points={nearest.map((l) => ({ ...l, mark: marks[l.id] }))} dots={dots} active={spot} onPick={setSpot} />}
                 {nearest.length > 0 && (
                   <div className="mt-5 overflow-x-auto">
                     <table className="w-full min-w-[680px] border-collapse">
@@ -333,6 +337,7 @@ export default function LeadDetail() {
               <label className="grid gap-1.5"><span className="label flex items-center gap-1.5">OR / JV{lk('deal_type') && <Lock size={10} className="text-brand" />}</span>
                 <select className="input" value={L.deal_type} onChange={(e) => sv('deal_type')(e.target.value)}><option value="">Not stated</option><option value="OR">OR: outright</option><option value="JV">JV: joint venture</option></select></label>
               <Field label="Land extent" value={L.land_extent} locked={lk('land_extent')} onSave={sv('land_extent')} placeholder="1.25 Acres" help={L.extent_sqft ? `= ${num(L.extent_sqft)} sqft` : undefined} />
+              <Field className="sm:col-span-2" label="Place (village or area)" value={L.place} locked={lk('place')} onSave={sv('place')} placeholder="Padappai" help={L.place ? undefined : 'Not filled yet: the title is taken from the land details.'} />
               <Field className="sm:col-span-2" label="Land details (place, landmark, road)" value={L.land_details} locked={lk('land_details')} onSave={sv('land_details')} multiline />
               <Field label="Road width" value={L.road_width} locked={lk('road_width')} onSave={sv('road_width')} />
               <Field label="Frontage" value={L.frontage} locked={lk('frontage')} onSave={sv('frontage')} />

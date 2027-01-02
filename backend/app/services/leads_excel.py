@@ -14,6 +14,7 @@ from openpyxl.utils import get_column_letter
 
 from ..models import Lead
 from .lead_class import ACRE, LABEL, label
+from .lead_doubles import who
 
 FILL = {"good": "A8E6A1", "mid": "FFE699", "avg": "F8CBAD", "bad": "F4A6A6", "": "E3E3E3"}  # green, yellow, orange, red, grey (not classified)
 CLASSES = ("good", "mid", "avg", "bad", "")
@@ -51,6 +52,7 @@ EXTRA: list[tuple[str, str, int]] = [
     ("HIGHEST LAND PRICE FOR 'BEST' (CR PER ACRE)", "max_cr", 18),
     ("EC ANALYSIS", "ec_text", 22),
     ("REPEAT OFFER", "repeat", 14),
+    ("SAME LAND ALSO FROM", "also_from", 22),
 ]
 EC_TEXT = {"none": "", "no_pin": "Waiting for a pin", "queued": "Ready to run", "preparing": "Preparing", "running": "Running",
            "review": "Done", "failed": "Needs attention"}
@@ -79,7 +81,7 @@ def _price_from(bench: dict[str, Any]) -> str:
     return ""
 
 
-def values(L: Lead, repeat_min: int = 2) -> dict[str, Any]:
+def values(L: Lead, repeat_min: int = 2, others: list[Any] | None = None) -> dict[str, Any]:
     bench = (L.class_metrics or {}).get("bench") or {}
     p = (L.class_metrics or {}).get("profit") or {}
     best = next((x["max_per_acre"] for x in p.get("levels") or [] if x["cls"] == "good"), None)
@@ -94,22 +96,23 @@ def values(L: Lead, repeat_min: int = 2) -> dict[str, Any]:
              max_cr=round(best / 1e7, 2) if best else "",
              plots=speed.get("plots") or "", sold_month=round(speed["each"], 1) if speed.get("each") else "", sell_months=speed.get("months") or "", profit_month=speed.get("per_month") or "",
              market=bench.get("market_ppsf") or "", price_from=_price_from(bench), ec_text=EC_TEXT.get(L.ec_status, ""),
-             repeat=f"Yes, {L.offer_count} times" if (L.offer_count or 1) >= repeat_min else "")
+             repeat=f"Yes, {L.offer_count} times" if (L.offer_count or 1) >= repeat_min else "", also_from=", ".join(who(o) for o in others or []))
     return v
 
 
-def sheet(leads: list[Lead], repeat_min: int = 2) -> dict[str, Any]:
+def sheet(leads: list[Lead], repeat_min: int = 2, doubles: dict[str, list[Any]] | None = None) -> dict[str, Any]:
+    """`doubles`: lead id -> the leads of other people about the same land (lead_doubles)."""
     cols = [{"label": h, "key": a, "width": w} for h, a, w in TEMPLATE + EXTRA]
     rows = []
     for L in leads:
-        v = values(L, repeat_min)
+        v = values(L, repeat_min, (doubles or {}).get(L.id))
         rows.append({"id": L.id, "cls": L.lead_class, "fill": FILL.get(L.lead_class, FILL[""]), "cells": [v[c["key"]] for c in cols],
                      "analysis_id": L.analysis_id})
     return {"columns": cols, "rows": rows, "legend": [{"cls": k, "label": LABEL[k], "fill": FILL[k]} for k in CLASSES]}
 
 
-def build(leads: list[Lead], repeat_min: int = 2) -> bytes:
-    data = sheet(leads, repeat_min)
+def build(leads: list[Lead], repeat_min: int = 2, doubles: dict[str, list[Any]] | None = None) -> bytes:
+    data = sheet(leads, repeat_min, doubles)
     wb = Workbook()
     ws = wb.active
     ws.title = "Leads"

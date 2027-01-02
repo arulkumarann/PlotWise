@@ -232,8 +232,8 @@ def test_media_pins_and_ec_steps_write_lines(db):
     lead_ec.resolve_pins(lambda u: (None, u, "Could not open the link (ConnectError)"), now_s=1.0)
     lead_ec.resolve_pins(lambda u: (Pin(12.9, 80.2, "link", True), u, ""), now_s=1.0 + lead_ec.PIN_RETRY_S + 1)
     got = [m for k, _, m in lines(db, "pin")]
-    assert got[0].startswith("Pin Test: map link could not be read: Could not open the link (ConnectError). Will try again in 20 min")
-    assert got[1] == "Pin Test: map link opened, pin saved (12.9000, 80.2000)"
+    assert got[0].startswith("Land without details (Pin Test): map link could not be read: Could not open the link (ConnectError). Will try again in 20 min")
+    assert got[1] == "Land without details (Pin Test): map link opened, pin saved (12.9000, 80.2000)"
 
     db.add(Analysis(id="a77", name="x", status="review", area_price={"listings": [{"ppsf": 20000, "sqft": s, "total": None, "place": "X", "site": "olx.in", "url": "u"} for s in (1000, 1100, 1200)], "at": "2026-12-27"}))
     db.add(Layout(analysis_id="a77", project_name="N", role="peer", metrics={"ppsf": {"2026-Q3": 20000}, "units": {"2026-Q3": 9}, "last_sale": "2026-11-01", "total_sold": 9}))
@@ -241,7 +241,7 @@ def test_media_pins_and_ec_steps_write_lines(db):
     L.analysis_id, L.ec_status, L.deal_type, L.ask_per_sqft = "a77", "running", "OR", 2000
     db.commit()
     lead_ec.tick(explain=lambda p, m: "Cheap.")
-    assert any(k == "ec" and lv == "ok" and m.startswith("Pin Test: EC analysis finished, class Best") for k, lv, m in lines(db))
+    assert any(k == "ec" and lv == "ok" and m.startswith("Land without details (Pin Test): EC analysis finished, class Best") for k, lv, m in lines(db))
     L = db.query(Lead).one()
     L.analysis_id, L.ec_status, L.lat, L.lon = "", "queued", 17.59, 78.52
     db.commit()

@@ -62,7 +62,7 @@ def test_offer_becomes_a_lead_with_numbers_worked_out_in_code(db):
     assert L.contact == A and L.mobile == "9000000011"
     assert L.mediator_name == "N S KUMAR TEST"  # the name in Subham's phone book wins
     assert L.mode == "Inbound" and L.party_type == "Mediator" and L.deal_type == "OR"
-    assert L.extent_sqft == 54450.0 and L.land_extent == "1.25 Acres"
+    assert L.extent_sqft == 54450.0 and L.land_extent == "1.25 acres"
     assert L.ask_per_sqft == pytest.approx(1.4e7 / 2400, rel=1e-4)  # 1.40 crore per ground, never computed by the model
     assert (L.lat, L.lon, L.pin_source) == (12.9501, 80.2002, "whatsapp_pin")
     assert L.road_width == "40 feet" and L.frontage == "175 feet" and L.offer_count == 1
@@ -124,7 +124,7 @@ def test_two_different_lands_from_one_sender_are_two_leads(db):
 
 
 def test_a_person_edit_is_never_overwritten(db):
-    msg(db, A, 1, "1.25 acres Pallikaranai per ground 1.4 cr")
+    msg(db, A, 1, "1.25 acres Pallikaranai per ground 1.4 cr, frontage 175 feet")
     X.run(ask=fake({"sender": {"name": "K"}, "offers": [{**OR_OFFER["offers"][0], "evidence": [1], "pin_message": None}]}), resolver=no_pin)
     L = db.query(Lead).one()
     L.road_width, L.land_details, L.edited = "my 60 ft", "typed by hand", ["road_width", "land_details"]

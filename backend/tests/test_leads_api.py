@@ -165,13 +165,13 @@ def test_excel_one_has_the_clients_columns_and_colours_each_row(client):
                          "IF OUTRIGHT WHATS THE PRICE ? AND IF J.V RATIO/ADVANCE ?", "PIN LOCATION", "VC REMARKS", "MEETING SCHEDULE"]
     assert head[13:] == ["LEAD CLASS", "WHY", "PROFIT %", "PLOTS FROM THIS LAND", "PLOTS SOLD PER MONTH BY A NEARBY LAYOUT (AVERAGE)", "MONTHS TO SELL ALL PLOTS", "PROFIT % PER MONTH",
                          "TOTAL COST (INR PER SQFT OF PLOT)", "NEARBY PLOT PRICE (INR PER SQFT)", "PRICE FROM",
-                         "LAND PRICE ASKED (INR PER SQFT)", "LAND PRICE ASKED (CR PER ACRE)", "HIGHEST LAND PRICE FOR 'BEST' (CR PER ACRE)", "EC ANALYSIS", "REPEAT OFFER"]
+                         "LAND PRICE ASKED (INR PER SQFT)", "LAND PRICE ASKED (CR PER ACRE)", "HIGHEST LAND PRICE FOR 'BEST' (CR PER ACRE)", "EC ANALYSIS", "REPEAT OFFER", "SAME LAND ALSO FROM"]
     by = {ws.cell(row=r_, column=1).value: r_ for r_ in range(2, ws.max_row + 1)}
     fills = {n: ws.cell(row=by[n], column=3).fill.fgColor.rgb[-6:] for n in by}
     assert fills == {"Test Kumar": "A8E6A1", "Second": "F4A6A6", "Third": "E3E3E3"}  # green, red, grey
     kumar, second = by["Test Kumar"], by["Second"]
     at = lambda r_, name: ws.cell(row=r_, column=head.index(name) + 1).value  # noqa: E731
-    assert [at(kumar, n) for n in head[13:]] == ["Best", "Cheap.", 94.7, None, None, None, None, 10273, 20000, "Websites (7 adverts)", 5833, 25.41, 33.37, "Done", "Yes, 2 times"]
+    assert [at(kumar, n) for n in head[13:]] == ["Best", "Cheap.", 94.7, None, None, None, None, 10273, 20000, "Websites (7 adverts)", 5833, 25.41, 33.37, "Done", "Yes, 2 times", "Second, Third"]
     assert ws.cell(row=kumar, column=11).value.startswith("https://www.google.com/maps?q=12.9")  # a pin without a link still opens on the map
     assert at(second, "LAND PRICE ASKED (INR PER SQFT)") == 3600  # JV: the implied price (36% of 10,000)
     assert at(second, "PROFIT %") is None and at(second, "LEAD CLASS") == "Not feasible" and at(by["Third"], "LEAD CLASS") == "Not classified"
@@ -182,7 +182,7 @@ def test_the_website_shows_the_same_rows_as_the_download(client):
     mk(lead_class="mid")
     mk(contact="919000000032", mediator_name="Second", lead_class="good")
     p = client.get("/api/leads/preview").json()
-    assert [c["label"] for c in p["columns"]][:2] == ["MEDIATOR NAME", "MOBILE NUMBER"] and len(p["columns"]) == 28
+    assert [c["label"] for c in p["columns"]][:2] == ["MEDIATOR NAME", "MOBILE NUMBER"] and len(p["columns"]) == 29
     assert {r["cells"][0]: (r["cls"], r["fill"]) for r in p["rows"]} == {"Test Kumar": ("mid", "FFE699"), "Second": ("good", "A8E6A1")}
     assert [x["label"] for x in p["legend"]] == ["Best", "Economical", "Average", "Not feasible", "Not classified"]
     only = client.get("/api/leads/preview", params={"cls": "good"}).json()

@@ -143,6 +143,9 @@ export interface NearbyItem {
 export interface NearbyList { from_year: number; radius_km: number; max: number; min_plots: number; total: number; new: number; rows: NearbyItem[]; unplaced: NearbyItem[]; unplaced_total: number }
 export type EcStatus = 'none' | 'no_pin' | 'queued' | 'preparing' | 'running' | 'review' | 'failed'
 export interface Lead {
+  title: string  // the land: size and place
+  place: string
+  doubles: { id: string; title: string; from: string; analysed: boolean }[]  // the same land sent by other people
   id: string; contact: string; created_at: string; updated_at: string; first_msg_at: string | null; last_msg_at: string | null
   mediator_name: string; mobile: string; party_type: string; mode: string; deal_type: string; land_extent: string; land_details: string
   road_width: string; frontage: string; price_terms: string; pin_url: string; vc_remarks: string; meeting_schedule: string; notes: string

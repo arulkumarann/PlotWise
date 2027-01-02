@@ -7,7 +7,7 @@ from ..db import session_scope
 from ..models import Analysis, ECEntry, Layout, Lead
 from ..settings_schema import effective
 from .excel_export import build_final
-from . import lead_class
+from . import lead_class, lead_text
 from .leads_excel import FILL
 
 _ORDER = {"good": 0, "mid": 1, "avg": 2, "bad": 3}
@@ -29,10 +29,10 @@ def analysed(db: Session) -> list[tuple[Lead, Analysis, list[Layout]]]:
 
 
 def label(i: int, L: Lead) -> str:
-    """The band above a lead's layouts: who, where, how much, and the class."""
+    """The band above a lead's layouts: the land, who sent it, how much, and the class."""
     bench = (L.class_metrics or {}).get("bench") or {}
     place = " ".join((L.land_details or "").split())
-    bits = [L.mediator_name or "Lead", L.mobile, place[:90] + ("..." if len(place) > 90 else ""), L.land_extent]
+    bits = [lead_text.title(L), L.mediator_name, L.mobile, place[:90] + ("..." if len(place) > 90 else "")]
     if L.deal_type != "JV" and L.ask_per_sqft:
         bits.append(f"asks INR {round(L.ask_per_sqft):,} per sqft")
     if bench.get("market_ppsf"):
@@ -52,7 +52,7 @@ def build() -> bytes:
     with session_scope() as db:
         groups, sales = [], {}
         for i, (L, a, lays) in enumerate(analysed(db), 1):
-            groups.append({"label": label(i, L), "short": f"{i}. {L.mediator_name or L.mobile or 'Lead'}", "lat": a.subject_lat, "lon": a.subject_lon, "fill": FILL.get(L.lead_class, FILL[""]), "layouts": lays,
+            groups.append({"label": label(i, L), "short": f"{i}. {lead_text.title(L)}", "lat": a.subject_lat, "lon": a.subject_lon, "fill": FILL.get(L.lead_class, FILL[""]), "layouts": lays,
                            "pace": (L.class_metrics or {}).get("pace")})
             for e in db.query(ECEntry).filter_by(analysis_id=a.id, is_first_sale=True).all():
                 sales.setdefault(e.layout_id, []).append(e)
