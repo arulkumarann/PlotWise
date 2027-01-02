@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { MessageSquareText, AlertTriangle, ArrowLeft, Archive, Copy, Download, ExternalLink, FileSpreadsheet, FileText, Globe, Lock, MapPin, Mic, Play, Repeat, RotateCcw, Sheet, Trash2 } from 'lucide-react'
 import clsx from 'clsx'
 import { api, type Lead, type LeadMessage, type Needed, type Profit } from '../lib/api'
-import { crore, date, dayOf, dtime, gain, inr, num } from '../lib/format'
+import { aboutKm, crore, date, dayOf, dtime, gain, inr, num } from '../lib/format'
 import { CLASS, LEVELS, leftOut, mapsUrl } from '../lib/leads'
 import { chatStart } from '../lib/chat'
 import { useCaptchas } from '../lib/hooks'
@@ -15,7 +15,7 @@ import { ProblemList } from '../components/Problems'
 import { WorkbookView } from '../components/WorkbookView'
 import { DeleteFromLead, WebPriceList, type DeleteWhat } from '../components/leads/dialogs'
 import { LandMonths, NearbyMonths } from '../components/leads/Monthly'
-import { NearbyLayouts } from '../components/leads/NearbyLayouts'
+import { NearbyLayouts, OtherLayouts } from '../components/leads/NearbyLayouts'
 import { LocationLink, Mark, NearbyMap } from '../components/NearbyMap'
 import { marksOf } from '../lib/map'
 import { ProgressBar, Spinner, useToast } from '../components/ui'
@@ -317,9 +317,9 @@ export default function LeadDetail() {
                       <tbody>
                         {nearest.map((l) => (
                           <tr key={l.id} onMouseEnter={() => setSpot(l.id)} onMouseLeave={() => setSpot(null)} className={clsx('transition', spot === l.id && 'bg-brand/10')}>
-                            <td className="td"><div className="flex items-start gap-2.5"><Mark on={spot === l.id}>{marks[l.id]}</Mark><div className="min-w-0"><p className="font-semibold">{l.name}</p><p className="text-[11px] text-muted">{l.developer}</p></div></div></td>
-                            <td className="td whitespace-nowrap">{l.distance_km != null && <p className="font-mono">{l.distance_km} km</p>}<LocationLink lat={l.lat} lon={l.lon} name={l.name} children="Map" /></td><td className="td whitespace-nowrap font-mono text-xs">{date(l.registered)}</td><td className="td font-mono">{num(l.units)}</td>
-                            <td className="td font-mono" title={leftOut(l.left_out) || undefined}>{l.sold == null ? <span className="font-sans text-xs text-warn">{l.no_portal_data ? 'No EC data on the portal' : 'No EC yet'}</span> : num(l.sold)}{l.unsure && <span className="block font-sans text-[10px] text-warn">not sure</span>}</td><td className="td font-mono">{num(l.per_month, 1)}</td>
+                            <td className="td"><div className="flex items-start gap-2.5"><Mark on={spot === l.id}>{marks[l.id]}</Mark><div className="min-w-0"><p className="font-semibold">{l.name}</p><p className="text-[11px] text-muted">{l.developer}</p>{l.other && <p className="text-[11px] text-warn">Not in TNRERA · from {l.other === 'cmda' ? 'CMDA' : 'websites'}</p>}</div></div></td>
+                            <td className="td whitespace-nowrap">{l.distance_km != null && <p className="font-mono">{l.other ? aboutKm(l.distance_km, l.about_km) : `${l.distance_km} km`}</p>}<LocationLink lat={l.lat} lon={l.lon} name={l.name} children="Map" /></td><td className="td whitespace-nowrap font-mono text-xs">{l.year ?? date(l.registered)}</td><td className="td font-mono">{num(l.units)}</td>
+                            <td className="td font-mono" title={leftOut(l.left_out) || undefined}>{l.sold == null ? <span className="font-sans text-xs text-warn">{l.price_only ? 'Price only' : l.no_portal_data ? 'No EC data on the portal' : 'No EC yet'}</span> : num(l.sold)}{l.unsure && <span className="block font-sans text-[10px] text-warn">not sure</span>}</td><td className="td font-mono">{num(l.per_month, 1)}</td>
                             <td className="td whitespace-nowrap font-mono">{l.current_bsp || '–'}</td><td className="td whitespace-nowrap font-mono text-xs">{l.last_sale ?? '–'}</td></tr>
                         ))}
                       </tbody>
@@ -337,6 +337,7 @@ export default function LeadDetail() {
           </section>
 
           {around.data && <NearbyLayouts data={around.data} analysed={!!A && !busy} />}
+          {around.data && <OtherLayouts data={around.data} />}
         </div>
 
         {/* ----------------------------------------------------------- the lead sheet row (editable) + chat */}

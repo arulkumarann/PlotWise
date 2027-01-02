@@ -99,13 +99,13 @@ def data_status():
 
 @router.post("/data/{kind}/sync")
 def start_sync(kind: str):
-    if kind not in ("rera", "geo"):
+    fn = {"rera": lambda _ev: pipeline.sync_rera(), "geo": lambda _ev: pipeline.sync_geo(), "cmda": pipeline.sync_cmda}.get(kind)
+    if fn is None:
         raise HTTPException(404, "Unknown data source")
-    fn = pipeline.sync_rera if kind == "rera" else pipeline.sync_geo
 
-    def job(_ev):
+    def job(ev):
         try:
-            fn()
+            fn(ev)
         except Exception:  # noqa: BLE001  (state is kept in SYNC)
             pass
 

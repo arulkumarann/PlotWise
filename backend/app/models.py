@@ -63,7 +63,7 @@ class Layout(Base):
     role: Mapped[str] = mapped_column(String(10), default="peer")  # peer | subject
     sort: Mapped[int] = mapped_column(Integer, default=0)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
-    source: Mapped[str] = mapped_column(String(16), default="manual")  # manual | rera | gemini
+    source: Mapped[str] = mapped_column(String(16), default="manual")  # manual | rera | gemini | cmda | web
     status: Mapped[str] = mapped_column(String(16), default="new")
 
     # --- Excel columns B..R (all editable in the UI) ---
@@ -93,6 +93,7 @@ class Layout(Base):
     taluk: Mapped[str] = mapped_column(String(120), default="")
     district: Mapped[str] = mapped_column(String(120), default="")
     rera_no: Mapped[str] = mapped_column(String(80), default="")
+    other_key: Mapped[str] = mapped_column(String(200), default="")  # a layout that is not on TNRERA's list (OtherLayout)
     survey_numbers: Mapped[list[str]] = mapped_column(JSON, default=list)
 
     # EC search plan: [{zone,district,sro,village,surveys:[...],confidence,note}]
@@ -243,6 +244,50 @@ class ReraProject(Base):
     status: Mapped[str] = mapped_column(String(60), default="")
     completion_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     description: Mapped[str] = mapped_column(Text, default="")
+
+
+class OtherLayout(Base):
+    """A layout that is not on TNRERA's list: approved by CMDA (the planning authority for Chennai), or named on property websites.
+    See services/others.py. `rera_no` is set when it turned out to be on TNRERA's list after all; it is then not used from here."""
+
+    __tablename__ = "other_layouts"
+
+    key: Mapped[str] = mapped_column(String(200), primary_key=True)  # 'cmda:20/2024', 'web:senthil garden:gerugambakkam'
+    source: Mapped[str] = mapped_column(String(10), index=True)  # cmda | web
+    no: Mapped[str] = mapped_column(String(80), default="")  # CMDA's approval or file number
+    name: Mapped[str] = mapped_column(String(200), default="")
+    developer: Mapped[str] = mapped_column(String(200), default="")
+    year: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    approved: Mapped[date | None] = mapped_column(Date, nullable=True)
+    body: Mapped[str] = mapped_column(String(120), default="")  # the local body CMDA names, such as 'Kundrathur PU'
+    village: Mapped[str] = mapped_column(String(160), default="")
+    taluk: Mapped[str] = mapped_column(String(160), default="")
+    district: Mapped[str] = mapped_column(String(160), default="")
+    plots: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    extent_sqft: Mapped[float | None] = mapped_column(Float, nullable=True)
+    survey_numbers: Mapped[list[str]] = mapped_column(JSON, default=list)
+    inside: Mapped[bool] = mapped_column(Boolean, default=False)  # only divides plots of a layout approved before
+    lat: Mapped[float | None] = mapped_column(Float, nullable=True)  # worked out from TNRERA's layouts of the same village
+    lon: Mapped[float | None] = mapped_column(Float, nullable=True)
+    about_km: Mapped[float | None] = mapped_column(Float, nullable=True)  # how far off that position may be
+    rera_no: Mapped[str] = mapped_column(String(80), default="")
+    same_as: Mapped[str] = mapped_column(String(200), default="")  # the same layout under another key
+    seen: Mapped[int] = mapped_column(Integer, default=0)  # on how many websites its name stands
+    url: Mapped[str] = mapped_column(Text, default="")
+    urls: Mapped[list[str]] = mapped_column(JSON, default=list)
+    tries: Mapped[int] = mapped_column(Integer, default=0)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class VillageSearch(Base):
+    """When the websites were last searched for layouts of a village."""
+
+    __tablename__ = "village_searches"
+
+    key: Mapped[str] = mapped_column(String(200), primary_key=True)
+    village: Mapped[str] = mapped_column(String(160), default="")
+    found: Mapped[int] = mapped_column(Integer, default=0)
+    at: Mapped[datetime] = mapped_column(DateTime, default=now)
 
 
 # ---------------------------------------------------------------- WhatsApp receiver (Phase 1)

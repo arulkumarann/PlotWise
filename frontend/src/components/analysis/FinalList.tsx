@@ -26,7 +26,7 @@ const COLS: Col[] = [
   { key: 'launch_date', label: 'Launch date', type: 'date', w: 130, align: 'center' },
   { key: 'completion_date', label: 'Completion', type: 'date', w: 130, align: 'center' },
 ]
-const DOT: Record<string, string> = { user: 'bg-brand', rera: 'bg-ok', web: 'bg-[#ec4899]', gemini: 'bg-[#a855f7]', derived: 'bg-warn', tngis: 'bg-[#14b8a6]' }
+const DOT: Record<string, string> = { user: 'bg-brand', rera: 'bg-ok', web: 'bg-[#ec4899]', gemini: 'bg-[#a855f7]', derived: 'bg-warn', tngis: 'bg-[#14b8a6]', cmda: 'bg-[#14b8a6]', found: 'bg-[#ec4899]' }
 
 export function FinalList({ detail }: { detail: Detail }) {
   const patch = useLayoutPatch(detail.analysis.id)

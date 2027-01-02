@@ -62,6 +62,11 @@ extent and plottable area; listing sites for prices) › Gemini's own knowledge 
 Your edits always win. If sources disagree (e.g. 48 vs 50 plots) both are kept in the layout notes. Guideline values are never used as prices.
 Web research costs Jina tokens (~10k per search plus pages read); results are cached for 6 hours.
 
+**Layouts that are not in TNRERA** (`services/others.py`, leads only): CMDA's approved plans (read by itself, about 1,600 since 2020, with survey
+numbers, so an EC) and the developments that property websites name in the nearest villages (price only, unless a page gives a survey number).
+Each one is checked against TNRERA's list by survey number, plots and name; in doubt it counts as registered. They have no exact map point: the
+place comes from the village and the nearest survey numbers, so the distance is "about". Settings, Nearby layouts: how many join (0 = none).
+
 ### What counts as a sale
 By default a document is an absorbed unit when it is a **sale deed of a plot** whose seller is the layout's developer
 (identified as the people who appear as sellers across the plot sales). Resales between individuals, mortgages and gifts are excluded.

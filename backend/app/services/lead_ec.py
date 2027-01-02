@@ -15,7 +15,7 @@ from ..progress import emit
 from ..settings_schema import effective
 import time
 
-from . import ec_gaps, lead_class, lead_log, lead_text, maplink, pipeline, tnrera
+from . import ec_gaps, lead_class, lead_log, lead_text, maplink, others, pipeline, tnrera
 
 # ec_status values: none (no pin yet) is shown as no_pin
 ACTIVE = ("preparing", "running")
@@ -67,15 +67,9 @@ def add_missing(db, a: Analysis, s: dict[str, Any]) -> int:
         lay = _new_layout(a.id, 0, d, p)
         db.add(lay)
         lays.append(lay)
-    order_by_distance(lays)
+    others.order_by_distance(lays)
     db.flush()
     return len(new)
-
-
-def order_by_distance(lays: list[Layout]) -> None:
-    """The subject land first, then the layouts from the nearest to the farthest (those without a location last)."""
-    for i, l in enumerate(sorted(lays, key=lambda l: (l.role != "subject", l.distance_km is None, l.distance_km or 0.0, l.sort))):
-        l.sort = i
 
 
 def start_ec(lead_id: str, start_job: Callable[[str, Callable], bool] | None = None, fresh: bool = False) -> tuple[bool, str]:
@@ -135,7 +129,7 @@ def _start_ec(lead_id: str, start_job: Callable[[str, Callable], bool] | None = 
         radius = float(s["layouts.default_radius_km"])
         rows, picks = tnrera.pick(db, L.lat, L.lon, radius, s)
         chosen = [(d, p) for d, p in rows if p.reg_no in picks]
-        if not chosen:
+        if not chosen and not (int(s["nearby.max_other"]) > 0 and others.nearby(db, L.lat, L.lon, radius, s)):
             L.ec_status = "failed"
             L.ec_note = (f"No registered layouts within {radius:g} km passed the rules in Settings, "
                          "Nearby layouts. Widen the radius or relax the rules, then try again")

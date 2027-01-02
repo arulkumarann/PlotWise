@@ -270,8 +270,9 @@ def _months_sheet(wb: Workbook, shown: list[tuple[dict[str, Any], list[Any], dic
             m = l.metrics or {}
             known = bool(m) and not m.get("no_data")
             units = m.get("months") or {}
-            sold = "No EC yet" if not known else f"{m.get('total_sold', 0)} (not sure)" if m.get("unsure") else m.get("total_sold", 0)
-            vals = ([_lead_name(g)] if combined else []) + [letter.get(l.id, ""), l.project_name, getattr(l, "distance_km", None), date.fromisoformat(m["since"]) if m.get("since") else l.launch_date, l.launched_units,
+            other = bool(getattr(l, "other_key", ""))  # not on TNRERA's list (others.py)
+            sold = "Price only" if other and not l.survey_numbers else "No EC yet" if not known else f"{m.get('total_sold', 0)} (not sure)" if m.get("unsure") else m.get("total_sold", 0)
+            vals = ([_lead_name(g)] if combined else []) + [letter.get(l.id, ""), l.project_name + (" (not in TNRERA)" if other else ""), getattr(l, "distance_km", None), date.fromisoformat(m["since"]) if m.get("since") else l.launch_date, l.launched_units,
                                                              sold, speed["per_layout"].get(l.id)]
             vals += [units.get(month_from(x)) for x in months]
             for i, v in enumerate(vals, start=1):

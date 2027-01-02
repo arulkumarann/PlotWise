@@ -111,8 +111,8 @@ export interface SettingSpec {
 export interface Meta {
   stages: StageDef[]
   env: { gemini: boolean; tngis_credentials: boolean; tngis_calibrated: boolean; web_providers: string[]; web_active: string; gemini_grounding: 'ok' | 'quota' }
-  counts: { rera: number; geo: number }
-  sync: Record<'rera' | 'geo', { running: boolean; message: string; updated: string | null; error: string }>
+  counts: { rera: number; geo: number; cmda: number; cmda_left: number; other: number; web: number }
+  sync: Record<'rera' | 'geo' | 'cmda', { running: boolean; message: string; updated: string | null; error: string }>
 }
 export interface ReraItem {
   reg_no: string; project_name: string; developer: string; village: string; taluk: string; district: string
@@ -143,7 +143,9 @@ export interface NearbyItem {
   reg_no: string; name: string; developer: string; plots: number | null; registered: string | null; village: string; distance_km: number | null
   lat: number | null; lon: number | null; mark: string; state: 'in' | 'new' | ''
 }
-export interface NearbyList { from_year: number; radius_km: number; max: number; min_plots: number; total: number; new: number; rows: NearbyItem[]; unplaced: NearbyItem[]; unplaced_total: number }
+/** A layout that is not on TNRERA's list: approved by CMDA, or named on websites. Its place on the map is about right. */
+export interface OtherItem extends NearbyItem { source: 'cmda' | 'web'; url: string; about_km: number | null; year: number | null; surveys: number }
+export interface NearbyList { max_other: number; others: OtherItem[]; others_total: number; from_year: number; radius_km: number; max: number; min_plots: number; total: number; new: number; rows: NearbyItem[]; unplaced: NearbyItem[]; unplaced_total: number }
 export type EcStatus = 'none' | 'no_pin' | 'queued' | 'preparing' | 'running' | 'review' | 'failed'
 export interface Lead {
   title: string  // the name of the area, without numbers
@@ -189,7 +191,7 @@ export interface LeadDetail {
   facts: string[]
   analysis: null | {
     id: string; name: string; status: string; stage: string; progress: number; error: string; radius_km: number; running: boolean
-    layouts: { id: string; name: string; developer: string; distance_km: number | null; units: number | null; registered: string | null; sold: number | null; unsure: boolean; left_out: LeftOut; per_month: number | null; current_bsp: string; last_sale: string | null; role: string; lat: number | null; lon: number | null; problems?: Problem[]; gaps?: Gap[]; no_portal_data?: boolean }[]
+    layouts: { id: string; name: string; developer: string; distance_km: number | null; units: number | null; registered: string | null; sold: number | null; unsure: boolean; left_out: LeftOut; per_month: number | null; current_bsp: string; last_sale: string | null; role: string; lat: number | null; lon: number | null; problems?: Problem[]; gaps?: Gap[]; no_portal_data?: boolean; other?: 'cmda' | 'web' | ''; price_only?: boolean; about_km?: number | null; year?: number | null }[]
     monthly: Monthly
   }
   contact: { wa_id: string; profile_name: string; book_name: string }
@@ -226,7 +228,7 @@ export const api = {
   saveSettings: (v: Record<string, unknown>) => req<{ schema: SettingSpec[]; values: Record<string, unknown>; rechecked?: number }>('/api/settings', { method: 'PUT', body: body(v) }),
   resetSettings: () => req<{ schema: SettingSpec[]; values: Record<string, unknown>; rechecked?: number }>('/api/settings/reset', { method: 'POST' }),
   dataStatus: () => req<Pick<Meta, 'counts' | 'sync'>>('/api/data/status'),
-  startSync: (kind: 'rera' | 'geo') => req<{ ok: boolean }>(`/api/data/${kind}/sync`, { method: 'POST' }),
+  startSync: (kind: 'rera' | 'geo' | 'cmda') => req<{ ok: boolean }>(`/api/data/${kind}/sync`, { method: 'POST' }),
 
   analyses: () => req<Analysis[]>('/api/analyses'),
   analysis: (id: string) => req<Detail>(`/api/analyses/${id}`),

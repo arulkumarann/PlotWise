@@ -45,8 +45,8 @@ def places_near(layouts: list[Any], limit: int = 3, skip: list[dict[str, Any]] |
     out: list[dict[str, Any]] = []
     done = {p["village"].lower() for p in skip or []}
     for l in sorted((x for x in layouts if x.village), key=lambda x: (x.distance_km is None, x.distance_km or 0)):
-        v = re.sub(r"\s*[\"'‘’“”]\s*[A-Za-z]\s*[\"'‘’“”]\s*$", "", websearch.clean_place(l.village))  # "Sriperumbudur ‘C’" is a part of Sriperumbudur
-        if v and v.lower() not in done:
+        v = re.sub(r"\s*[\"'‘’“”]\s*[A-Za-z]\s*[\"'‘’“”]\s*$", "", re.sub(r"^(?:.*\s)?of\s+|\s+(?:town|village)$", "", websearch.clean_place(l.village), flags=re.I))  # "Sriperumbudur ‘C’" is a part of Sriperumbudur, 'C of Hosur Town' is Hosur
+        if v and v.lower() not in done and not re.match(r"(?:block|ward|t\.?s\.?)\b", v, re.I):
             done.add(v.lower())
             out.append({"village": v, "taluk": l.taluk or "", "district": l.district or "", "km": l.distance_km})
         if len(out) >= limit:

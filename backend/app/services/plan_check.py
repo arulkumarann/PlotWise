@@ -38,6 +38,8 @@ def _alike(a: str, b: str) -> float:
 def problems(db: Session, lay: Layout) -> list[dict[str, str]]:
     if not lay.enabled or not lay.plan:
         return []  # left out, or not prepared yet
+    if lay.other_key and not lay.survey_numbers:
+        return []  # found on the websites without a survey number: it counts for the price, there is no EC to search
     out: list[dict[str, str]] = []
 
     def add(level: str, text: str) -> None:

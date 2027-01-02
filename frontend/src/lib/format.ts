@@ -108,3 +108,7 @@ export const gain = (pct: number) => (pct >= 0 ? `${pct.toFixed(1)}% profit` : `
 
 /** A survey number the way people write it: 91 with sub-division 3 is 91/3. */
 export const surveyNo = (i: { survey: string; sub?: string }) => (i.sub ? `${i.survey}/${i.sub}` : i.survey)
+
+/** The distance of a layout whose place is only about right: 'about 3.2 km', or 'within 2 km' when it is closer than we can tell. */
+export const aboutKm = (km: number | null | undefined, about: number | null | undefined) =>
+  km == null ? '' : km < (about ?? 2) ? `within ${about ?? 2} km` : `about ${Math.round(km * 10) / 10} km`

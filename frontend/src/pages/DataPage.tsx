@@ -93,7 +93,7 @@ export default function DataPage() {
   const qc = useQueryClient()
   const toast = useToast()
   const sync = useMutation({
-    mutationFn: (k: 'rera' | 'geo') => api.startSync(k),
+    mutationFn: (k: 'rera' | 'geo' | 'cmda') => api.startSync(k),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['meta'] }); toast('Sync started', 'ok') },
     onError: (e: Error) => toast(e.message, 'warn'),
   })
@@ -101,7 +101,7 @@ export default function DataPage() {
   const { counts, sync: s, env } = meta
   const [main = '', backup = ''] = env.web_active.split('+')
 
-  const syncBtn = (k: 'rera' | 'geo', label: string) => (
+  const syncBtn = (k: 'rera' | 'geo' | 'cmda', label: string) => (
     <div className="grid gap-2">
       <button className="btn btn-primary btn-sm w-fit" disabled={s[k].running || sync.isPending} onClick={() => sync.mutate(k)}>
         {s[k].running ? <Spinner /> : <RefreshCw size={13} />} {s[k].running ? 'Syncing…' : label}
@@ -121,6 +121,11 @@ export default function DataPage() {
         <Source icon={<Landmark size={22} />} title="TNRERA registered layouts" action={syncBtn('rera', 'Sync TNRERA')}>
           <p className="display text-5xl text-ink">{num(counts.rera)}</p>
           <p className="mt-1">layouts cached: promoter, plot count, survey numbers, village and site coordinates. Used for name matching and radius search.</p>
+        </Source>
+        <Source icon={<Landmark size={22} />} title="CMDA approved layouts" action={syncBtn('cmda', 'Read CMDA')}>
+          <p className="display text-5xl text-ink">{num(counts.cmda)}</p>
+          <p className="mt-1">layouts approved by CMDA (Chennai and around) since 2020, read from its plans. <strong>{num(counts.other)}</strong> of them are not in TNRERA. The websites named <strong>{num(counts.web)}</strong> more layouts that are not in TNRERA.</p>
+          {counts.cmda_left > 0 && <p className="mt-2 text-xs">{num(counts.cmda_left)} plans are still to be read. This goes on by itself.</p>}
         </Source>
         <Source icon={<MapPinned size={22} />} title="Registration geography" action={syncBtn('geo', 'Sync TNREGINET villages')}>
           <p className="display text-5xl text-ink">{num(counts.geo)}</p>

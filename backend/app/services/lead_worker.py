@@ -50,6 +50,7 @@ def once() -> None:
     _step("Retrying map links", lead_ec.resolve_pins)
     _step("Moving EC analyses along", lead_ec.tick)
     _step("Reading new TNRERA registrations", pipeline.keep_rera_current)
+    _step("Reading CMDA's approved layouts", pipeline.keep_cmda_current)
     STATE.update(last_pass_at=now().isoformat(), passes=STATE["passes"] + 1)
 
 

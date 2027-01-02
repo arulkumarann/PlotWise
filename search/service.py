@@ -124,6 +124,12 @@ async def lifespan(_: FastAPI):
 app = FastAPI(lifespan=lifespan)
 
 
+def site_of(host: str) -> str:
+    """'beta.housing.com' -> 'housing.com': when a site refused, its other addresses are left alone too."""
+    parts = host.split(":")[0].split(".")
+    return ".".join(parts[-3:] if len(parts) > 2 and len(parts[-1]) == 2 and parts[-2] in ("co", "com", "org", "net", "gov", "ac", "nic") else parts[-2:])
+
+
 async def ask_engine(engine: str, q: str) -> list[dict] | None:
     """Results of one engine; None when it refused or failed (it then rests)."""
     async with locks["engine:" + engine]:
@@ -219,7 +225,7 @@ async def open_page(url: str) -> dict:
     if not await asyncio.to_thread(public, url):
         return {"url": url, "title": "", "content": "", "status": "not a public address"}
     host = (urlparse(url).hostname or "").removeprefix("www.")
-    if sites_resting.get(host, 0) > time.time():
+    if sites_resting.get(site_of(host), 0) > time.time():
         stats["read: site is resting"] += 1
         return {"url": url, "title": "", "content": "", "status": "this site blocked us earlier, left alone for now", "blocked": True}
     async with page_slots:
@@ -250,7 +256,7 @@ async def open_page(url: str) -> dict:
         remember("r:" + url, out)
         return out
     if code in (403, 406, 429) or (len(text) < 3000 and BLOCKED.search(text)):
-        sites_resting[host] = time.time() + SITE_REST_S
+        sites_resting[site_of(host)] = time.time() + SITE_REST_S
         stats[f"read: {host} blocked us"] += 1
         return {"url": url, "title": "", "content": "", "status": "the site blocked us", "blocked": True}
     ok = r.success and code < 400 and len(text) > 200

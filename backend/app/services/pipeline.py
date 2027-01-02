@@ -22,11 +22,11 @@ from sqlalchemy import String, func
 
 from ..config import env
 from ..db import session_scope
-from ..models import Analysis, AppSetting, CaptchaRequest, ECEntry, ECTask, Event, GeoVillage, Layout, Lead, ReraProject, now
+from ..models import Analysis, AppSetting, CaptchaRequest, ECEntry, ECTask, Event, GeoVillage, Layout, Lead, OtherLayout, ReraProject, now
 from ..progress import emit, set_progress
 from ..settings_schema import effective
 from . import ec_dates as D
-from . import area_prices, ec_gaps, gemini, geo, lead_class, plain, plan_check, tngis, tnrera, websearch
+from . import area_prices, ec_gaps, gemini, geo, lead_class, others, plain, plan_check, tngis, tnrera, websearch
 from .analytics import COUNT_VERSION, apply_metrics, belongs, classify_first_sales, compute_metrics, fill_prices
 from .captcha import broker
 from .ec_parser import ParsedEC, parse_ec_pdf
@@ -87,8 +87,9 @@ jobs = JobManager()
 SYNC: dict[str, dict[str, Any]] = {
     "rera": {"running": False, "message": "", "updated": None, "error": ""},
     "geo": {"running": False, "message": "", "updated": None, "error": ""},
+    "cmda": {"running": False, "message": "", "updated": None, "error": ""},
 }
-_sync_locks = {"rera": threading.Lock(), "geo": threading.Lock()}
+_sync_locks = {"rera": threading.Lock(), "geo": threading.Lock(), "cmda": threading.Lock()}
 
 
 def _headless() -> bool:
@@ -131,6 +132,7 @@ def sync_rera(progress: Callable[[str], None] | None = None, years: list[str] | 
             with session_scope() as db:
                 db.merge(AppSetting(key=_RERA_READ, value=stamp))
                 total = db.query(func.count(ReraProject.reg_no)).scalar() or 0
+                others.settle(db)  # a layout CMDA approved earlier may be registered now
             SYNC["rera"].update(updated=datetime.now().isoformat(timespec="seconds"), message=f"{total} layouts cached")
             return n
         except Exception as e:  # noqa: BLE001
@@ -174,6 +176,50 @@ def keep_rera_current(start: Callable[[str, Callable], bool] | None = None, cloc
     return (start or jobs.start)("sync:rera", job)
 
 
+def sync_cmda(cancel: threading.Event | None = None) -> int:
+    """Read CMDA's approved layouts (others.py). The plans already read are kept, so a stopped read goes on where it was."""
+    with _sync_locks["cmda"]:
+        SYNC["cmda"].update(running=True, error="", message="Starting")
+        try:
+            n = others.sync_cmda(lambda m: SYNC["cmda"].update(message=m), stop=cancel.is_set if cancel else lambda: False)
+            SYNC["cmda"].update(updated=datetime.now().isoformat(timespec="seconds"), message=f"{n} new layouts read")
+            return n
+        except Exception as e:  # noqa: BLE001
+            SYNC["cmda"]["error"] = str(e)[:300]
+            raise
+        finally:
+            SYNC["cmda"]["running"] = False
+
+
+_cmda_tried = 0.0
+
+
+def keep_cmda_current(start: Callable[[str, Callable], bool] | None = None, clock: Callable[[], float] = time.time) -> bool:
+    """Called by the background loop: reads CMDA's list as often as TNRERA's, and the plans that are still waiting. True when a read was started."""
+    global _cmda_tried
+    with session_scope() as db:
+        s = effective(db)
+        hours = float(s["nearby.sync_hours"]) if int(s["nearby.max_other"]) > 0 else 0
+        last, left = others.list_read_at(db), others.waiting(db)
+        ready = bool(db.query(ReraProject.reg_no).first())  # it is compared with TNRERA's list, so that one comes first
+    if hours <= 0 or not ready or SYNC["cmda"]["running"] or clock() - _cmda_tried < 3600:
+        return False
+    if last is not None and not left and (now() - last).total_seconds() < hours * 3600:
+        return False
+    _cmda_tried = clock()
+
+    def job(ev: threading.Event) -> None:
+        from . import lead_log
+        try:
+            n = sync_cmda(ev)
+            if n:
+                lead_log.log("system", f"CMDA's approved layouts read: {n} new, {data_counts()['other']} of all are not on TNRERA's list", "ok")
+        except Exception as e:  # noqa: BLE001 - what was read already keeps working
+            lead_log.log("system", f"CMDA's layouts could not be read, trying again in an hour: {lead_log.safe(e)}", "warn")
+
+    return (start or jobs.start)("sync:cmda", job)
+
+
 def sync_geo(progress: Callable[[str], None] | None = None) -> int:
     say = progress or (lambda _m: None)
     with _sync_locks["geo"]:
@@ -201,6 +247,7 @@ def data_counts() -> dict[str, int]:
         return {
             "rera": db.query(func.count(ReraProject.reg_no)).scalar() or 0,
             "geo": db.query(func.count(GeoVillage.id)).scalar() or 0,
+            **others.counts(db),
         }
 
 
@@ -285,6 +332,7 @@ def prepare(analysis_id: str, cancel: threading.Event) -> None:
             layout_ids = [l.id for l in db.query(Layout).filter_by(analysis_id=analysis_id, enabled=True).order_by(Layout.sort).all()]
         set_progress(analysis_id, "layouts", 0.0, status="preparing", error="")
         emit(analysis_id, "layouts", f"Preparing {len(layout_ids)} layouts")
+        layout_ids += other_layouts(analysis_id, s, cancel)
         missed = _stage_layouts(analysis_id, layout_ids, s, cancel)
         _check(cancel)
         area_research(analysis_id, s, missed=missed)
@@ -301,6 +349,62 @@ def prepare(analysis_id: str, cancel: threading.Event) -> None:
         why = plain.run(e)
         set_progress(analysis_id, status="failed", error=why)
         emit(analysis_id, "", f"The preparation stopped. {why}", level="error")
+
+
+def other_layouts(analysis_id: str, s: dict[str, Any], cancel: threading.Event, named_only: bool = False) -> list[str]:
+    """A lead's analysis also gets the nearest layouts that are not on TNRERA's list (others.py): the villages around the land are searched
+    on the websites first, unless that was done lately. `named_only`: only those a website can give a price for. It never fails the run.
+    Returns the ids of the layouts that were added."""
+    most = int(s["nearby.max_other"])
+    with session_scope() as db:
+        a = db.get(Analysis, analysis_id)
+        lat, lon = a.subject_lat, a.subject_lon
+        if most <= 0 or lat is None or lon is None or not db.query(Lead.id).filter_by(analysis_id=analysis_id).first():
+            return []
+        villages = others.villages_near(db, lat, lon, s)
+    provider = websearch.chain(s) if s["sources.web_search"] and s["sources.gemini"] and env().has_gemini else ""
+    lists: list[others.Places] = []  # TNRERA's list is arranged once, and only when a village really has to be searched
+    one_at_a_time = threading.Lock()
+    failed: list[str] = []
+
+    def places() -> others.Places:
+        with one_at_a_time:
+            if not lists:
+                with session_scope() as db:
+                    lists.append(others.Places(db))
+            return lists[0]
+
+    def search(v: dict[str, Any]) -> None:
+        if failed or cancel.is_set():
+            return  # the next village would fail the same way
+        try:
+            r = others.search_village(v, provider, str(s["gemini.model"]), float(s["nearby.other_days"]), places)
+        except Exception as e:  # noqa: BLE001
+            failed.append(plain.web(e))
+            return
+        if r is not None:
+            emit(analysis_id, "layouts", f"{v['village']}: the websites name {r['found']} layouts, {r['new']} of them are not in TNRERA", level="ok" if r["new"] else "info")
+
+    if provider and villages:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(search, villages))
+        _check(cancel)
+    if failed:
+        emit(analysis_id, "layouts", f"The websites could not be searched for more layouts: {failed[0]}", level="warn")
+    with session_scope() as db:
+        rows = others.nearby(db, lat, lon, float(s["layouts.default_radius_km"]), s)
+        lays = db.query(Layout).filter_by(analysis_id=analysis_id).all()
+        have = {l.other_key for l in lays if l.other_key}
+        free = most - len(have)
+        picks = others.pick([x for x in rows if x[1].key not in have and (x[1].name or not named_only)], free) if free > 0 else []
+        new = [others.new_layout(analysis_id, km, o) for km, o in picks]
+        db.add_all(new)
+        others.order_by_distance([*lays, *new])
+        db.flush()
+        ids, names = [l.id for l in new], ", ".join(l.project_name for l in new)
+    if ids:
+        emit(analysis_id, "layouts", f"Added {len(ids)} layouts that are not in TNRERA: {names}", level="ok")
+    return ids
 
 
 def prepare_then_run(analysis_id: str, cancel: threading.Event) -> None:
@@ -442,6 +546,8 @@ def refresh_websites(analysis_id: str, cancel: threading.Event) -> None:
         with session_scope() as db:
             a = db.get(Analysis, analysis_id)
             s, subject = effective(db, a.overrides), a.subject_name
+        other_layouts(analysis_id, s, cancel, named_only=True)
+        with session_scope() as db:
             ids = [l.id for l in db.query(Layout).filter_by(analysis_id=analysis_id, enabled=True).order_by(Layout.sort).all() if l.role != "subject"]
         emit(analysis_id, "layouts", f"Reading the websites again for {len(ids)} layouts")
         said: set[str] = set()
@@ -596,7 +702,9 @@ def _stage_layouts(analysis_id: str, layout_ids: list[str], s: dict[str, Any], c
             a = db.get(Analysis, analysis_id)
             name = lay.project_name or "(unnamed)"
             matched = ""
-            if use_rera and data_counts()["rera"]:
+            if lay.other_key:  # it is not on TNRERA's list, that was checked before it was added
+                pass
+            elif use_rera and data_counts()["rera"]:
                 hits = tnrera.find_by_name(db, lay.project_name, hint_village=lay.village)
                 if lay.rera_no:
                     exact = db.get(ReraProject, lay.rera_no)
@@ -607,15 +715,16 @@ def _stage_layouts(analysis_id: str, layout_ids: list[str], s: dict[str, Any], c
                     score, p = hits[0]
                     ch = _apply(lay, tnrera.rera_to_layout_fields(p), "rera", "https://rera.tn.gov.in/registered-layout/tn", round(score, 2))
                     matched = f"TNRERA {p.reg_no} ({score:.2f})"
-                    others = [f"{h.project_name} [{h.village}] ({sc:.2f})" for sc, h in hits[1:4] if sc >= score - 0.1]
-                    if others:
-                        lay.notes = (lay.notes + "\n" if lay.notes else "") + "Other TNRERA matches: " + "; ".join(others)
+                    alike = [f"{h.project_name} [{h.village}] ({sc:.2f})" for sc, h in hits[1:4] if sc >= score - 0.1]
+                    if alike:
+                        lay.notes = (lay.notes + "\n" if lay.notes else "") + "Other TNRERA matches: " + "; ".join(alike)
                     if lay.source == "manual":
                         lay.source = "rera"
                     emit(analysis_id, "layouts", f"{name}: matched {matched}, filled {len(ch)} fields", level="ok")
                 else:
                     emit(analysis_id, "layouts", f"{name}: no confident TNRERA match", level="info")
-            is_subject = lay.role == "subject"  # your own land is not a marketed layout: nothing to look up on the web
+            # your own land is not a marketed layout, and one that only has CMDA's number cannot be looked up: nothing to search on the web
+            is_subject = lay.role == "subject" or others.nameless(lay)
             if not is_subject:
                 web_research(analysis_id, lay, a.subject_name, s, announce_once, missed=missed)
             missing = [k for k in ("developer", "survey_numbers", "village", "launched_units", "launch_date", "city", "micro_market") if not getattr(lay, k)]
@@ -640,7 +749,7 @@ def _stage_layouts(analysis_id: str, layout_ids: list[str], s: dict[str, Any], c
                     emit(analysis_id, "layouts", f"{name}: Gemini filled {len(ch)} fields", level="ok" if ch else "info")
                 except Exception as e:  # noqa: BLE001
                     emit(analysis_id, "layouts", f"{name}: no help from Gemini: {plain.gemini(e)}", level="warn")
-            if a.subject_lat is not None and a.subject_lon is not None and lay.lat is not None and lay.lon is not None:
+            if a.subject_lat is not None and a.subject_lon is not None and lay.lat is not None and lay.lon is not None and not lay.other_key:
                 lay.distance_km = round(tnrera.haversine_km(a.subject_lat, a.subject_lon, lay.lat, lay.lon), 2)
             lay.status = "enriched"
 
@@ -668,7 +777,9 @@ def _stage_surveys(analysis_id: str, layout_ids: list[str], s: dict[str, Any], c
                 elif not tn_note_sent:
                     emit(analysis_id, "surveys", f"TNGIS: {res.note}", level="info")
                     tn_note_sent = True
-            if lay.survey_numbers:
+            if not lay.survey_numbers and lay.other_key:
+                emit(analysis_id, "surveys", f"{lay.project_name}: no website gives its survey number, so it counts for the price only", level="info")
+            elif lay.survey_numbers:
                 emit(analysis_id, "surveys", f"{lay.project_name}: {len(lay.survey_numbers)} survey numbers ({', '.join(lay.survey_numbers[:4])}…)", level="ok")
             else:
                 emit(analysis_id, "surveys", f"{lay.project_name}: no survey numbers found — add them in the plan", level="warn")
@@ -1164,11 +1275,22 @@ def store_parsed(db, analysis_id: str, layout_id: str, task_id: str, parsed: Par
     return len(parsed.entries)
 
 
+def _registration(db, lay: Layout) -> Any:
+    """Who sells the layout, since when and how many plots: from TNRERA, or from CMDA's approval (without a name: then the sellers of the
+    plots show it). None for a layout known from websites or typed in."""
+    if lay.rera_no:
+        return db.get(ReraProject, lay.rera_no)
+    o = db.get(OtherLayout, lay.other_key) if lay.other_key and lay.source == "cmda" else None
+    if o is None:
+        return None
+    return SimpleNamespace(promoter=lay.developer or "", plots=o.plots, reg_date=o.approved or (date(o.year, 1, 1) if o.year else None))  # no plot is sold before the approval
+
+
 def recompute_layout(db, lay: Layout, s: dict[str, Any]) -> dict[str, Any]:
     db.flush()  # sessions have autoflush off: make sure just-added entries are visible to the query below
     entries = db.query(ECEntry).filter_by(layout_id=lay.id).all()
     fill_prices(entries, s)
-    r = db.get(ReraProject, lay.rera_no) if lay.rera_no else None
+    r = _registration(db, lay)
     info = classify_first_sales(entries, s, lay.project_name, r.promoter if r else lay.developer, r.reg_date if r else None,
                                 lay.launched_units or (r.plots if r else None), list(lay.survey_numbers or []))
     m = compute_metrics(entries, s)
@@ -1190,7 +1312,7 @@ def recompute_layout(db, lay: Layout, s: dict[str, Any]) -> dict[str, Any]:
 
 def own_entries(db, lay: Layout, entries: list[ECEntry], s: dict[str, Any]) -> dict[str, str]:
     """{entry id: why} for the EC entries that are about this layout itself."""
-    r = db.get(ReraProject, lay.rera_no) if lay.rera_no else None
+    r = _registration(db, lay)
     return belongs(entries, s, lay.project_name, r.promoter if r else lay.developer, lay.launched_units or (r.plots if r else None), list(lay.survey_numbers or []))
 
 

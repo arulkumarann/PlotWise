@@ -15,7 +15,7 @@ from ..db import get_db
 from ..models import Analysis, ECTask, Layout, Lead, LeadLog, ReraProject, WaContact, WaMessage, now
 from ..serialize import row, rows
 from ..services.excel_export import marks
-from ..services import ec_gaps, final_excel, lead_class, lead_doubles, lead_ec, lead_extract, lead_fields as F, lead_text, lead_worker, leads_excel, maplink, pace, pipeline, plan_check, tnrera, wa_media, websearch
+from ..services import ec_gaps, final_excel, lead_class, lead_doubles, lead_ec, lead_extract, lead_fields as F, lead_text, lead_worker, leads_excel, maplink, others, pace, pipeline, plan_check, tnrera, wa_media, websearch
 from ..settings_schema import effective
 
 router = APIRouter(prefix="/api/leads", tags=["leads"])
@@ -212,9 +212,13 @@ def final():
 def _layout(l: Layout, per_month: float | None, problems: list[dict[str, str]], gaps: list[dict[str, Any]]) -> dict[str, Any]:
     m = l.metrics or {}
     known = bool(m) and not m.get("no_data")
+    prov = lambda k: (l.provenance or {}).get(k) or {}  # noqa: E731
     return {"id": l.id, "name": l.project_name, "developer": l.developer, "distance_km": l.distance_km, "units": l.launched_units, "registered": m.get("since") or (l.launch_date.isoformat() if l.launch_date else None),
             "sold": m.get("total_sold") if known else None, "unsure": bool(m.get("unsure") or (known and m.get("partial"))), "left_out": m.get("left_out") or {}, "per_month": per_month,
-            "current_bsp": l.current_bsp, "last_sale": m.get("last_sale"), "problems": problems, "gaps": gaps, "no_portal_data": bool(m.get("no_portal_data")), "role": l.role, "lat": l.lat, "lon": l.lon}
+            "current_bsp": l.current_bsp, "last_sale": m.get("last_sale"), "problems": problems, "gaps": gaps, "no_portal_data": bool(m.get("no_portal_data")), "role": l.role, "lat": l.lat, "lon": l.lon,
+            "other": l.source if l.other_key else "", "price_only": bool(l.other_key and not l.survey_numbers),
+            "about_km": prov("lat").get("about_km") if l.other_key else None,
+            "year": l.launch_date.year if l.launch_date and prov("launch_date").get("year_only") else None}  # other: not on TNRERA's list, known from "cmda" or "web"
 
 
 NEARBY_ROWS = 60
@@ -227,7 +231,8 @@ def nearby(lid: str, db: Session = Depends(get_db)):
     L = _get(db, lid)
     s = effective(db)
     out: dict[str, Any] = {"from_year": int(s["nearby.from_year"]), "radius_km": float(s["layouts.default_radius_km"]), "max": int(s["nearby.max_layouts"]), "min_plots": int(s["nearby.min_plots"]),
-                           "total": 0, "new": 0, "rows": [], "unplaced": [], "unplaced_total": 0}
+                           "total": 0, "new": 0, "rows": [], "unplaced": [], "unplaced_total": 0,
+                           "max_other": int(s["nearby.max_other"]), "others": [], "others_total": 0}
     if L.lat is None or L.lon is None:
         return out
     lays = db.query(Layout).filter_by(analysis_id=L.analysis_id).order_by(Layout.sort).all() if L.analysis_id else []
@@ -243,6 +248,13 @@ def nearby(lid: str, db: Session = Depends(get_db)):
     loose = tnrera.unplaced(db, rows, out["from_year"])
     out.update(total=len(rows), new=len(lead_ec.missing_layouts(lays, rows, picks)) if lays else 0, rows=[item(p, d) for d, p in rows[:NEARBY_ROWS]],
                unplaced=[item(p) for p in loose[:NEARBY_ROWS]], unplaced_total=len(loose))
+    if out["max_other"] > 0:
+        found = others.nearby(db, L.lat, L.lon, out["radius_km"], s)
+        ours = {l.other_key: l for l in lays if l.other_key}
+        out.update(others_total=len(found), others=[
+            {"reg_no": o.key, "name": others.label(o), "developer": o.developer, "plots": o.plots, "registered": o.approved.isoformat() if o.approved else None, "year": o.year,
+             "village": o.village, "distance_km": km, "about_km": o.about_km, "lat": o.lat, "lon": o.lon, "source": o.source, "url": o.url, "surveys": len(o.survey_numbers or []),
+             "mark": letter.get(ours[o.key].id, "") if o.key in ours else "", "state": "in" if o.key in ours else ""} for km, o in found[:NEARBY_ROWS]])
     return out
 
 
