@@ -82,7 +82,7 @@ def _unfinished(db: Session, aids: list[str]) -> dict[str, int]:
 
 def _out(L: Lead, s: dict[str, Any], a: Analysis | None = None, unfinished: int = 0, doubles: list[Any] | None = None) -> dict[str, Any]:
     d = row(L, exclude=("evidence", "class_metrics"))
-    d["title"] = lead_text.title(L)
+    d["title"], d["title_size"] = lead_text.title(L), lead_text.with_size(L)
     d["doubles"] = [{"id": o.id, "title": lead_text.title(o), "from": lead_doubles.who(o), "analysed": o.ec_status == "review"} for o in doubles or []]
     d["unfinished_searches"] = unfinished
     d["price_source"] = ((L.class_metrics or {}).get("bench") or {}).get("price_source", "")

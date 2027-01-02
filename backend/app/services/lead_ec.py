@@ -242,17 +242,17 @@ def delete_leads(ids: list[str], with_analysis: bool = False) -> dict[str, int]:
 
 def _who(L: Lead) -> str:
     """How a lead is named in the Activity log: the land, and who sent it (never the whole number)."""
-    return f"{lead_text.title(L)} ({(L.mediator_name or '').strip() or '…' + (L.mobile or '')[-4:]})"
+    return f"{lead_text.with_size(L)} ({(L.mediator_name or '').strip() or '…' + (L.mobile or '')[-4:]})"
 
 
 def name_by_land() -> int:
-    """Analyses that were named after the broker are renamed after the land. A name somebody typed is left alone."""
+    """Analyses that were named after the broker, or after the size and the area, are renamed after the area. A name somebody typed is left alone."""
     n = 0
     with session_scope() as db:
         for L in db.query(Lead).filter(Lead.analysis_id != "").all():
             a = db.get(Analysis, L.analysis_id)
-            old, new = f"Lead: {L.mediator_name or L.mobile or 'lead'}"[:190], f"Lead: {lead_text.title(L)}"[:190]
-            if a is not None and a.name == old and new != old:
+            old, new = {f"Lead: {x}"[:190] for x in (L.mediator_name or L.mobile or "lead", lead_text.with_size(L))}, f"Lead: {lead_text.title(L)}"[:190]
+            if a is not None and a.name in old and a.name != new:
                 a.name = new
                 n += 1
     return n

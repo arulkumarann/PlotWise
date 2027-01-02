@@ -7,7 +7,7 @@ from ..db import session_scope
 from ..models import Analysis, ECEntry, Layout, Lead
 from ..settings_schema import effective
 from .excel_export import build_final
-from . import lead_class, lead_text
+from . import lead_class, lead_fields, lead_text
 from .leads_excel import FILL
 
 _ORDER = {"good": 0, "mid": 1, "avg": 2, "bad": 3}
@@ -32,7 +32,8 @@ def label(i: int, L: Lead) -> str:
     """The band above a lead's layouts: the land, who sent it, how much, and the class."""
     bench = (L.class_metrics or {}).get("bench") or {}
     place = " ".join((L.land_details or "").split())
-    bits = [lead_text.title(L), L.mediator_name, L.mobile, place[:90] + ("..." if len(place) > 90 else "")]
+    size = lead_fields.tidy_extent(L.land_extent or "")
+    bits = [lead_text.title(L), size if len(size) <= 40 else "", L.mediator_name, L.mobile, place[:90] + ("..." if len(place) > 90 else "")]
     if L.deal_type != "JV" and L.ask_per_sqft:
         bits.append(f"asks INR {round(L.ask_per_sqft):,} per sqft")
     if bench.get("market_ppsf"):

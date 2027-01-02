@@ -298,7 +298,7 @@ def test_both_excels_show_the_months(db, client):
     from app.services import final_excel
     sold_out_story(db)
     cells = lambda ws: [[c.value for c in r] for r in ws.iter_rows()]  # noqa: E731
-    for data, lead in ((pipeline.make_workbook("a1"), []), (final_excel.build(), ["1. 4 acres"])):
+    for data, lead in ((pipeline.make_workbook("a1"), []), (final_excel.build(), ["1. Area not given"])):
         wb = openpyxl.load_workbook(io.BytesIO(data))
         rows = cells(wb["Sold by month"])
         k = len(lead)

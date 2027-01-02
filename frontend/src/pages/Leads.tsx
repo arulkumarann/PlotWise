@@ -93,8 +93,8 @@ export default function Leads() {
 
   return (
     <div className="grid gap-6">
-      {asking && toDelete.length > 0 && <DeleteLeads names={toDelete.map((l) => l.title)} analyses={toDelete.filter((l) => l.analysis_id).length} busy={del.isPending} onCancel={() => setAsking(null)} onDelete={(w) => del.mutate({ ids: asking, withAnalysis: w })} />}
-      {oneLead && <DeleteFromLead name={oneLead.title} analysed={!!oneLead.analysis_id} running={oneLead.ec_status === 'preparing' || oneLead.ec_status === 'running'} busy={clear.isPending} onCancel={() => setOne(null)} onDelete={(what) => clear.mutate({ id: oneLead.id, what })} />}
+      {asking && toDelete.length > 0 && <DeleteLeads names={toDelete.map((l) => l.title_size)} analyses={toDelete.filter((l) => l.analysis_id).length} busy={del.isPending} onCancel={() => setAsking(null)} onDelete={(w) => del.mutate({ ids: asking, withAnalysis: w })} />}
+      {oneLead && <DeleteFromLead name={oneLead.title_size} analysed={!!oneLead.analysis_id} running={oneLead.ec_status === 'preparing' || oneLead.ec_status === 'running'} busy={clear.isPending} onCancel={() => setOne(null)} onDelete={(what) => clear.mutate({ id: oneLead.id, what })} />}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <p className="label mb-2">WhatsApp leads</p>
@@ -208,7 +208,7 @@ export default function Leads() {
                       return (
                         <motion.tr key={l.id} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: Math.min(i, 12) * 0.02 }}
                           onClick={() => nav(`/app/leads/${l.id}`)} className="cursor-pointer transition hover:brightness-95" style={{ background: c.tint, boxShadow: `inset 4px 0 0 ${c.ring}` }}>
-                          <td className="td" onClick={(e) => e.stopPropagation()}><input type="checkbox" aria-label={`Select ${l.title}`} className="h-4 w-4 accent-[rgb(var(--brand))]" checked={picked.has(l.id)} onChange={(e) => pick(l.id, e.target.checked)} /></td>
+                          <td className="td" onClick={(e) => e.stopPropagation()}><input type="checkbox" aria-label={`Select ${l.title_size}`} className="h-4 w-4 accent-[rgb(var(--brand))]" checked={picked.has(l.id)} onChange={(e) => pick(l.id, e.target.checked)} /></td>
                           <td className="td max-w-[240px]"><p className="line-clamp-2 font-semibold" title={l.title}>{l.title}</p><p className="truncate text-[11px] text-muted">{l.mediator_name || 'Unknown'}</p><p className="font-mono text-[11px] text-muted">{l.mobile}{l.mode && ` · ${l.mode}`}</p></td>
                           <td className="td"><ClassPill cls={l.lead_class} label={l.class_label} />{l.class_by === 'manual' && <p className="mt-1 text-[10px] text-muted">set by hand</p>}</td>
                           <td className="td"><span className="chip !px-2 !py-0.5 font-mono text-[11px]">{l.deal_type || '?'}</span>{l.repeat && <span className="chip ml-1 !border-warn/40 !bg-warn/10 !px-2 !py-0.5 text-warn" title="Same land sent again"><Repeat size={11} /> {l.offer_count}x</span>}
@@ -230,7 +230,7 @@ export default function Leads() {
                             {(l.ec_status === 'failed' || l.ec_status === 'no_pin') && l.ec_note && <p title={l.ec_note} className={clsx('mt-1 max-w-[210px] text-[11px]', l.ec_status === 'failed' ? 'text-bad' : 'text-warn')}>{l.ec_note.length > 110 ? l.ec_note.slice(0, 110) + '…' : l.ec_note}</p>}
                           </td>
                           <td className="td whitespace-nowrap text-xs text-muted"><p className="flex items-center gap-1"><MessageSquareText size={12} /> {l.msg_count}</p>{l.last_msg_at && <p title={`Last message: ${dtime(l.last_msg_at)}`}>{day(l.last_msg_at)}</p>}</td>
-                          <td className="td"><button className="rounded-full p-2 text-muted transition hover:bg-bad/10 hover:text-bad" aria-label={`Delete ${l.title}`} onClick={(e) => { e.stopPropagation(); setOne(l.id) }}><Trash2 size={14} /></button></td>
+                          <td className="td"><button className="rounded-full p-2 text-muted transition hover:bg-bad/10 hover:text-bad" aria-label={`Delete ${l.title_size}`} onClick={(e) => { e.stopPropagation(); setOne(l.id) }}><Trash2 size={14} /></button></td>
                         </motion.tr>
                       )
                     })}

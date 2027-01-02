@@ -146,7 +146,8 @@ export interface NearbyItem {
 export interface NearbyList { from_year: number; radius_km: number; max: number; min_plots: number; total: number; new: number; rows: NearbyItem[]; unplaced: NearbyItem[]; unplaced_total: number }
 export type EcStatus = 'none' | 'no_pin' | 'queued' | 'preparing' | 'running' | 'review' | 'failed'
 export interface Lead {
-  title: string  // the land: size and place
+  title: string  // the name of the area, without numbers
+  title_size: string  // size and area: where two lands of one area must be told apart
   place: string
   doubles: { id: string; title: string; from: string; analysed: boolean }[]  // the same land sent by other people
   id: string; contact: string; created_at: string; updated_at: string; first_msg_at: string | null; last_msg_at: string | null

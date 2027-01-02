@@ -219,7 +219,7 @@ export default function LeadDetail() {
 
   return (
     <div className="grid gap-6">
-      {asking && <DeleteFromLead name={L.title} analysed={!!A} running={busy || !!A?.running} busy={del.isPending} onCancel={() => setAsking(false)} onDelete={(w) => del.mutate(w)} />}
+      {asking && <DeleteFromLead name={L.title_size} analysed={!!A} running={busy || !!A?.running} busy={del.isPending} onCancel={() => setAsking(false)} onDelete={(w) => del.mutate(w)} />}
       <div>
         <Link to="/app" className="mb-4 inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.2em] text-muted hover:text-brand"><ArrowLeft size={13} /> All leads</Link>
         <div className="flex flex-wrap items-start justify-between gap-4">

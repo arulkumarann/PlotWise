@@ -118,8 +118,32 @@ def place_of(L: Any) -> str:
     return best if len(best) <= 60 else best[:60].rsplit(" ", 1)[0] + "…"
 
 
+# sizes, distances, road widths and every other number: the title is the name of the area only
+_AMOUNT = re.compile(r"[~₹+]?\s*\b\d[\d.,/]*\s*(?:['’\"]+\s*)?(?:st|nd|rd|th)?\s*[-–]?\s*(?:(?:acres?|acers?|acs?|cents?|grounds?|g|sq\.?\s?(?:ft|feet|yards?|yds?|mtrs?|m)|sqft|sqyd|feets?|ft|k\.?ms?|kilomet(?:er|re)s?|met(?:er|re)s?|mtrs?|mts?|m|"
+                     r"min(?:ute)?s?|crores?|cr|lakhs?|lacs?|l|way|lanes?|plots?)\b\.?)?", re.I)
+_LEADING = re.compile(r"^(?:(?:just|only|about|distance|total|extent|extant|minimum|minimam|size|land|site|away|road|from|of|in|at|on|to|near|nearby|by|the|and|is)\b[\s:,.\-–&]*)+", re.I)
+_TRAILING = re.compile(r"(?:[\s:,.\-–&(]+(?:about|distance|total|extent|extant|minimum|minimam|size|away|from|of|in|at|on|to|near|nearby|by|the|and|is|with)\b)+[\s:,.\-–&]*$", re.I)
+
+
+def area(L: Any) -> str:
+    """The name of the lead's area without any number: '3.5 km from Padappai Main road' -> 'Padappai Main road'. Empty when it is not known."""
+    place = place_of(L)
+    if re.search(r"\d", place):
+        place = re.sub(r"\d+", "", _AMOUNT.sub(" ", place))
+        place = _TRAILING.sub("", _LEADING.sub("", " ".join(place.split()).strip(" .,:;-–&")))
+    place = re.sub(r"\(\s*[^\w)]*(?:(?:minimum|minimam|total|extent|about)\W*)?\)", "", place, flags=re.I)
+    if place.count("(") > place.count(")"):
+        place = place.replace("(", " ")
+    return " ".join(place.split()).strip(" .,:;-–&")
+
+
 def title(L: Any) -> str:
-    """What a lead is called everywhere: the land, not the person who sent it. '45 acres, Kattankulathur'."""
+    """What a lead is called everywhere: its area, without numbers and not the person who sent it. 'Kattankulathur'."""
+    return area(L) or "Area not given"
+
+
+def with_size(L: Any) -> str:
+    """The same land where one title is not enough to tell two lands apart (before deleting, in the log): '45 acres, Kattankulathur'."""
     size = F.tidy_extent(L.land_extent or "")
     if (not size or len(size) > 40) and L.extent_sqft:
         size = F.size_text(L.extent_sqft)
