@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import os
+import re
 from functools import lru_cache
 from pathlib import Path
 
+from dotenv import dotenv_values
 from pydantic import Field
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
@@ -29,6 +31,7 @@ class Env(BaseSettings):
     tngis_password: str = ""
     # optional web-search providers (any one is enough; see README)
     jina_api_key: str = ""
+    jina_numbered: dict[int, str] = Field(default_factory=dict)  # JINA_API_KEY_1, JINA_API_KEY_2 ...: filled by env() below
     tavily_api_key: str = ""
     serper_api_key: str = ""
     brave_api_key: str = ""
@@ -79,6 +82,13 @@ class Env(BaseSettings):
         return bool(self.r2_access_key_id and self.r2_secret_access_key and self.r2_bucket and (self.r2_account_id or self.r2_endpoint))
 
     @property
+    def jina_keys(self) -> list[tuple[str, str]]:
+        """(name, key) in the order they are used: 1, 2, 3 ... and the one without a number last. The same key twice counts once."""
+        named = [(f"JINA_API_KEY_{n}", k) for n, k in sorted(self.jina_numbered.items())] + [("JINA_API_KEY", self.jina_api_key.strip())]
+        seen: set[str] = set()
+        return [(n, k) for n, k in named if k and not (k in seen or seen.add(k))]
+
+    @property
     def has_gemini(self) -> bool:
         return bool(self.gemini_api_key)
 
@@ -87,9 +97,20 @@ class Env(BaseSettings):
         return bool(self.tngis_user and self.tngis_password)
 
 
+def _numbered_jina_keys() -> dict[int, str]:
+    """Every JINA_API_KEY_<number> there is. As with all settings here, the project's .env wins over the OS."""
+    found: dict[int, str] = {}
+    for source in (os.environ, *(dotenv_values(f, encoding="utf-8") for f in ENV_FILES if f.is_file())):
+        for name, value in source.items():
+            if m := re.fullmatch(r"JINA_API_KEY_?(\d{1,3})", name.strip(), re.I):
+                found[int(m.group(1))] = (value or "").strip()
+    return {n: k for n, k in found.items() if k}
+
+
 @lru_cache
 def env() -> Env:
     e = Env()
+    e.jina_numbered = _numbered_jina_keys()
     e.data_dir.mkdir(parents=True, exist_ok=True)
     (e.data_dir / "ec").mkdir(exist_ok=True)
     return e

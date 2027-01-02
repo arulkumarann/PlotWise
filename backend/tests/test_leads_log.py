@@ -89,7 +89,7 @@ def test_a_failure_is_logged_with_its_reason_and_without_the_key(db, monkeypatch
 
     X.run(ask=ask, resolver=no_pin)
     errs = [m for _, lv, m in lines(db, "read") if lv == "error"]
-    assert len(errs) == 1 and "429 RESOURCE_EXHAUSTED" in errs[0] and "AIzaSy" not in errs[0] and "Will retry in 15 min" in errs[0]
+    assert len(errs) == 1 and "Gemini is being asked too fast" in errs[0] and "AIzaSy" not in errs[0] and "Will retry in 15 min" in errs[0]
     assert "AIzaSy" not in X.LAST["error"]
     assert lines(db, "read")[-1][1] == "warn" and "1 error(s)" in lines(db, "read")[-1][2]
 

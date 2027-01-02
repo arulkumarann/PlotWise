@@ -20,6 +20,7 @@ from urllib.parse import urlparse
 import httpx
 
 from ..config import env
+from . import jina_keys, plain
 
 TIMEOUT = httpx.Timeout(25.0, connect=8.0)
 READ_TIMEOUT = httpx.Timeout(24.0, connect=8.0)
@@ -54,7 +55,7 @@ class Hit:
 
 def configured_providers() -> list[str]:
     e = env()
-    return [n for n, k in (("jina", e.jina_api_key), ("tavily", e.tavily_api_key), ("serper", e.serper_api_key), ("brave", e.brave_api_key)) if k]
+    return [n for n, k in (("jina", e.jina_keys), ("tavily", e.tavily_api_key), ("serper", e.serper_api_key), ("brave", e.brave_api_key)) if k]
 
 
 def pick_provider(preference: str = "auto") -> str:
@@ -72,34 +73,43 @@ def _client(transport: httpx.BaseTransport | None, timeout: httpx.Timeout = TIME
     return httpx.Client(timeout=timeout, transport=transport)
 
 
+ACCOUNT: dict[str, str] = {"error": ""}  # why our search account does not work (no credit, wrong key), until a search works again
+
+
 def _raise(r: httpx.Response, name: str) -> None:
     if r.status_code >= 400:
-        raise SearchError(f"{name} failed: HTTP {r.status_code} {r.text[:100]}")
+        e = SearchError(f"{name} failed: HTTP {r.status_code} {r.text[:100]}")
+        if r.status_code in (401, 402, 403):
+            ACCOUNT["error"] = plain.web(e)
+        raise e
+    ACCOUNT["error"] = ""
 
 
-def plain_reason(e: Exception | str) -> str:
-    """Why the websites could not be read, in words for the lead page."""
-    t = str(e)
-    if isinstance(e, Exception) and not isinstance(e, (SearchError, httpx.HTTPError)):
-        return "Gemini could not read the pages"
-    code = m.group(1) if (m := re.search(r"HTTP (\d{3})", t)) else ""
-    if code == "402" or "InsufficientBalance" in t:
-        return "the search account has run out of credit"
-    if code in ("401", "403"):
-        return "the search key is not accepted"
-    if code == "429":
-        return "too many searches at once"
-    return "the websites did not answer"
+def account_error() -> str:
+    """Why no website can be read at all, in plain words: no credit or a wrong key. Empty = nothing known to be wrong."""
+    if pick_provider() == "jina":
+        bad = jina_keys.no_key_works()
+        return plain.web(f"Jina: {bad}") if bad else ""
+    return ACCOUNT["error"]
+
+
+def _jina(what: str, url: str, headers: dict[str, str], key_codes: tuple[int, ...], transport: httpx.BaseTransport | None,
+          timeout: httpx.Timeout = TIMEOUT, params: dict[str, str] | None = None) -> httpx.Response:
+    """One request to Jina with the first key that has credit."""
+    with _client(transport, timeout) as c:
+        r = jina_keys.ask(lambda key: c.get(url, params=params, headers={**headers, "Authorization": f"Bearer {key}"}), key_codes, transport)
+    if r is None:
+        raise SearchError(f"{what} failed: {jina_keys.no_key_works() or 'no key'}")
+    return r
 
 
 # ------------------------------------------------------------------ providers
 def search_jina(query: str, domains: list[str], n: int, transport: httpx.BaseTransport | None = None) -> list[Hit]:
     """SERP only (no page content): cheap and about 1 s. `domains[0]` limits the search to that site."""
-    headers = {"Authorization": f"Bearer {env().jina_api_key}", "Accept": "application/json", "X-Respond-With": "no-content"}
+    headers = {"Accept": "application/json", "X-Respond-With": "no-content"}
     if domains:
         headers["X-Site"] = domains[0]
-    with _client(transport) as c:
-        r = c.get("https://s.jina.ai/", params={"q": query}, headers=headers)
+    r = _jina("Jina search", "https://s.jina.ai/", headers, (401, 403), transport, params={"q": query})  # no page is opened here: a 403 is about the key too
     if r.status_code == 422 and "No search results" in r.text:
         return []  # Jina's way of saying "nothing found for this query": an empty result, not a failure
     _raise(r, "Jina search")
@@ -109,11 +119,9 @@ def search_jina(query: str, domains: list[str], n: int, transport: httpx.BaseTra
 
 def read_jina(url: str, transport: httpx.BaseTransport | None = None) -> str:
     """Page text as markdown via Jina Reader. Fast 'html' page-ready timing; JS-only pages may come back empty."""
-    headers = {"Authorization": f"Bearer {env().jina_api_key}", "Accept": "application/json", "X-Retain-Images": "none",
-               "X-Respond-Timing": "html", "X-Timeout": "18"}
-    with _client(transport, READ_TIMEOUT) as c:
-        r = c.get("https://r.jina.ai/" + url, headers=headers)
-    if r.status_code in (401, 402, 429):  # our account, not the page
+    headers = {"Accept": "application/json", "X-Retain-Images": "none", "X-Respond-Timing": "html", "X-Timeout": "18"}
+    r = _jina("Jina Reader", "https://r.jina.ai/" + url, headers, (401,), transport, READ_TIMEOUT)
+    if r.status_code == 429:  # our account, not the page
         _raise(r, "Jina Reader")
     if r.status_code >= 400:
         return ""

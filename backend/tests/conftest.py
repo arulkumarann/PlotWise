@@ -28,3 +28,15 @@ def client():
     Base.metadata.create_all(engine)
     with TestClient(app) as c:
         yield c
+
+
+@pytest.fixture(autouse=True)
+def _nothing_remembered():
+    """What the app keeps in memory (keys without credit, wrong logins) does not pass from one test to the next."""
+    from app import auth
+    from app.services import jina_keys
+
+    jina_keys._states.clear()
+    jina_keys._last_check = 0.0
+    auth._fails.clear()
+    auth._all_fails.clear()

@@ -320,7 +320,7 @@ def test_sync_follows_the_analysis_and_classifies_when_it_finishes(db):
     assert L.ec_status == "failed" and L.ec_note == "portal down"
     a.status = "plan_ready"
     E.sync_lead(db, L)
-    assert L.ec_status == "failed" and "No EC data" in L.ec_note
+    assert L.ec_status == "failed" and L.ec_note == "No EC came in: nothing was searched. Press Retry to search again"
 
 
 def test_leads_without_an_analysis_are_queued_or_waiting_for_a_pin(db):

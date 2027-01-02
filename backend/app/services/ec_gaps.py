@@ -1,6 +1,7 @@
 """Which periods of a layout's EC are missing, and why: so a year without sales is never taken for a year nobody searched."""
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable
 from datetime import date, timedelta
 from typing import Any
@@ -39,6 +40,16 @@ def reason(t: ECTask) -> str:
     if low.startswith("the portal has no computer records for"):
         return m.split(". ")[0]
     return "The portal did not answer"
+
+
+def why_nothing(tasks: Iterable[ECTask]) -> str:
+    """Why a whole run brought no EC: the reason most of its searches have. 'nobody typed the CAPTCHA in time (4 of 5 searches)'."""
+    why = Counter(reason(t) for t in tasks if t.status not in ("done", "empty", "split"))
+    if not why:
+        return "nothing was searched"
+    most, n = why.most_common(1)[0]
+    total = sum(why.values())
+    return most[:1].lower() + most[1:] + (f" ({n} of {total} searches)" if n < total else "" if total == 1 else f" (all {total} searches)")
 
 
 def gaps(tasks: Iterable[ECTask], since: date | None = None) -> list[dict[str, Any]]:

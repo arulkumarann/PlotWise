@@ -28,7 +28,7 @@ export default function Analyses() {
       </div>
 
       {isLoading && <div className="grid h-40 place-items-center text-brand"><Spinner className="!h-6 !w-6" /></div>}
-      {error && <Empty icon={<Layers />} title="Cannot reach the server">{(error as Error).message}. Start the backend and refresh.</Empty>}
+      {error && <Empty icon={<Layers />} title="Cannot reach the server">{(error as Error).message}.</Empty>}
       {data && data.length === 0 && (
         <Empty icon={<Layers size={26} />} title="No analyses yet">
           Create one with a subject land and the layouts around it. <Link to="/app/new" className="font-semibold text-brand underline">Start the first analysis</Link>.

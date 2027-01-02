@@ -12,7 +12,7 @@ from ..config import env
 from ..db import session_scope
 from ..models import now
 from ..settings_schema import effective
-from . import lead_ec, lead_extract, lead_log, pipeline, wa_media
+from . import jina_keys, lead_ec, lead_extract, lead_log, pipeline, wa_media
 
 log = logging.getLogger("plotwise.leads")
 INTERVAL = 30.0
@@ -44,6 +44,7 @@ def once() -> None:
         if auto and env().has_gemini:
             lead_extract.run(quiet_s=QUIET_S)
 
+    _step("Checking the Jina keys", jina_keys.check_if_due)
     _step("Reading new messages", read)
     _step("Saving media", wa_media.download_pending)  # a received media id only lives for 7 days
     _step("Retrying map links", lead_ec.resolve_pins)

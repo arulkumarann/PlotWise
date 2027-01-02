@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { motion } from 'framer-motion'
 import { Check, Compass, Globe, Landmark, MapPinned, RefreshCw, Sparkles, X } from 'lucide-react'
 import type { ReactNode } from 'react'
@@ -22,6 +22,41 @@ function Source({ icon, title, children, action }: { icon: ReactNode; title: str
       <div className="flex-1 text-sm text-muted">{children}</div>
       {action}
     </motion.div>
+  )
+}
+
+const KEY_STATE = {
+  in_use: ['In use now', 'text-ok'], ready: ['Waiting its turn', 'text-muted'], used_up: ['Used up', 'text-bad'], refused: ['Not accepted', 'text-bad'],
+} as const
+
+/** The Jina keys in the order they are used, with the tokens left on each. Only names are shown, never a key. */
+function JinaKeys() {
+  const qc = useQueryClient()
+  const toast = useToast()
+  const { data: keys } = useQuery({ queryKey: ['jina-keys'], queryFn: api.jinaKeys, refetchInterval: 30_000 })
+  const check = useMutation({
+    mutationFn: api.checkJinaKeys,
+    onSuccess: (rows) => { qc.setQueryData(['jina-keys'], rows); qc.invalidateQueries({ queryKey: ['leads-summary'] }); toast('Tokens checked', 'ok') },
+    onError: (e: Error) => toast(e.message, 'bad'),
+  })
+  if (!keys || keys.length === 0) return null
+  const at = Math.max(...keys.map((k) => k.checked_at ?? 0))
+  return (
+    <div className="mt-4 rounded-2xl border border-line p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="label">Jina keys, used in this order</p>
+        <button className="btn btn-ghost btn-sm" onClick={() => check.mutate()} disabled={check.isPending}>{check.isPending ? <Spinner /> : <RefreshCw size={12} />} Check tokens</button>
+      </div>
+      <ul className="mt-2 divide-y divide-line">
+        {keys.map((k) => (
+          <li key={k.name} className="flex flex-wrap items-baseline justify-between gap-x-4 py-2">
+            <span className="font-mono text-xs text-ink">{k.name}</span>
+            <span className="text-xs"><strong className="font-mono text-ink">{k.left == null ? 'not known yet' : `${num(Math.max(0, k.left))} tokens left`}</strong> · <span className={KEY_STATE[k.state][1]}>{KEY_STATE[k.state][0]}</span></span>
+          </li>
+        ))}
+      </ul>
+      <p className="mt-2 text-xs">The next key is used only when the one before it is used up.{at > 0 ? ` Checked ${new Date(at * 1000).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}.` : ''}</p>
+    </div>
   )
 }
 
@@ -66,7 +101,8 @@ export default function DataPage() {
           <div className="flex flex-wrap gap-2">
             <Status ok={env.web_providers.length > 0} yes={`${env.web_active || env.web_providers[0]} ready`} no="No search key in .env" />
           </div>
-          <p className="mt-3">Searches verified.realestate (the RERA registry mirror), MagicBricks, 99acres and others for each layout, reads the best pages, and asks Gemini to extract <strong>total plots, launch date, survey numbers, area and prices</strong>. Every value keeps its page link. Add <code className="rounded bg-brand/10 px-1.5 py-0.5 font-mono text-xs">JINA_API_KEY</code> to <code className="rounded bg-brand/10 px-1.5 py-0.5 font-mono text-xs">.env</code> (Tavily, Serper or Brave also work).</p>
+          <p className="mt-3">Searches verified.realestate (the RERA registry mirror), MagicBricks, 99acres and others for each layout, reads the best pages, and asks Gemini to extract <strong>total plots, launch date, survey numbers, area and prices</strong>. Every value keeps its page link. Add <code className="rounded bg-brand/10 px-1.5 py-0.5 font-mono text-xs">JINA_API_KEY_1</code>, <code className="rounded bg-brand/10 px-1.5 py-0.5 font-mono text-xs">JINA_API_KEY_2</code> and so on to <code className="rounded bg-brand/10 px-1.5 py-0.5 font-mono text-xs">.env</code> (Tavily, Serper or Brave also work).</p>
+          <JinaKeys />
         </Source>
         <Source icon={<Sparkles size={22} />} title="Gemini">
           <div className="flex flex-wrap gap-2"><Status ok={env.gemini} yes="API key found" no="No GEMINI_API_KEY" /><Status ok={env.gemini_grounding === 'ok'} yes="Google Search grounding available" no="Google Search quota used up (not needed: web search above reads the pages)" /></div>

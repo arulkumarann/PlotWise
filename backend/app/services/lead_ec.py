@@ -10,12 +10,12 @@ from typing import Any, Callable
 from sqlalchemy import func
 
 from ..db import session_scope
-from ..models import Analysis, Layout, Lead, LeadDeleted, ReraProject
+from ..models import Analysis, ECTask, Layout, Lead, LeadDeleted, ReraProject
 from ..progress import emit
 from ..settings_schema import effective
 import time
 
-from . import lead_class, lead_log, lead_text, maplink, pipeline, tnrera
+from . import ec_gaps, lead_class, lead_log, lead_text, maplink, pipeline, tnrera
 
 # ec_status values: none (no pin yet) is shown as no_pin
 ACTIVE = ("preparing", "running")
@@ -110,7 +110,7 @@ def _start_ec(lead_id: str, start_job: Callable[[str, Callable], bool] | None = 
             old = None  # the pin moved: the nearby layouts are different, so this needs a new analysis (the old one stays as a record)
         if old is not None:  # run the same analysis again: finished EC searches are reused, nothing is created twice
             old.status, old.error, old.then_run, old.restarts = "preparing", "", True, 0
-            L.ec_status, L.ec_note, L.classified_at = "preparing", "", None
+            L.ec_status, L.ec_note, L.ec_hold, L.classified_at = "preparing", "", False, None
             if L.class_by != "manual":
                 L.lead_class, L.class_reason, L.class_metrics = "", "", {}
             added = add_missing(db, old, effective(db))
@@ -147,14 +147,72 @@ def _start_ec(lead_id: str, start_job: Callable[[str, Callable], bool] | None = 
         db.flush()
         for i, (d, p) in enumerate(chosen):
             db.add(_new_layout(a.id, i, d, p))
-        L.analysis_id, L.ec_status, L.ec_note = a.id, "preparing", ""
-        L.lead_class, L.class_by, L.class_reason, L.class_metrics, L.classified_at = "", "", "", {}, None
+        L.analysis_id, L.ec_status, L.ec_note, L.ec_hold = a.id, "preparing", "", False
+        _no_class(L)
         aid, n = a.id, len(chosen)
     emit(aid, "", f"Analysis created from a WhatsApp lead with {n} nearby layouts")
     if not start_job(aid, lambda ev: pipeline.prepare_then_run(aid, ev)):
         return False, "This analysis is already running"
     lead_log.log("ec", f"{who}: EC analysis started with {n} nearby layouts. Open the lead to type its CAPTCHAs", "ok", lead_id)
     return True, f"Started: {n} nearby layouts"
+
+
+def _no_class(L: Lead) -> None:
+    L.lead_class, L.class_by, L.class_reason, L.class_metrics, L.classified_at = "", "", "", {}, None
+
+
+def _detach(L: Lead) -> None:
+    """A lead as it was before its analysis: what was read from the chat or typed stays, the analysis and the class are gone."""
+    L.analysis_id, L.ec_status, L.ec_note, L.ec_hold = "", "none", "", True
+    _no_class(L)
+
+
+CLEARED = {"ec": "the EC run was deleted", "web": "the website prices were deleted", "all": "reset, its EC analysis, website prices and class are gone"}
+
+
+def clear(lead_id: str, what: str) -> tuple[bool, str]:
+    """Delete a part of what was worked out for a lead: "ec" = its EC run, "web" = what websites said, "all" = both and the class.
+    The lead itself, its chat and what a person typed stay. Returns (done, message)."""
+    if what not in CLEARED:
+        return False, "Choose what to delete: the EC run, the website prices or both"
+    notes: list = []
+    with session_scope() as db:
+        L = db.get(Lead, lead_id)
+        if L is None:
+            return False, "Lead not found"
+        a = db.get(Analysis, L.analysis_id) if L.analysis_id else None
+        if a is None and what != "all":
+            return False, "There is no analysis to delete from"
+        s = effective(db, a.overrides if a else None)
+        who = _who(L)
+        if what == "all":
+            shared = a is not None and db.query(Lead).filter(Lead.analysis_id == a.id, Lead.id != L.id).count() > 0
+            _detach(L)
+            _sync(db, L)
+            db.commit()
+            if a is not None and not shared:
+                pipeline.delete_analysis(db, a)  # stops it first if it runs
+        else:
+            if pipeline.jobs.running(a.id):
+                return False, "This analysis is running. Stop it on its own page first, or reset the whole lead"
+            if what == "ec":
+                pipeline.delete_ec_run(db, a)
+            else:
+                pipeline.delete_web_run(db, a, s)
+            for x in db.query(Lead).filter(Lead.analysis_id == a.id).all():
+                if what == "ec":
+                    x.ec_status, x.ec_note, x.ec_hold = "queued", "", True
+                    if x.class_by != "manual":
+                        _no_class(x)
+                if x.ec_status == "review":
+                    lead_class.classify_lead(db, x, explain=lambda _p, _m: "")  # the rule's own words: nothing for Gemini to explain
+                else:  # no class without an EC run, but the website prices there are stay on the page
+                    x.class_metrics = {"bench": lead_class.benchmark(db.query(Layout).filter_by(analysis_id=a.id).all(), s, None, a.area_price)}
+        notes.append(f"{who}: {CLEARED[what]}")
+    for n in notes:
+        lead_log.log("ec", n, "info", lead_id)
+    return True, {"ec": "The EC run is deleted. Website prices are kept", "web": "The website prices are deleted. The EC run is kept",
+                  "all": "The lead is reset. Its details and the chat are kept"}[what]
 
 
 def delete_leads(ids: list[str], with_analysis: bool = False) -> dict[str, int]:
@@ -235,7 +293,8 @@ def _sync(db, L: Lead, explain=None) -> bool:
         return before != (L.ec_status, L.ec_note, L.lead_class, L.class_reason)
     a = db.get(Analysis, L.analysis_id)
     if a is None:  # the analysis was deleted
-        L.analysis_id, L.ec_status, L.ec_note = "", "queued" if L.lat is not None else "no_pin", "The analysis was deleted"
+        _detach(L)
+        _sync(db, L)
         return True
     live = pipeline.jobs.running(a.id)
     st = a.status
@@ -247,7 +306,8 @@ def _sync(db, L: Lead, explain=None) -> bool:
             lead_class.classify_lead(db, L, explain)
     elif st == "plan_ready":  # the run ended without EC data (all searches skipped or failed)
         L.ec_status = "failed"
-        L.ec_note = "No EC data was retrieved. Open the analysis to see why, then run it again"
+        tasks = db.query(ECTask).filter(ECTask.analysis_id == a.id, ECTask.status != "split").all()
+        L.ec_note = f"No EC came in: {ec_gaps.why_nothing(tasks)}. Press Retry to search again"
     elif st in ("failed", "cancelled"):
         L.ec_status, L.ec_note = "failed", (a.error or "The analysis was cancelled")[:300]
     elif st == "draft":
@@ -300,7 +360,7 @@ def tick(explain=None, start_job=None) -> dict[str, int]:
         active = sum(1 for L in leads if L.ec_status in ACTIVE)
         auto = s["leads.ec_mode"] == "auto"
         room = max(0, int(s["leads.max_parallel_ec"]) - active)
-        queue = [L.id for L in sorted((x for x in leads if x.ec_status == "queued" and not x.analysis_id), key=lambda x: x.created_at)] if auto else []
+        queue = [L.id for L in sorted((x for x in leads if x.ec_status == "queued" and not x.analysis_id and not x.ec_hold), key=lambda x: x.created_at)] if auto else []
     for kind, msg, level, ref in notes:
         lead_log.log(kind, msg, level, ref)
     for lid in queue[:room]:

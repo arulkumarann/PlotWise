@@ -15,7 +15,7 @@ from ..db import get_db
 from ..models import Analysis, ECTask, Layout, Lead, LeadLog, ReraProject, WaContact, WaMessage, now
 from ..serialize import row, rows
 from ..services.excel_export import marks
-from ..services import ec_gaps, final_excel, lead_class, lead_doubles, lead_ec, lead_extract, lead_fields as F, lead_text, lead_worker, leads_excel, maplink, pace, pipeline, plan_check, tnrera, wa_media
+from ..services import ec_gaps, final_excel, lead_class, lead_doubles, lead_ec, lead_extract, lead_fields as F, lead_text, lead_worker, leads_excel, maplink, pace, pipeline, plan_check, tnrera, wa_media, websearch
 from ..settings_schema import effective
 
 router = APIRouter(prefix="/api/leads", tags=["leads"])
@@ -54,6 +54,10 @@ class LeadPatch(BaseModel):
 class DeleteIn(BaseModel):
     ids: list[str]
     with_analysis: bool = False
+
+
+class ClearIn(BaseModel):
+    what: str  # ec = the EC run, web = the website prices, all = both and the class
 
 
 class ClassIn(BaseModel):
@@ -151,6 +155,7 @@ def summary(db: Session = Depends(get_db)):
         "rera_layouts": db.query(func.count(ReraProject.reg_no)).scalar() or 0,
         "messages": db.query(func.count(WaMessage.id)).scalar() or 0,
         "media": wa_media.counts(),
+        "web_error": websearch.account_error(),  # the search account itself: no credit or a wrong key
         "worker": {"alive": lead_worker.alive(), "enabled": env().lead_worker, **{k: lead_worker.STATE[k] for k in ("started_at", "last_pass_at", "passes", "last_error")}},
     }
 
@@ -359,6 +364,17 @@ def delete_one(lid: str, with_analysis: bool = False, db: Session = Depends(get_
     _get(db, lid)
     db.close()
     return lead_ec.delete_leads([lid], with_analysis)
+
+
+@router.post("/{lid}/clear")
+def clear(lid: str, body: ClearIn, db: Session = Depends(get_db)):
+    """Delete the EC run, the website prices, or everything that was worked out for the lead. The lead and its chat stay."""
+    _get(db, lid)
+    db.close()
+    ok, msg = lead_ec.clear(lid, body.what)
+    if not ok:
+        raise HTTPException(409 if "running" in msg else 400, msg)
+    return {"ok": True, "message": msg}
 
 
 @router.post("/{lid}/ec")

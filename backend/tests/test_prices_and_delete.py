@@ -8,7 +8,7 @@ import pytest
 from app.config import env
 from app.db import SessionLocal
 from app.models import Analysis, ECEntry, ECTask, Layout, Lead, LeadDeleted, ReraProject, WaMessage, now
-from app.services import analytics, area_prices as P, lead_class as C, lead_ec as E, lead_extract as X, pipeline
+from app.services import analytics, area_prices as P, gemini, lead_class as C, lead_ec as E, lead_extract as X, pipeline, plain
 from app.services.websearch import Hit, SearchError
 from app.settings_schema import DEFAULTS, effective
 
@@ -22,6 +22,10 @@ def db(client):
     X._PAUSE_UNTIL = X._HALT_UNTIL = 0.0
     with SessionLocal() as s:
         yield s
+
+
+CREDIT = "the Jina credit is used up (add credit, or put a new Jina key on the server)"
+NO_ANSWER = "the websites did not answer (try again in a few minutes)"
 
 
 def S(**over):
@@ -156,17 +160,19 @@ def test_the_analysis_keeps_the_prices_and_does_not_ask_again_for_a_week(db, mon
     pipeline.area_research("a1", S())
     from app.models import Event
     msgs = [e.message for e in db.query(Event).order_by(Event.id).all()]
-    assert "HTTP 402" in msgs[-2] and "add JINA_API_KEY" in msgs[-1]
+    assert "credit is used up" in msgs[-2] and "add JINA_API_KEY" in msgs[-1]
     db.expire_all()
-    assert db.get(Analysis, "a1").area_price == {"error": "no search key is set on the server"}
+    assert db.get(Analysis, "a1").area_price == {"error": "no search key is set on the server (JINA_API_KEY)"}
 
 
 # ------------------------------------------------------------------ a search that failed, and villages further out
 def test_why_the_websites_could_not_be_read_in_plain_words():
-    why = P.websearch.plain_reason
-    assert why(SearchError('Jina search failed: HTTP 402 {"name":"InsufficientBalanceError"}')) == "the search account has run out of credit"
-    assert why(SearchError("Jina search failed: HTTP 401 x")) == "the search key is not accepted" and why(SearchError("HTTP 429")) == "too many searches at once"
-    assert why(SearchError("timed out")) == "the websites did not answer" and why(ValueError("no JSON")) == "Gemini could not read the pages"
+    why = plain.web
+    assert why(SearchError('Jina search failed: HTTP 402 {"name":"InsufficientBalanceError"}')) == CREDIT == why(SearchError("Jina Reader failed: HTTP 402 x"))
+    assert why(SearchError("Jina search failed: HTTP 401 x")) == "the Jina key is not accepted (put a working Jina key on the server)"
+    assert why(SearchError("Jina search failed: HTTP 429 x")) == "too many website searches at once (try again in a few minutes)"
+    assert why(SearchError("timed out")) == NO_ANSWER == why(SearchError("Jina search failed: HTTP 503 x")) and why(ValueError("no JSON")) == "the pages could not be read (try again)"
+    assert why(gemini.GeminiError("reply was not valid JSON")) == "Gemini's answer could not be used (try again)"
 
 
 def test_searches_that_partly_failed_are_told_apart_from_nothing_for_sale(monkeypatch):
@@ -177,12 +183,12 @@ def test_searches_that_partly_failed_are_told_apart_from_nothing_for_sale(monkey
 
     monkeypatch.setattr(P.websearch, "search", search)
     r = P.research(PLACES, "jina", "m", ask=lambda p, m: [])
-    assert r["n"] == 0 and r["error"] == "the search account has run out of credit"
+    assert r["n"] == 0 and r["error"] == CREDIT
     monkeypatch.setattr(P.websearch, "search", lambda *a: [])
     assert "error" not in P.research(PLACES, "jina", "m", ask=lambda p, m: [])  # searched properly: nothing is for sale
     monkeypatch.setattr(P.websearch, "search", lambda *a: [Hit("Plots", "https://www.nobroker.in/2", "y")])
     monkeypatch.setattr(P.websearch, "read_jina", lambda url: (_ for _ in ()).throw(SearchError("Jina Reader failed: HTTP 402 x")))
-    assert P.research(PLACES, "jina", "m", ask=lambda p, m: [])["error"] == "the search account has run out of credit"
+    assert P.research(PLACES, "jina", "m", ask=lambda p, m: [])["error"] == CREDIT
 
 
 def one_ad(p, place="Illalur"):
@@ -237,18 +243,18 @@ def test_a_failure_is_kept_on_the_analysis_and_cleared_by_the_next_good_search(d
 
     monkeypatch.setattr(P, "research", down)
     pipeline.area_research("a1", S())
-    assert state() == (None, "the search account has run out of credit")
+    assert state() == (None, CREDIT)
     monkeypatch.setattr(P, "research", good)
     pipeline.area_research("a1", S())
     assert state() == (3, None)
     monkeypatch.setattr(P, "research", down)
     pipeline.area_research("a1", S(), fresh=True)
-    assert state() == (3, "the search account has run out of credit")  # prices read before stay, with the warning
+    assert state() == (3, CREDIT)  # prices read before stay, with the warning
     monkeypatch.setattr(P, "research", good)
     pipeline.area_research("a1", S())  # not reused: the last search had failed
     assert state() == (3, None)
-    pipeline.area_research("a1", S(), fresh=True, missed=["the websites did not answer"])  # only a layout's own search failed
-    assert state() == (3, "the websites did not answer")
+    pipeline.area_research("a1", S(), fresh=True, missed=[NO_ANSWER])  # only a layout's own search failed
+    assert state() == (3, NO_ANSWER)
     n = {"i": 0}
 
     def half(places, *a):
@@ -257,7 +263,7 @@ def test_a_failure_is_kept_on_the_analysis_and_cleared_by_the_next_good_search(d
 
     monkeypatch.setattr(P, "research", half)
     pipeline.area_research("a1", S(), fresh=True)
-    assert state() == (1, "the search account has run out of credit")  # the nearest villages worked, the further ones did not
+    assert state() == (1, CREDIT)  # the nearest villages worked, the further ones did not
 
 
 # ------------------------------------------------------------------ phases that share a survey number

@@ -15,7 +15,7 @@ import threading
 import time
 from typing import Any, Callable
 
-from . import websearch
+from . import plain, websearch
 from .lead_fields import amount_to_inr, extent_to_sqft
 
 PER_SITE = 8  # one busy page must not decide the price alone
@@ -213,7 +213,7 @@ def research(places: list[dict[str, str]], provider: str, model: str, read_pages
 
     failed: list[Exception] = []
     hits = pages if pages is not None else find_pages(places, provider, read_pages, failed)
-    said = {"places": [p["village"] for p in places], **({"error": websearch.plain_reason(failed[0])} if failed else {})}
+    said = {"places": [p["village"] for p in places], **({"error": plain.web(failed[0])} if failed else {})}
     if not hits:
         return {**summarise([]), **said}
     names = ", ".join(dict.fromkeys(x for p in places for x in (p["village"], p["taluk"]) if x))

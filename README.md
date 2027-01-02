@@ -73,7 +73,7 @@ Everything user-tunable is in **Settings** (schema in `backend/app/settings_sche
 | Variable | Purpose |
 |---|---|
 | `GEMINI_API_KEY` | Gemini extraction. A key in `.env` overrides any stale one in your OS environment. |
-| `JINA_API_KEY` | Web research (search + page reader). `TAVILY_API_KEY`, `SERPER_API_KEY` or `BRAVE_API_KEY` also work. |
+| `JINA_API_KEY`, `JINA_API_KEY_1`, `JINA_API_KEY_2` ... | Web research (search + page reader). Numbered keys are used in order: the next one only when the one before has no credit left; the one without a number comes last. The Data page shows the tokens left. `TAVILY_API_KEY`, `SERPER_API_KEY` or `BRAVE_API_KEY` also work. |
 | `TNGIS_USER`, `TNGIS_PASSWORD` | Optional TNGIS survey lookup (see Limitations). |
 | `DATABASE_URL` | Defaults to local SQLite (`data/plotwise.db`). |
 | `CORS_ORIGINS` | Allowed web origins when the frontend is hosted elsewhere. |

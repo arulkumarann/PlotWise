@@ -10,7 +10,7 @@ import { CLASS, LEVELS } from '../lib/leads'
 import { useDebounced } from '../lib/hooks'
 import { ActivityFeed, LiveStatus } from '../components/leads/Activity'
 import { ClassPill, EcPill, SheetGrid } from '../components/leads/bits'
-import { DeleteLeads } from '../components/leads/dialogs'
+import { DeleteFromLead, DeleteLeads, type DeleteWhat } from '../components/leads/dialogs'
 import { ExcelFiles } from '../components/leads/ExcelFiles'
 import { Empty, ProgressBar, Spinner, useToast } from '../components/ui'
 
@@ -39,6 +39,7 @@ export default function Leads() {
   const [archived, setArchived] = useState(false)
   const [picked, setPicked] = useState<Set<string>>(new Set())
   const [asking, setAsking] = useState<string[] | null>(null)
+  const [one, setOne] = useState<string | null>(null)  // the lead whose trash button was pressed
   const q = useDebounced(search.trim(), 250)
   const filters: LeadFilters = { cls, status, deal, q, archived }
 
@@ -70,10 +71,17 @@ export default function Leads() {
     onError: (e: Error) => toast(e.message, 'bad'),
   })
 
+  const clear = useMutation({
+    mutationFn: async ({ id, what }: { id: string; what: DeleteWhat }) => (what === 'lead' ? (await api.deleteLeads([id], true), 'Lead deleted') : (await api.clearLead(id, what)).message),
+    onSuccess: (said, { id }) => { toast(said, 'ok'); setOne(null); pick(id, false); refresh(); ['analyses', 'lead'].forEach((k) => qc.invalidateQueries({ queryKey: [k] })) },
+    onError: (e: Error) => toast(e.message, 'bad'),
+  })
+
   const rows = list.data ?? []
   const chosen = rows.filter((r) => picked.has(r.id)) // only what is on screen: a filter never deletes something you cannot see
   const pick = (id: string, on: boolean) => setPicked((p) => { const n = new Set(p); if (on) n.add(id); else n.delete(id); return n })
   const toDelete = rows.filter((r) => asking?.includes(r.id))
+  const oneLead = rows.find((r) => r.id === one)
   const clsCount = (k: LeadClass) => s?.by_class[k === '' ? 'none' : k] ?? 0
   const filtered = !!(cls || status || deal || q)
   const reading = s?.extract.running || extract.isPending
@@ -86,6 +94,7 @@ export default function Leads() {
   return (
     <div className="grid gap-6">
       {asking && toDelete.length > 0 && <DeleteLeads names={toDelete.map((l) => l.title)} analyses={toDelete.filter((l) => l.analysis_id).length} busy={del.isPending} onCancel={() => setAsking(null)} onDelete={(w) => del.mutate({ ids: asking, withAnalysis: w })} />}
+      {oneLead && <DeleteFromLead name={oneLead.title} analysed={!!oneLead.analysis_id} running={oneLead.ec_status === 'preparing' || oneLead.ec_status === 'running'} busy={clear.isPending} onCancel={() => setOne(null)} onDelete={(what) => clear.mutate({ id: oneLead.id, what })} />}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <p className="label mb-2">WhatsApp leads</p>
@@ -104,7 +113,10 @@ export default function Leads() {
           <p><strong>Gemini is not set up on the server</strong>, so new WhatsApp messages cannot be turned into leads yet. Add <code>GEMINI_API_KEY</code> to the server's <code>.env</code> and restart.</p></div>
       )}
       {s?.extract.error && s.extract.gemini && (
-        <div className="flex items-start gap-3 rounded-2xl border border-bad/40 bg-bad/10 p-4 text-sm"><AlertTriangle size={18} className="mt-0.5 shrink-0 text-bad" /><p>The last read had a problem: {s.extract.error}. It will try again by itself.</p></div>
+        <div className="flex items-start gap-3 rounded-2xl border border-bad/40 bg-bad/10 p-4 text-sm"><AlertTriangle size={18} className="mt-0.5 shrink-0 text-bad" /><p>New messages could not be read: {s.extract.error}. It tries again by itself.</p></div>
+      )}
+      {s?.web_error && (
+        <div className="flex items-start gap-3 rounded-2xl border border-bad/40 bg-bad/10 p-4 text-sm"><AlertTriangle size={18} className="mt-0.5 shrink-0 text-bad" /><p><strong>Website prices cannot be read:</strong> {s.web_error}. Until then new leads get no selling price, so no class.</p></div>
       )}
       {s && !s.media.configured && s.media.pending > 0 && (
         <div className="flex items-start gap-3 rounded-2xl border border-warn/40 bg-warn/10 p-4 text-sm"><AlertTriangle size={18} className="mt-0.5 shrink-0 text-warn" />
@@ -218,7 +230,7 @@ export default function Leads() {
                             {(l.ec_status === 'failed' || l.ec_status === 'no_pin') && l.ec_note && <p title={l.ec_note} className={clsx('mt-1 max-w-[210px] text-[11px]', l.ec_status === 'failed' ? 'text-bad' : 'text-warn')}>{l.ec_note.length > 110 ? l.ec_note.slice(0, 110) + '…' : l.ec_note}</p>}
                           </td>
                           <td className="td whitespace-nowrap text-xs text-muted"><p className="flex items-center gap-1"><MessageSquareText size={12} /> {l.msg_count}</p>{l.last_msg_at && <p title={`Last message: ${dtime(l.last_msg_at)}`}>{day(l.last_msg_at)}</p>}</td>
-                          <td className="td"><button className="rounded-full p-2 text-muted transition hover:bg-bad/10 hover:text-bad" aria-label={`Delete ${l.title}`} onClick={(e) => { e.stopPropagation(); setAsking([l.id]) }}><Trash2 size={14} /></button></td>
+                          <td className="td"><button className="rounded-full p-2 text-muted transition hover:bg-bad/10 hover:text-bad" aria-label={`Delete ${l.title}`} onClick={(e) => { e.stopPropagation(); setOne(l.id) }}><Trash2 size={14} /></button></td>
                         </motion.tr>
                       )
                     })}

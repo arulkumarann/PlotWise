@@ -8,6 +8,7 @@ import time
 from typing import Any
 
 from ..config import env
+from . import plain
 
 _sem = threading.BoundedSemaphore(3)  # be polite to the API / free-tier limits
 _GROUNDING_BLOCKED_UNTIL = 0.0  # when Google-Search grounding hits its quota, stop trying for a while (retrying is pointless)
@@ -23,7 +24,11 @@ def _is_quota(msg: str) -> bool:
 
 
 class GeminiError(RuntimeError):
-    pass
+    """`why`: the reason in plain words, worked out from Google's whole answer before it is cut short."""
+
+    def __init__(self, message: str, why: str = "") -> None:
+        super().__init__(message)
+        self.why = why or plain.gemini(message)
 
 
 def extract_json(text: str) -> Any:
@@ -121,7 +126,7 @@ def _generate(prompt: str, model: str, *, search: bool, json_mode: bool, tempera
                 time.sleep(wait)
                 continue
             break
-    raise GeminiError(f"Gemini call failed: {str(last)[:200]}")
+    raise GeminiError(f"Gemini call failed: {str(last)[:200]}", plain.gemini(str(last)))
 
 
 # ---------------------------------------------------------------- public API

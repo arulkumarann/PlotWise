@@ -10,7 +10,7 @@ from ..config import env
 from ..db import get_db
 from ..models import GeoVillage, ReraProject
 from ..progress import stage_catalog
-from ..services import gemini, lead_class, lead_log, pipeline, tngis, tnrera, websearch
+from ..services import gemini, jina_keys, lead_class, lead_log, pipeline, tngis, tnrera, websearch
 from ..settings_schema import SCHEMA, class_numbers, effective, reset_values, save_values
 
 router = APIRouter(prefix="/api", tags=["meta"])
@@ -27,6 +27,19 @@ def meta():
         "counts": pipeline.data_counts(),
         "sync": pipeline.SYNC,
     }
+
+
+# ------------------------------------------------------------------ search keys
+@router.get("/jina-keys")
+def search_keys():
+    """Which Jina key is in use and how many tokens each has left. Names only, never a key."""
+    return jina_keys.status()
+
+
+@router.post("/jina-keys/check")
+def check_search_keys():
+    jina_keys.check()
+    return jina_keys.status()
 
 
 # ------------------------------------------------------------------ settings

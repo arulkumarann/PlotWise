@@ -19,7 +19,7 @@ async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
   try {
     res = await fetch(API + path, { ...init, headers: { ...headers, ...(init.headers as Record<string, string>) } })
   } catch {
-    throw new ApiError('Cannot reach the server. Is the backend running?', 0)
+    throw new ApiError('Cannot reach the PlotWise server. Check your internet. If that is fine the server is restarting: try again in a minute', 0)
   }
   if (res.status === 401 && path !== '/api/auth/login') {
     clearToken()
@@ -30,7 +30,10 @@ async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
     try {
       const j = await res.json()
       msg = typeof j.detail === 'string' ? j.detail : JSON.stringify(j.detail ?? j)
-    } catch { /* keep status text */ }
+    } catch { // no reason from PlotWise itself
+      if (res.status >= 502 && res.status <= 504) msg = 'The PlotWise server did not answer. It may be restarting: try again in a minute'
+      else if (res.status === 500) msg = 'Something went wrong on the PlotWise server. Try again in a minute'
+    }
     throw new ApiError(msg, res.status)
   }
   return res.json() as Promise<T>
@@ -154,6 +157,7 @@ export interface Lead {
   pin_options: { lat: number | null; lon: number | null; url: string }[]  // several locations came together: one has to be chosen
   pin_moved: boolean  // the pin is not where the analysis was made
   analysis_id: string; ec_status: EcStatus; ec_note: string
+  ec_hold: boolean  // its analysis was deleted by a person: in automatic mode it waits for Run
   lead_class: LeadClass; class_by: string; class_reason: string; classified_at: string | null
   archived: boolean; offer_count: number; msg_count: number; edited: string[]; confidence: number | null
   class_label: string; repeat: boolean; pin_link: string; analysis_status: string; analysis_progress: number
@@ -166,8 +170,10 @@ export interface LeadsSummary {
   extract: { running: boolean; at: string | null; error: string; stats: Record<string, number>; gemini: boolean; auto: boolean; total: number; done: number; current: string; started_at: string | null }
   worker: { alive: boolean; enabled: boolean; started_at: string | null; last_pass_at: string | null; passes: number; last_error: string }
   ec_mode: 'queue' | 'auto'; max_parallel_ec: number; rera_layouts: number; messages: number
+  web_error?: string  // the search account does not work: no credit or a wrong key
   media: { configured: boolean; pending: number; ok: number; expired: number; failed: number; placeholder: number }
 }
+export interface JinaKey { name: string; left: number | null; state: 'in_use' | 'ready' | 'used_up' | 'refused'; checked_at: number | null }
 export interface LogLine { id: number; ts: string; kind: 'read' | 'media' | 'pin' | 'ec' | 'system'; level: 'info' | 'ok' | 'warn' | 'error'; message: string; ref: string }
 export interface LeadMessage {
   id: string; direction: 'in' | 'out'; ts: string; type: string; text: string; lat: number | null; lon: number | null
@@ -264,6 +270,9 @@ export const api = {
   leadNearby: (id: string) => req<NearbyList>(`/api/leads/${id}/nearby`),
   patchLead: (id: string, b: Partial<Lead>) => req<{ lead: Lead; warnings: string[] }>(`/api/leads/${id}`, { method: 'PATCH', body: body(b) }),
   runLeadEc: (id: string, fresh = false) => req<{ ok: boolean; message: string }>(`/api/leads/${id}/ec${fresh ? '?fresh=true' : ''}`, { method: 'POST' }),
+  jinaKeys: () => req<JinaKey[]>('/api/jina-keys'),
+  checkJinaKeys: () => req<JinaKey[]>('/api/jina-keys/check', { method: 'POST' }),
+  clearLead: (id: string, what: 'ec' | 'web' | 'all') => req<{ ok: boolean; message: string }>(`/api/leads/${id}/clear`, { method: 'POST', body: body({ what }) }),
   deleteLeads: (ids: string[], withAnalysis: boolean) => req<{ deleted: number; analyses: number }>('/api/leads/delete', { method: 'POST', body: body({ ids, with_analysis: withAnalysis }) }),
   setLeadClass: (id: string, cls: string, reason = '') => req<{ lead: Lead }>(`/api/leads/${id}/class`, { method: 'POST', body: body({ cls, reason }) }),
   analysisPreview: (id: string) => req<WorkbookPreview>(`/api/analyses/${id}/preview`),

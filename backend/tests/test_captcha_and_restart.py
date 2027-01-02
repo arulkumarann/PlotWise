@@ -303,7 +303,7 @@ def test_a_run_that_ends_at_once_is_not_shown_as_running(client, db):
     assert client.post("/api/analyses/a1/run").status_code == 200
     wait_for(lambda: not P.jobs.running("a1"))
     a = client.get("/api/analyses/a1").json()
-    assert a["analysis"]["status"] == "failed" and "Nothing to search" in a["analysis"]["error"]
+    assert a["analysis"]["status"] == "failed" and a["analysis"]["error"].startswith("No layout could be searched")
 
 
 def test_missing_periods_reach_the_analysis_page(client, db):

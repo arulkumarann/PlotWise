@@ -346,6 +346,7 @@ class Lead(Base):
     # none | no_pin | queued | preparing | running | review | failed
     ec_status: Mapped[str] = mapped_column(String(12), default="none")
     ec_note: Mapped[str] = mapped_column(Text, default="")
+    ec_hold: Mapped[bool] = mapped_column(Boolean, default=False)  # a person deleted its analysis: in automatic mode it waits until somebody presses Run
     lead_class: Mapped[str] = mapped_column(String(8), default="")  # good | mid | bad | "" (not classified)
     class_by: Mapped[str] = mapped_column(String(8), default="")  # auto | manual
     class_reason: Mapped[str] = mapped_column(Text, default="")

@@ -20,7 +20,7 @@ def safe(text: str, limit: int = 240) -> str:
     """An error message with any configured secret blanked out, cut to a sensible length."""
     e = env()
     t = str(text)
-    for secret in (e.gemini_api_key, e.dualhook_api_key, e.r2_secret_access_key, e.r2_access_key_id):
+    for secret in (e.gemini_api_key, e.dualhook_api_key, e.r2_secret_access_key, e.r2_access_key_id, *(k for _, k in e.jina_keys)):
         if secret and len(secret) > 6:
             t = t.replace(secret, "***")
     return " ".join(t.split())[:limit]

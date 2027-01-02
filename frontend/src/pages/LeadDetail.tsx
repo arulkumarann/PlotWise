@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, ArrowLeft, Archive, Copy, Download, ExternalLink, FileSpreadsheet, FileText, Globe, Lock, MapPin, Mic, Play, Repeat, RotateCcw, Sheet, Trash2 } from 'lucide-react'
@@ -6,13 +6,14 @@ import clsx from 'clsx'
 import { api, type Lead, type LeadMessage, type Needed, type Profit } from '../lib/api'
 import { crore, date, dayOf, dtime, gain, inr, num } from '../lib/format'
 import { CLASS, LEVELS, leftOut, mapsUrl } from '../lib/leads'
+import { chatStart } from '../lib/chat'
 import { useCaptchas } from '../lib/hooks'
 import { CaptchaCard } from '../components/Captcha'
 import { ClassPill, EcPill } from '../components/leads/bits'
 import { MissingPeriods } from '../components/MissingPeriods'
 import { ProblemList } from '../components/Problems'
 import { WorkbookView } from '../components/WorkbookView'
-import { DeleteLeads, WebPriceList } from '../components/leads/dialogs'
+import { DeleteFromLead, WebPriceList, type DeleteWhat } from '../components/leads/dialogs'
 import { LandMonths, NearbyMonths } from '../components/leads/Monthly'
 import { NearbyLayouts } from '../components/leads/NearbyLayouts'
 import { LocationLink, Mark, NearbyMap } from '../components/NearbyMap'
@@ -150,11 +151,20 @@ export default function LeadDetail() {
   const [showXl, setShowXl] = useState(false)
   const [asking, setAsking] = useState(false)
   const [spot, setSpot] = useState<string | null>(null)  // the layout under the mouse, on the map or in the table
+  const chat = useRef<HTMLDivElement>(null)
   const settings = useQuery({ queryKey: ['settings'], queryFn: api.settings })
   const d = useQuery({
     queryKey: ['lead', id], queryFn: () => api.lead(id),
     refetchInterval: (q) => (q.state.data && ['preparing', 'running'].includes(q.state.data.lead.ec_status) ? 2500 : 8000),
   })
+  // the chat opens at the messages this lead was read from. Only the chat box scrolls, and only when the lead is opened, not at every refresh
+  const openAt = d.data ? chatStart(d.data.messages) : ''
+  useLayoutEffect(() => {
+    const box = chat.current
+    const msg = openAt && box?.querySelector<HTMLElement>(`[data-msg="${openAt}"]`)
+    if (box && msg) box.scrollTop = Math.max(0, msg.offsetTop - 44)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, !!d.data])
   // every registered layout around the pin: read apart from the lead, which refreshes every few seconds
   const around = useQuery({ queryKey: ['lead-nearby', id, d.data?.lead.lat, d.data?.lead.lon, d.data?.analysis?.layouts.length], queryFn: () => api.leadNearby(id), enabled: d.data?.lead.lat != null && d.data?.lead.lon != null, staleTime: 60_000 })
   const xl = useQuery({ queryKey: ['lead-xl', d.data?.analysis?.id], queryFn: () => api.analysisPreview(d.data!.analysis!.id), enabled: showXl && !!d.data?.analysis && d.data.analysis.status !== 'draft' })
@@ -167,8 +177,13 @@ export default function LeadDetail() {
   })
   const run = useMutation({ mutationFn: (fresh: boolean) => api.runLeadEc(id, fresh), onSuccess: (r) => { toast(r.message, 'ok'); refresh() }, onError: (e: Error) => toast(e.message, 'bad') })
   const del = useMutation({
-    mutationFn: (withAnalysis: boolean) => api.deleteLeads([id], withAnalysis),
-    onSuccess: () => { toast('Lead deleted', 'ok'); setAsking(false); ['leads', 'leads-summary', 'leads-sheet', 'analyses'].forEach((k) => qc.invalidateQueries({ queryKey: [k] })); nav('/app') },
+    mutationFn: async (what: DeleteWhat) => (what === 'lead' ? (await api.deleteLeads([id], true), 'Lead deleted') : (await api.clearLead(id, what)).message),
+    onSuccess: (said, what) => {
+      toast(said, 'ok'); setAsking(false)
+      ;['leads', 'leads-summary', 'leads-sheet', 'analyses'].forEach((k) => qc.invalidateQueries({ queryKey: [k] }))
+      if (what === 'lead') nav('/app')
+      else { setShowXl(false); qc.invalidateQueries({ queryKey: ['lead', id] }); qc.invalidateQueries({ queryKey: ['lead-nearby', id] }) }
+    },
     onError: (e: Error) => toast(e.message, 'bad'),
   })
   const websites = useMutation({ mutationFn: () => api.refreshWebsites(d.data!.analysis!.id), onSuccess: () => { toast('Reading the websites again. The class updates by itself in about a minute', 'ok'); refresh() }, onError: (e: Error) => toast(e.message, 'bad') })
@@ -203,7 +218,7 @@ export default function LeadDetail() {
 
   return (
     <div className="grid gap-6">
-      {asking && <DeleteLeads names={[L.title]} analyses={A ? 1 : 0} busy={del.isPending} onCancel={() => setAsking(false)} onDelete={(w) => del.mutate(w)} />}
+      {asking && <DeleteFromLead name={L.title} analysed={!!A} running={busy || !!A?.running} busy={del.isPending} onCancel={() => setAsking(false)} onDelete={(w) => del.mutate(w)} />}
       <div>
         <Link to="/app" className="mb-4 inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.2em] text-muted hover:text-brand"><ArrowLeft size={13} /> All leads</Link>
         <div className="flex flex-wrap items-start justify-between gap-4">
@@ -221,11 +236,11 @@ export default function LeadDetail() {
           <div className="flex flex-wrap items-center gap-2">
             <button className="btn btn-primary" disabled={!canRun || run.isPending} title={canRun ? '' : busy ? 'Already running' : 'Add the pin location first'} onClick={() => run.mutate(false)}>
               {run.isPending ? <Spinner /> : L.ec_status === 'review' || L.ec_status === 'failed' ? <RotateCcw size={14} /> : <Play size={14} />}
-              {fresh > 0 ? `Add ${fresh} new layout${fresh === 1 ? '' : 's'}${L.unfinished_searches > 0 ? `, retry ${L.unfinished_searches}` : ''}` : L.unfinished_searches > 0 && !busy ? `Retry ${L.unfinished_searches} failed search${L.unfinished_searches === 1 ? '' : 'es'}` : L.ec_status === 'review' ? 'Update analysis' : L.ec_status === 'failed' ? 'Retry analysis' : 'Run EC analysis'}
+              {L.ec_status === 'queued' ? 'Run EC analysis' : fresh > 0 ? `Add ${fresh} new layout${fresh === 1 ? '' : 's'}${L.unfinished_searches > 0 ? `, retry ${L.unfinished_searches}` : ''}` : L.unfinished_searches > 0 && !busy ? `Retry ${L.unfinished_searches} failed search${L.unfinished_searches === 1 ? '' : 'es'}` : L.ec_status === 'review' ? 'Update analysis' : L.ec_status === 'failed' ? 'Retry analysis' : 'Run EC analysis'}
             </button>
-            {A && !busy && <button className="btn btn-ghost" disabled={run.isPending} title="Search every layout on the portal again" onClick={() => confirm('Start over? Every EC is searched again, so every CAPTCHA has to be typed again. To repeat only what failed, use the blue button.') && run.mutate(true)}>Start over</button>}
+            {A && !busy && L.ec_status !== 'queued' && <button className="btn btn-ghost" disabled={run.isPending} title="Search every layout on the portal again" onClick={() => confirm('Start over? Every EC is searched again, so every CAPTCHA has to be typed again. To repeat only what failed, use the blue button.') && run.mutate(true)}>Start over</button>}
             <button className="btn btn-ghost" onClick={() => save.mutate({ archived: !L.archived }, { onSuccess: () => { if (!L.archived) nav('/app') } })}><Archive size={13} /> {L.archived ? 'Restore' : 'Archive'}</button>
-            <button className="btn btn-ghost !px-3 hover:!border-bad/50 hover:text-bad" aria-label="Delete lead" title="Delete this lead" onClick={() => setAsking(true)}><Trash2 size={14} /></button>
+            <button className="btn btn-ghost !px-3 hover:!border-bad/50 hover:text-bad" aria-label="Delete" title="Delete the EC run, the website prices or the lead" onClick={() => setAsking(true)}><Trash2 size={14} /></button>
           </div>
         </div>
       </div>
@@ -262,7 +277,7 @@ export default function LeadDetail() {
             <section className="card p-6">
               <div className="flex flex-wrap items-center justify-between gap-3"><p className="label">Nearby plot price</p>{refreshWebsites}</div>
               {webError && (
-                <p className="mt-3 flex items-start gap-2 rounded-xl border border-bad/40 bg-bad/10 p-3 text-xs"><AlertTriangle size={14} className="mt-0.5 shrink-0 text-bad" /><span><strong>{bench.market_ppsf ? 'Some website prices' : 'Website prices'} could not be checked:</strong> {webError}. {bench.market_ppsf ? 'The price below may miss some adverts.' : 'So this lead has no selling price yet.'} Press “Refresh website prices” to try again.</span></p>
+                <p className="mt-3 flex items-start gap-2 rounded-xl border border-bad/40 bg-bad/10 p-3 text-xs"><AlertTriangle size={14} className="mt-0.5 shrink-0 text-bad" /><span><strong>{bench.market_ppsf ? 'Some website prices' : 'Website prices'} could not be checked:</strong> {webError}. {bench.market_ppsf ? 'The price below may miss some adverts.' : 'So this lead has no selling price yet.'} Once that is fixed, press “Refresh website prices”.</span></p>
               )}
               {bench.web.n > 0 && (
                 <>
@@ -281,7 +296,7 @@ export default function LeadDetail() {
               {A && <Link to={`/app/a/${A.id}`} className="inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.14em] text-brand hover:underline">Open full analysis <ExternalLink size={12} /></Link>}
             </div>
             {L.pin_moved && !busy && <p className="mt-3 flex items-start gap-2 rounded-xl border border-warn/40 bg-warn/10 p-3 text-xs"><AlertTriangle size={14} className="mt-0.5 shrink-0 text-warn" /><span><strong>The pin is now somewhere else.</strong> This analysis is for the older place. Press the blue button at the top to analyse the new one.</span></p>}
-            {!A && <p className="mt-3 text-sm text-muted">{L.lat == null ? (L.ec_note ? <span className="text-warn">{L.ec_note}</span> : 'No pin yet. Paste a Google Maps link or the coordinates below.') : L.ec_status === 'failed' ? <span className="text-bad">{L.ec_note}</span> : 'Not started. It will look at layouts registered near the pin and read their Encumbrance Certificates.'}</p>}
+            {!A && <p className="mt-3 text-sm text-muted">{L.lat == null ? (L.ec_note ? <span className="text-warn">{L.ec_note}</span> : 'No pin yet. Paste a Google Maps link or the coordinates below.') : L.ec_status === 'failed' ? <span className="text-bad">{L.ec_note}</span> : `Not started. It will look at layouts registered near the pin and read their Encumbrance Certificates.${L.ec_hold && val['leads.ec_mode'] === 'auto' ? ' You deleted the last one, so it waits until you press Run EC analysis.' : ''}`}</p>}
             {A && (
               <>
                 <p className="mt-2 text-sm">{A.name} · {A.radius_km} km around the pin · {nearest.length} nearby layouts</p>
@@ -379,14 +394,14 @@ export default function LeadDetail() {
 
           <section className="card p-6">
             <div className="mb-4 flex items-center justify-between gap-3"><p className="label">Chat · {messages.length} messages</p><p className="text-[11px] text-muted">Outlined messages were used to fill this lead</p></div>
-            <div className="grid max-h-[620px] gap-2.5 overflow-y-auto pr-1">
+            <div ref={chat} className="relative grid max-h-[620px] gap-2.5 overflow-y-auto pr-1">
               {messages.map((m, i) => {
                 const day = dayOf(m.ts)
                 const sep = i === 0 || dayOf(messages[i - 1].ts) !== day
                 return (
                   <Fragment key={m.id}>
                     {sep && <p className="my-1 text-center font-mono text-[10px] uppercase tracking-[0.18em] text-muted">{new Date(day + 'T00:00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })}</p>}
-                    <Bubble m={m} />
+                    <div data-msg={m.id}><Bubble m={m} /></div>
                   </Fragment>
                 )
               })}

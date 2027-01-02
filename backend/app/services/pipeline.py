@@ -18,7 +18,7 @@ from types import SimpleNamespace
 from typing import Any, Callable
 from urllib.parse import urlparse
 
-from sqlalchemy import func
+from sqlalchemy import String, func
 
 from ..config import env
 from ..db import session_scope
@@ -26,7 +26,7 @@ from ..models import Analysis, AppSetting, CaptchaRequest, ECEntry, ECTask, Even
 from ..progress import emit, set_progress
 from ..settings_schema import effective
 from . import ec_dates as D
-from . import area_prices, ec_gaps, gemini, geo, lead_class, plan_check, tngis, tnrera, websearch
+from . import area_prices, ec_gaps, gemini, geo, lead_class, plain, plan_check, tngis, tnrera, websearch
 from .analytics import COUNT_VERSION, apply_metrics, belongs, classify_first_sales, compute_metrics, fill_prices
 from .captcha import broker
 from .ec_parser import ParsedEC, parse_ec_pdf
@@ -298,8 +298,9 @@ def prepare(analysis_id: str, cancel: threading.Event) -> None:
         set_progress(analysis_id, status="cancelled")
         emit(analysis_id, "", "Cancelled", level="warn")
     except Exception as e:  # noqa: BLE001
-        set_progress(analysis_id, status="failed", error=str(e)[:500])
-        emit(analysis_id, "", f"Preparation failed: {str(e)[:300]}", level="error")
+        why = plain.run(e)
+        set_progress(analysis_id, status="failed", error=why)
+        emit(analysis_id, "", f"The preparation stopped. {why}", level="error")
 
 
 def prepare_then_run(analysis_id: str, cancel: threading.Event) -> None:
@@ -379,8 +380,8 @@ def web_research(analysis_id: str, lay: Layout, subject: str, s: dict[str, Any],
                                   domains=websearch.split_domains(str(s["web.domains"])), n=int(s["web.max_results"]),
                                   read_pages=int(s["web.read_pages"]), rera_no=lay.rera_no, taluk=lay.taluk, fresh=bool(fresh))
     except websearch.SearchError as e:
-        missed.append(websearch.plain_reason(e))
-        emit(analysis_id, "layouts", f"{name}: web search failed ({str(e)[:110]})", level="warn")
+        missed.append(plain.web(e))
+        emit(analysis_id, "layouts", f"{name}: websites could not be searched: {plain.web(e)}", level="warn")
         return 0
     if not (env().has_gemini and s["sources.gemini"]):
         emit(analysis_id, "layouts", f"{name}: found {len(hits)} pages but Gemini is off, cannot read them", level="warn")
@@ -389,8 +390,8 @@ def web_research(analysis_id: str, lay: Layout, subject: str, s: dict[str, Any],
     try:
         prices = area_prices.development_prices(name, lay.village, lay.taluk, lay.developer, provider, str(s["gemini.model"]), int(s["web.read_pages"]), fresh)
     except Exception as e:  # noqa: BLE001 - the other facts are still worth having
-        missed.append(websearch.plain_reason(e))
-        emit(analysis_id, "layouts", f"{name}: website prices could not be read ({str(e)[:110]})", level="warn")
+        missed.append(plain.web(e))
+        emit(analysis_id, "layouts", f"{name}: website prices could not be read: {plain.web(e)}", level="warn")
     if not hits and not any(prices.get(k) for k in ("asking", "launch")):
         emit(analysis_id, "layouts", f"{name}: no real-estate pages found for it", level="info")
         return 0
@@ -398,7 +399,7 @@ def web_research(analysis_id: str, lay: Layout, subject: str, s: dict[str, Any],
         facts = gemini.extract_layout_facts(name, {"village": lay.village, "district": lay.district, "developer": lay.developer, "near": subject},
                                             hits, s["gemini.model"])
     except Exception as e:  # noqa: BLE001
-        emit(analysis_id, "layouts", f"{name}: could not read the pages ({str(e)[:110]})", level="warn")
+        emit(analysis_id, "layouts", f"{name}: details on the websites could not be read: {plain.web(e)}", level="warn")
         facts = {}
     set_: list[str] = []
     # Prices: every advert of this development, worked out in code. Never from its ECs (deeds show the guideline value).
@@ -472,7 +473,7 @@ def refresh_websites(analysis_id: str, cancel: threading.Event) -> None:
         if not missed:
             emit(analysis_id, "layouts", "Website prices and details are up to date", level="ok")
     except Exception as e:  # noqa: BLE001
-        emit(analysis_id, "layouts", f"Reading the websites failed: {str(e)[:200]}", level="error")
+        emit(analysis_id, "layouts", f"Reading the websites stopped: {plain.run(e)}", level="error")
 
 
 def area_research(analysis_id: str, s: dict[str, Any], fresh: bool = False, missed: list[str] | None = None) -> None:
@@ -489,7 +490,7 @@ def area_research(analysis_id: str, s: dict[str, Any], fresh: bool = False, miss
 
     provider = websearch.pick_provider(str(s["web.provider"]))
     if not provider:
-        return failed("no search key is set on the server", "No website prices: add JINA_API_KEY to .env")
+        return failed("no search key is set on the server (JINA_API_KEY)", "No website prices: add JINA_API_KEY to .env")
     if not (env().has_gemini and s["sources.gemini"]):
         return failed("Gemini is off, and it is needed to read the pages", "No website prices: Gemini is needed to read the pages")
     need = int(s["leads.web_min_listings"])
@@ -516,15 +517,15 @@ def area_research(analysis_id: str, s: dict[str, Any], fresh: bool = False, miss
     try:
         r = area_prices.research(places, provider, model)
     except Exception as e:  # noqa: BLE001
-        why = websearch.plain_reason(e)
-        return failed(why, f"Website prices could not be checked: {why} ({str(e)[:140]})")
+        why = plain.web(e)
+        return failed(why, f"Website prices could not be checked: {why}")
     if r["n"] + own < need and further:
         names = ", ".join(p["village"] for p in further)
         emit(analysis_id, "layouts", f"Only {r['n']} plot adverts in the nearest villages: looking further, in {names}")
         try:
             r = area_prices.widen(r, area_prices.research(further, provider, model), further)
         except Exception as e:  # noqa: BLE001 - what the nearest villages gave is kept
-            r = {**r, "error": websearch.plain_reason(e)}
+            r = {**r, "error": plain.web(e)}
     if missed and not r.get("error"):
         r = {**r, "error": missed[0]}
     if r.get("error"):
@@ -638,7 +639,7 @@ def _stage_layouts(analysis_id: str, layout_ids: list[str], s: dict[str, Any], c
                         lay.notes = (lay.notes + "\n" if lay.notes else "") + "Gemini sources: " + "; ".join(x["url"] for x in srcs[:4])
                     emit(analysis_id, "layouts", f"{name}: Gemini filled {len(ch)} fields", level="ok" if ch else "info")
                 except Exception as e:  # noqa: BLE001
-                    emit(analysis_id, "layouts", f"{name}: Gemini lookup skipped ({str(e)[:120]})", level="warn")
+                    emit(analysis_id, "layouts", f"{name}: no help from Gemini: {plain.gemini(e)}", level="warn")
             if a.subject_lat is not None and a.subject_lon is not None and lay.lat is not None and lay.lon is not None:
                 lay.distance_km = round(tnrera.haversine_km(a.subject_lat, a.subject_lon, lay.lat, lay.lon), 2)
             lay.status = "enriched"
@@ -848,7 +849,59 @@ def delete_analysis(db, a: Analysis) -> None:
         db.query(model).filter_by(analysis_id=aid).delete()
     db.delete(a)
     db.commit()
-    shutil.rmtree(env().data_dir / "ec" / aid, ignore_errors=True)
+    shutil.rmtree(_ec_dir(aid), ignore_errors=True)
+
+
+def _ec_dir(aid: str) -> Path:
+    return env().data_dir / "ec" / aid
+
+
+def _leave_nothing(aid: str) -> None:
+    """The end of a job: when its analysis was deleted while it ran, a file it still wrote goes too."""
+    with session_scope() as db:
+        gone = db.get(Analysis, aid) is None
+    if gone:
+        shutil.rmtree(_ec_dir(aid), ignore_errors=True)
+
+
+def _forget_source(db, lay: Layout, source: str, keep: tuple[str, ...] = ()) -> None:
+    """Empties the fields that came from one source, and fills them from the registration again where it says something."""
+    prov = dict(lay.provenance or {})
+    for k in [k for k, v in prov.items() if (v or {}).get("source") == source and k not in keep and k in Layout.__table__.columns]:
+        setattr(lay, k, "" if isinstance(Layout.__table__.columns[k].type, String) else None)
+        prov.pop(k)
+    lay.provenance = prov
+    r = db.get(ReraProject, lay.rera_no) if lay.rera_no else None
+    if r is not None:
+        _apply(lay, tnrera.rera_to_layout_fields(r), "rera", "https://rera.tn.gov.in/registered-layout/tn", 1.0)
+
+
+def delete_ec_run(db, a: Analysis) -> None:
+    """Only the EC part goes: the searches, the sales read from them and the downloaded files. The layouts, their search plans and everything
+    from websites stay. The analysis waits to be run again. Not for an analysis that is running."""
+    for model in (ECEntry, ECTask, CaptchaRequest):
+        db.query(model).filter_by(analysis_id=a.id).delete()
+    for lay in db.query(Layout).filter_by(analysis_id=a.id).all():
+        _forget_source(db, lay, "derived")
+        lay.metrics = {}
+    a.status, a.stage, a.stage_progress, a.progress, a.error, a.then_run, a.restarts = "draft", "", 0.0, 0.0, "", False, 0
+    db.commit()
+    shutil.rmtree(_ec_dir(a.id), ignore_errors=True)
+
+
+WEB_NOTES = ("Web sources: ", "Sources disagree: ", "Listing sites say ")
+
+
+def delete_web_run(db, a: Analysis, s: dict[str, Any]) -> None:
+    """Only what websites said goes: the prices and the details of the layouts. What a person typed, the registrations and the ECs stay, and so
+    do a layout's survey numbers and village, because its EC was searched with them. Not for an analysis that is running."""
+    a.area_price = {}
+    for lay in db.query(Layout).filter_by(analysis_id=a.id).all():
+        _forget_source(db, lay, "web", keep=("survey_numbers", "village"))
+        lay.notes = "\n".join(x for x in (lay.notes or "").split("\n") if not x.startswith(WEB_NOTES))
+        if lay.metrics:
+            recompute_layout(db, lay, s)
+    db.commit()
 
 
 def _leaves(tasks: list[ECTask], root: ECTask) -> tuple[set[str], list[ECTask]]:
@@ -950,7 +1003,7 @@ def run_analysis(analysis_id: str, cancel: threading.Event, resume: bool = False
             a.then_run = False
         task_ids = _open_searches(analysis_id) if resume else build_tasks(analysis_id, s)
         if not task_ids and not resume:
-            raise RuntimeError("Nothing to search: no layout has a complete plan (SRO, village and survey numbers).")
+            raise plain.PlotWiseError("No layout could be searched: the sub-registrar office, the village or the survey numbers are missing. Fill them in on the Plan tab of the analysis, then run it")
         set_progress(analysis_id, "ec_fetch", 0.0, status="running", error="")
         emit(analysis_id, "ec_fetch", f"{len(task_ids)} EC searches left" if resume else f"{len(task_ids)} EC searches planned")
         _stage_fetch(analysis_id, task_ids, s, cancel)
@@ -960,14 +1013,17 @@ def run_analysis(analysis_id: str, cancel: threading.Event, resume: bool = False
         _stage_export(analysis_id, s)
         with session_scope() as db:
             got_data = db.query(ECEntry).filter_by(analysis_id=analysis_id).count() > 0
+            tasks = db.query(ECTask).filter(ECTask.analysis_id == analysis_id, ECTask.status != "split").all()
+            answered = bool(tasks) and all(t.status in ("done", "empty") for t in tasks)  # the portal answered everything: no registrations is a result too
+            why = "" if got_data or answered else ec_gaps.why_nothing(tasks)
             db.get(Analysis, analysis_id).restarts = 0
-        if got_data:
+        if got_data or answered:
             set_progress(analysis_id, "export", 1.0, status="review")
-            emit(analysis_id, "export", "Analysis ready — review it and download the Excel", level="ok")
+            emit(analysis_id, "export", "Analysis ready — review it and download the Excel" if got_data else "Every search is finished: the portal has no registrations for these layouts", level="ok")
         else:
             # nothing was retrieved (all searches skipped/failed): back to the plan so the run can simply be repeated
             set_progress(analysis_id, "plan", 1.0, status="plan_ready")
-            emit(analysis_id, "export", "No EC data was retrieved. Press Run to try the searches again.", level="warn")
+            emit(analysis_id, "export", f"No EC came in: {why}. Press Run to try the searches again.", level="warn")
     except Cancelled:
         broker.cancel_analysis(analysis_id)
         if jobs.stopping:
@@ -975,8 +1031,11 @@ def run_analysis(analysis_id: str, cancel: threading.Event, resume: bool = False
         set_progress(analysis_id, status="cancelled")
         emit(analysis_id, "", "Cancelled", level="warn")
     except Exception as e:  # noqa: BLE001
-        set_progress(analysis_id, status="failed", error=str(e)[:500])
-        emit(analysis_id, "", f"Run failed: {str(e)[:300]}", level="error")
+        why = plain.run(e)
+        set_progress(analysis_id, status="failed", error=why)
+        emit(analysis_id, "", f"The EC run stopped. {why}", level="error")
+    finally:
+        _leave_nothing(analysis_id)
 
 
 class DayLimit:

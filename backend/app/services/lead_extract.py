@@ -6,6 +6,7 @@ Nothing here sends a message. Only the stored copies of messages are read.
 """
 from __future__ import annotations
 
+import logging
 import re
 import threading
 import time
@@ -21,7 +22,7 @@ from ..config import env
 from ..db import session_scope
 from ..models import Lead, LeadDeleted, WaContact, WaMessage, now
 from ..settings_schema import effective
-from . import gemini, lead_fields as F, lead_log, lead_places, lead_text, maplink
+from . import gemini, lead_fields as F, lead_log, lead_places, lead_text, maplink, plain
 
 _lock = threading.Lock()
 _FAIL: dict[str, float] = {}  # sender -> when the last attempt failed
@@ -497,6 +498,8 @@ def run(limit_contacts: int | None = None, resolver: Callable[[str], tuple[Any, 
             except Exception as e:  # noqa: BLE001 - one sender failing must not stop the others
                 _FAIL[contact] = time.time()
                 msg = lead_log.safe(e)
+                why = plain.gemini(e) if isinstance(e, gemini.GeminiError) or "gemini" in msg.lower() else msg
+                logging.getLogger("plotwise.leads").warning("reading …%s failed: %s", contact[-4:], msg)
                 if "429" in msg or "RESOURCE_EXHAUSTED" in msg:
                     with _prog:
                         fresh = time.time() >= _PAUSE_UNTIL
@@ -505,16 +508,16 @@ def run(limit_contacts: int | None = None, resolver: Callable[[str], tuple[Any, 
                         lead_log.log("read", f"Gemini says it is being asked too fast: pausing all reading for {RATE_PAUSE_S} seconds", "warn")
                 with _prog:
                     stats["errors"] += 1
-                    LAST["error"] = msg
+                    LAST["error"] = why
                     LAST["done"] += 1
                     streak[0], streak[1] = msg, (streak[1] + 1 if streak[0] == msg else 1)
                     stop_now = streak[1] >= SAME_ERROR_STOP and stats["contacts"] == 0 and not stopped.is_set()
                     if stop_now:
                         stopped.set()
                         _HALT_UNTIL = time.time() + HALT_S
-                lead_log.log("read", f"…{contact[-4:]}: could not be read: {msg}. Will retry in {RETRY_AFTER_S // 60} min", "error")
+                lead_log.log("read", f"…{contact[-4:]}: could not be read: {why}. Will retry in {RETRY_AFTER_S // 60} min", "error")
                 if stop_now:
-                    lead_log.log("read", f"Stopped after {SAME_ERROR_STOP} identical errors in a row and nothing read: {msg}. Fix that, then press Read new messages "
+                    lead_log.log("read", f"Stopped after {SAME_ERROR_STOP} identical errors in a row and nothing read: {why}. Fix that, then press Read new messages "
                                          f"(it also retries by itself in {HALT_S // 60} minutes)", "error")
                 return
             with _prog:
