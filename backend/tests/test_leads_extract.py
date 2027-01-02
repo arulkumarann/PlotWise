@@ -186,3 +186,18 @@ def test_transcript_labels_who_said_what_and_hides_nothing_important(db):
     assert "#1" in text and "SENDER: available" in text and "SUBHAM: price?" in text
     assert "[map pin 12.900000, 80.100000]" in text and "[voice note, not read]" in text
     assert len(by_no) == 4
+
+
+def test_read_again_keeps_what_a_person_typed_and_makes_no_second_lead(db):
+    msg(db, A, 1, "Sir 1.25 acres Pallikaranai, per ground 1.40 crores")
+    msg(db, A, 2, "road 40 feet, frontage 175 feet")
+    msg(db, "919000000032", 1, "hello", status="done")
+    ask = fake({**OR_OFFER, "offers": [{**OR_OFFER["offers"][0], "pin_message": None, "place": "Pallikaranai"}]})
+    X.run(ask=ask, resolver=no_pin)
+    db.query(Lead).update({"place": "Typed Place", "road_width": "", "edited": ["place"]})
+    db.commit()
+    assert X.read_again() == 2 and len(X.pending_contacts(db)) == 2
+    X.run(ask=lambda p, m: ask(p, m) if "Pallikaranai" in p.rsplit("hello", 1)[0][-900:] else {"offers": []}, resolver=no_pin)
+    db.expire_all()
+    L = db.query(Lead).one()
+    assert (L.place, L.road_width, L.offer_count) == ("Typed Place", "40 feet", 1) and X.pending_contacts(db) == []

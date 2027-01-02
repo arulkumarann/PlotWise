@@ -10,6 +10,7 @@ from typing import Any
 from ..config import env
 from . import plain
 
+TIMEOUT_S = 180  # a page full of adverts takes gemini-helium about 45 s; without a limit a lost connection would hold a lead up for ever
 _sem = threading.BoundedSemaphore(3)  # be polite to the API / free-tier limits
 _GROUNDING_BLOCKED_UNTIL = 0.0  # when Google-Search grounding hits its quota, stop trying for a while (retrying is pointless)
 _GROUNDING_PAUSE_S = 30 * 60
@@ -61,6 +62,7 @@ def _client():
     """One Gemini client, kept alive and shared. (A client made fresh for each call and dropped at once gets CLOSED by the newer
     google-genai library when it is garbage collected, which made every call fail with 'the client has been closed'.)"""
     from google import genai
+    from google.genai import types
 
     key = env().gemini_api_key
     if not key:
@@ -68,7 +70,7 @@ def _client():
     with _clients_lock:
         c = _clients.get(key)
         if c is None:
-            c = _clients[key] = genai.Client(api_key=key)
+            c = _clients[key] = genai.Client(api_key=key, http_options=types.HttpOptions(timeout=TIMEOUT_S * 1000))
         return c
 
 
@@ -79,6 +81,15 @@ def _wait_for(msg: str, attempt: int) -> float | None:
     m = re.search(r"retry in ([\d.]+)\s*s|retryDelay\W+([\d.]+)s", msg, re.I)
     told = float(m.group(1) or m.group(2)) if m else 0.0
     return max(2 * (attempt + 1), min(told + 1, 65)) if told <= 90 else None
+
+
+def _text(resp: Any) -> str:
+    """The answer without the model's own thoughts. (`resp.text` says the same but writes a warning to the log for every call of a model that thinks.)"""
+    try:
+        parts = resp.candidates[0].content.parts
+        return "".join(p.text for p in parts if isinstance(p.text, str) and not getattr(p, "thought", None))
+    except (AttributeError, IndexError, TypeError):
+        return resp.text or ""
 
 
 def _generate(prompt: str, model: str, *, search: bool, json_mode: bool, temperature: float = 0.1) -> tuple[str, list[dict[str, str]]]:
@@ -97,7 +108,7 @@ def _generate(prompt: str, model: str, *, search: bool, json_mode: bool, tempera
             client = _client()  # held in a variable for the whole call
             with _sem:
                 resp = client.models.generate_content(model=model, contents=prompt, config=cfg)
-            text = resp.text or ""
+            text = _text(resp)
             sources: list[dict[str, str]] = []
             try:
                 gm = resp.candidates[0].grounding_metadata
@@ -119,7 +130,7 @@ def _generate(prompt: str, model: str, *, search: bool, json_mode: bool, tempera
                 global _GROUNDING_BLOCKED_UNTIL
                 _GROUNDING_BLOCKED_UNTIL = time.time() + _GROUNDING_PAUSE_S
                 break  # a search quota will not clear in a few seconds
-            if any(s in msg for s in ("429", "503", "overloaded", "unavailable", "rate")) and attempt < 3:
+            if any(s in msg for s in ("429", "503", "overloaded", "unavailable", "rate", "timed out", "timeout")) and attempt < 3:
                 wait = _wait_for(str(e), attempt)
                 if wait is None:
                     break

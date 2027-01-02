@@ -400,6 +400,15 @@ def pending_contacts(db: Session, quiet_s: float = 0) -> list[str]:
     return [c for c, first, last in rows if not quiet_s or (t - last).total_seconds() >= quiet_s or (t - first).total_seconds() >= 300]
 
 
+def read_again() -> int:
+    """Every chat is read once more by the background loop, after a change of the model or its instructions: the newest message of each counts
+    as unread. Fields changed by hand and deleted leads stay as they are. Returns how many chats."""
+    with session_scope() as db:
+        newest = {c: i for i, c in db.query(WaMessage.id, WaMessage.contact).order_by(WaMessage.ts, WaMessage.created_at).all()}
+        db.query(WaMessage).filter(WaMessage.id.in_(list(newest.values()))).update({"extract_status": "pending"}, synchronize_session=False)
+    return len(newest)
+
+
 def _label(row: WaContact | None, contact: str) -> str:
     """How a sender is named in the log: the saved name and the last 4 digits, never the whole number."""
     name = ((row.book_name or row.profile_name) if row else "") or ""

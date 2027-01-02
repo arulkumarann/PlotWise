@@ -41,7 +41,7 @@ export function FinalList({ detail }: { detail: Detail }) {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3 text-xs text-muted">
           <span className="label">Final list · click any cell to edit</span>
-          {Object.entries({ user: 'you', rera: 'TNRERA', web: 'website (click dot)', gemini: 'Gemini', derived: 'counted from the EC', tngis: 'TNGIS' }).map(([k, l]) => (
+          {Object.entries({ user: 'you', rera: 'TNRERA', web: 'website (click dot)', gemini: 'Gemini', cmda: 'CMDA', derived: 'counted from the EC', tngis: 'TNGIS' }).map(([k, l]) => (
             <span key={k} className="flex items-center gap-1.5"><span className={`h-2 w-2 rounded-full ${DOT[k]}`} />{l}</span>
           ))}
         </div>

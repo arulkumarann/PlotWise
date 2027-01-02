@@ -104,8 +104,8 @@ def _fake_sdk(monkeypatch, made, fail_first=False):
             return types.SimpleNamespace(text='{"ok": true}', candidates=[])
 
     class Client:  # like google-genai: the Models object keeps only the shared api, and dropping the Client closes that api
-        def __init__(self, api_key):
-            made.append({"key": api_key})
+        def __init__(self, api_key, http_options=None):
+            made.append({"key": api_key, "timeout": getattr(http_options, "timeout", None)})
             self._api = Api()
             self.models = Models(self._api)
 
@@ -133,7 +133,7 @@ def test_one_shared_client_serves_every_call(monkeypatch):
     for _ in range(4):
         text, _src = gemini._generate("p", "m", search=False, json_mode=True)
         assert text == '{"ok": true}'
-    assert len(made) == 1  # built once, kept alive, reused
+    assert len(made) == 1 and made[0]["timeout"] == gemini.TIMEOUT_S * 1000  # built once, kept alive, reused; a lost connection ends
 
 
 def test_a_dead_client_is_replaced_and_the_call_tried_again(monkeypatch):
@@ -153,3 +153,11 @@ def test_the_wait_google_asks_for_is_respected():
     assert gemini._wait_for("{'retryDelay': '31s'}", 0) == 32
     assert gemini._wait_for("503 overloaded", 1) == 4
     assert gemini._wait_for("429 'quotaId': 'GenerateRequestsPerDayPerProjectPerModel-FreeTier' Please retry in 9s", 0) is None  # waiting cannot help
+
+
+def test_the_thoughts_of_the_model_are_not_part_of_its_answer():
+    from types import SimpleNamespace as N
+
+    parts = [N(text="I should answer in JSON", thought=True), N(text='{"a":', thought=None), N(text=None, thought_signature=b"x"), N(text=" 1}", thought=False)]
+    assert gemini._text(N(candidates=[N(content=N(parts=parts))], text="unused")) == '{"a": 1}'
+    assert gemini._text(N(candidates=[], text="plain")) == "plain" and gemini._text(N(candidates=[N(content=None)], text=None)) == ""

@@ -23,7 +23,7 @@ class Env(BaseSettings):
     )
 
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-helium"
         # CAPTCHA OCR (separate key from the main GEMINI_API_KEY; the main one is never used for CAPTCHAs)
     captcha_gemini_api_key: str = ""
     captcha_gemini_model: str = "gemini-helium"
