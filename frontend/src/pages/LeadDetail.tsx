@@ -63,6 +63,7 @@ function ProfitSum({ p }: { p: Profit }) {
   const lim = Object.fromEntries(p.levels.map((l) => [l.cls, l.profit])) as Record<string, number>
   const top = Math.max(lim.good * 1.5, p.pct * 1.12, 30)
   const at = (v: number) => `${Math.max(0, Math.min(100, (v / top) * 100))}%`
+  const marks = [lim.good, lim.mid, lim.avg].reduce<number[]>((kept, v) => (kept.every((k) => Math.abs(k - v) / top > 0.1) ? [...kept, v] : kept), []) // numbers that would lie on each other are left out
   const zones = [['bad', 0, lim.avg], ['avg', lim.avg, lim.mid], ['mid', lim.mid, lim.good], ['good', lim.good, top]] as const
   const row = (label: string, value: string, note = '', strong = false) => (
     <tr className={clsx(strong && 'font-semibold')}><td className="py-1.5 pr-3">{label}{note && <span className="block text-[11px] font-normal text-muted">{note}</span>}</td><td className="whitespace-nowrap py-1.5 text-right font-mono">{value}</td></tr>
@@ -74,7 +75,7 @@ function ProfitSum({ p }: { p: Profit }) {
         <div className="absolute inset-0 overflow-hidden rounded-full">{zones.map(([c, a, b]) => <div key={c} className="absolute inset-y-0" style={{ left: at(a), width: `calc(${at(b)} - ${at(a)})`, background: CLASS[c].fill }} />)}</div>
         <div className="absolute inset-y-[-3px] w-1 -translate-x-1/2 rounded bg-ink" style={{ left: at(p.pct) }} />
       </div>
-      <div className="relative mt-1.5 h-4 font-mono text-[10px] text-muted">{[lim.avg, lim.mid, lim.good].map((v) => <span key={v} className="absolute -translate-x-1/2" style={{ left: at(v) }}>{v}%</span>)}</div>
+      <div className="relative mt-1.5 h-4 font-mono text-[10px] text-muted">{marks.map((v) => <span key={v} className="absolute -translate-x-1/2" style={{ left: at(v) }}>{v}%</span>)}</div>
 
       <p className="label mt-5">Per sqft of plot</p>
       <table className="mt-1 w-full text-sm"><tbody className="divide-y divide-line/50">

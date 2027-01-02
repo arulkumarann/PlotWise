@@ -116,7 +116,7 @@ export default function DataPage() {
     <div>
       <p className="label mb-2">Sources</p>
       <h1 className="display text-5xl sm:text-6xl">Data <em className="text-brand">sources</em></h1>
-      <p className="mt-3 max-w-2xl text-muted">PlotWise caches two public lists locally so lookups are instant. They refresh on demand and are also fetched automatically the first time you prepare an analysis.</p>
+      <p className="mt-3 max-w-2xl text-muted">PlotWise keeps its own copy of three public lists, so looking something up takes no time. They are read again by themselves, or when you press the button.</p>
       <div className="mt-8 grid gap-5 md:grid-cols-2">
         <Source icon={<Landmark size={22} />} title="TNRERA registered layouts" action={syncBtn('rera', 'Sync TNRERA')}>
           <p className="display text-5xl text-ink">{num(counts.rera)}</p>
