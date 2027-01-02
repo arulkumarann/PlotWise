@@ -16,7 +16,7 @@ from app.services.browser import browser_session
 
 PDF = b"%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n"
 
-PAGE = """<html><body><h1>Search Encumbrance Certificate</h1>
+PAGE = """<html><head><meta charset="utf-8"></head><body><h1>Search Encumbrance Certificate</h1>
 <input id="btn_SearchDoc" type="button" value="Search"><div id="msg"></div>
 <script>
 const MODE = new URLSearchParams(location.search).get('mode');
@@ -25,6 +25,13 @@ document.getElementById('btn_SearchDoc').onclick = () => setTimeout(() => {
   if (MODE === 'toomany') {
     const w = document.createElement('div'); w.className = 'smoke-base smoke-visible smoke-alert';
     w.innerHTML = '<div class="dialog smoke"><div class="dialog-inner">Number of Schedules for provided search criteria is more than 200.Please provide the email address and EC pdf will be sent on the same.<div class="dialog-buttons"><button>Ok</button></div></div></div>';
+    document.body.appendChild(w); return;
+  }
+  const SAYS = {nodata: 'No digitized data is available for this selected vilage.: OTTIYAMBAKKAM', limit: 'Maximum Limit of 100 request for 1 day has been exceeded',
+    network: 'Http error 0: OK', toomanytamil: 'வழங்கப்பட்ட தேடுதல் காலத்திற்கான பதிவுகளின் எண்ணிக்கை, அதிகபட்ச எண்ணிக்கையை அடைந்தது. தயவுசெய்து தேடுதல் காலத்தைக் குறைக்கவும்.'};
+  if (SAYS[MODE]) {
+    const w = document.createElement('div'); w.className = 'smoke-base smoke-visible smoke-alert';
+    w.innerHTML = '<div class="dialog smoke"><div class="dialog-inner">' + SAYS[MODE] + '<div class="dialog-buttons"><button>Ok</button></div></div></div>';
     document.body.appendChild(w); return;
   }
   const d = document.createElement('div'); d.className = 'smoke-base smoke-visible smoke-alert';
@@ -147,5 +154,14 @@ def test_more_than_200_entries_is_recognised_at_once_instead_of_waiting_for_the_
     cm, _ctx, outcome, _pg, _seen, _msgs = submit(server, "toomany")
     try:
         assert outcome == "too_many" and time.time() - t0 < 9
+    finally:
+        cm.__exit__(None, None, None)
+
+
+@pytest.mark.parametrize("mode,expected", [("nodata", "no_data"), ("limit", "limit"), ("network", "network"), ("toomanytamil", "too_many")])
+def test_what_the_portal_says_is_understood_at_once(server, mode, expected):
+    cm, _ctx, outcome, *_ = submit(server, mode)
+    try:
+        assert outcome == expected
     finally:
         cm.__exit__(None, None, None)

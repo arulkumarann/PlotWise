@@ -208,3 +208,26 @@ def test_warnings_reach_the_analysis_page(db, client):
     assert lay["problems"][0]["level"] == "stop"
     lay2 = client.patch("/api/layouts/l1", json={"enabled": False}) and client.get("/api/analyses/a1").json()["layouts"][0]
     assert lay2["problems"] == []  # left out of the analysis: nothing to warn about
+
+
+# ------------------------------------------------------------------ sold plots in a city EC
+def deed(doc, seller, survey, plots=(), **kw):
+    from app.models import ECEntry
+    return ECEntry(serial=1, doc_no=doc, nature="Sale deed", property_type="Plot", reg_date=date(2025, 9, 20), executants=[seller], claimants=["Buyer " + doc],
+                   consideration=5e6, area_sqft=1200, survey_extent=survey, plot_nos=list(plots), is_first_sale=False, overridden=False, **kw)
+
+
+def sold(*deeds):
+    from app.services.analytics import classify_first_sales
+    classify_first_sales(list(deeds), dict(DEFAULTS), "Test Avenue", "Promoter Homes", date(2025, 7, 1), 21, ["T.S. 91/3", "T.S. 91/4", "56/2"])
+    return [d.doc_no for d in deeds if d.is_first_sale]
+
+
+def test_an_unrelated_house_on_the_same_city_number_is_not_a_sold_plot():
+    house, land = deed("1", "Somebody", "156/1A1, 91 - 4950 SQUARE FEET", ["W 377"]), deed("2", "Another", "56, 59/2, 91/3 - 19682 SQUARE FEET")
+    assert sold(house, land) == []
+
+
+def test_plots_on_the_town_number_or_by_the_promoter_are_counted():
+    assert sold(deed("1", "Somebody", "91/3 - 1200 SQUARE FEET", ["7"]), deed("2", "Promoter Homes", "91 - 1200 SQUARE FEET", ["8"])) == ["1", "2"]
+    assert sold(deed("1", "Same Seller", "91 - 1200 SQUARE FEET", ["7"]), deed("2", "Same Seller", "91 - 1200 SQUARE FEET", ["8"])) == ["1", "2"]

@@ -61,7 +61,7 @@ def month_from(i: int) -> str:
 
 
 # ------------------------------------------------------------------ classification
-COUNT_VERSION = 3  # how an EC is read into a layout; layouts done the older way are done again when the server starts
+COUNT_VERSION = 4  # how an EC is read into a layout; layouts done the older way are done again when the server starts
 
 
 def _price(e: Any, basis: str) -> float | None:
@@ -87,8 +87,8 @@ def is_candidate(e: Any, s: dict[str, Any]) -> bool:
     return getattr(e, "reg_date", None) is not None
 
 
-def developer_keys(candidates: list[Any]) -> set[str]:
-    """People who appear as sellers in a large share of the plot sales are the developer."""
+def developer_keys(candidates: list[Any], least: int = 1) -> set[str]:
+    """People who appear as sellers in a large share of the plot sales are the developer. `least` = sales needed for that."""
     if not candidates:
         return set()
     docs_keys = [[name_key(n) for n in (e.executants or []) if n] for e in candidates]
@@ -103,7 +103,7 @@ def developer_keys(candidates: list[Any]) -> set[str]:
         support[k] = sum(1 for keys in docs_keys if any(k in other for other in keys))
     threshold = max(2, round(0.4 * len(candidates)))
     if len(candidates) < 3:
-        threshold = 1
+        threshold = least
     return {k for k, n in support.items() if n >= threshold and len(k) >= 3}
 
 
@@ -150,7 +150,8 @@ def classify_first_sales(entries: list[Any], s: dict[str, Any], project: str = "
       2. the layout named in the deed, if any, is not another one;
       3. one thing ties it to this layout: it names it, the seller is the registered promoter, or the plot is cut from the survey
          numbers in the registration (`surveys`) and its number fits (many deeds leave the name out). Other deeds by those same
-         sellers count too. When nothing at all is tied to it, whoever sells most of the plots is taken as the developer;
+         sellers count too. When nothing at all is tied to it, whoever sells most of the plots is taken as the developer (one
+         sale is not enough for that: it may be any house on the same survey number);
       4. its plot was not sold before (a plot sold again is a resale).
 
     If that still finds more plots than were registered, only deeds that name the layout or its promoter count. Returns
@@ -179,7 +180,7 @@ def classify_first_sales(entries: list[Any], s: dict[str, Any], project: str = "
         named = bool(named) or (bool(nos) and on_own_land(getattr(e, "survey_extent", "") or "", land) and max(nos) <= (plots or 10**6))
         pool.append((e, named, bool(promoter) and any(same_person(x, promoter) for x in (e.executants or []))))
     own = [e for e, named, prom in pool if named or prom]
-    dev = developer_keys(own or [e for e, _, _ in pool]) if rule == "developer" else set()
+    dev = set() if rule != "developer" else developer_keys(own) if own else developer_keys([e for e, _, _ in pool], least=2)
 
     def count(strict: bool) -> int:
         for e in entries:

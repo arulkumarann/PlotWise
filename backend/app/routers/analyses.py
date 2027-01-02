@@ -16,7 +16,7 @@ from ..db import SessionLocal, get_db
 from ..models import Analysis, CaptchaRequest, ECEntry, ECTask, Event, Layout
 from ..progress import emit, stage_catalog
 from ..serialize import row, rows
-from ..services import ec_dates, leads_excel, pipeline, plan_check, websearch
+from ..services import ec_dates, ec_gaps, leads_excel, pipeline, plan_check, websearch
 from ..services.analytics import fill_prices
 from ..services.captcha import broker
 from ..services.ec_parser import parse_ec_pdf
@@ -135,6 +135,7 @@ def _ec_file(t: ECTask) -> Path | None:
 
 
 def _detail(db: Session, a: Analysis) -> dict[str, Any]:
+    running = pipeline.jobs.running(a.id)  # first: a job that ends while this is put together is then asked for once more
     layouts = db.query(Layout).filter_by(analysis_id=a.id).order_by(Layout.sort, Layout.project_name).all()
     tasks = db.query(ECTask).filter_by(analysis_id=a.id).all()
     n_entries = db.query(ECEntry).filter_by(analysis_id=a.id).count()
@@ -145,6 +146,7 @@ def _detail(db: Session, a: Analysis) -> dict[str, Any]:
         ws, we, why = ec_dates.desired_window(lay.launch_date, int(st["ec.years_before_launch"]), str(st["ec.start_date"]), str(st["ec.end_date"]))
         lr["ec_window"] = {"start": ec_dates.fmt(ws), "end": ec_dates.fmt(we), "why": why}
         lr["problems"] = plan_check.problems(db, lay)  # what to put right before anyone types a CAPTCHA
+        lr["gaps"] = [] if running else ec_gaps.of_layout(lay, tasks)
     return {
         "analysis": row(a),
         "layouts": lay_rows,
@@ -152,7 +154,7 @@ def _detail(db: Session, a: Analysis) -> dict[str, Any]:
         "stages": stage_catalog(),
         "entries_count": n_entries,
         "pending_captchas": pend,
-        "running": pipeline.jobs.running(a.id),
+        "running": running,
     }
 
 
@@ -267,15 +269,25 @@ def put_plan(lid: str, body: list[PlanEntry], db: Session = Depends(get_db)):
 
 
 # ------------------------------------------------------------------ phases
+def _start(db: Session, a: Analysis, status: str, job) -> None:
+    """Start its job. The status is saved first: a job that ends at once must not be shown as running afterwards."""
+    if pipeline.jobs.running(a.id):
+        raise HTTPException(409, "This analysis is already running")
+    before = (a.status, a.error)
+    a.status, a.error, a.restarts, a.then_run = status, "", 0, False
+    db.commit()
+    if not pipeline.jobs.start(a.id, job):
+        a.status, a.error = before
+        db.commit()
+        raise HTTPException(409, "This analysis is already running")
+
+
 @router.post("/analyses/{aid}/prepare")
 def prepare(aid: str, db: Session = Depends(get_db)):
     a = _get(db, aid)
     if not db.query(Layout).filter_by(analysis_id=aid, enabled=True).count():
         raise HTTPException(400, "Add at least one layout first")
-    if not pipeline.jobs.start(aid, lambda ev: pipeline.prepare(aid, ev)):
-        raise HTTPException(409, "This analysis is already running")
-    a.status, a.error = "preparing", ""
-    db.commit()
+    _start(db, a, "preparing", lambda ev: pipeline.prepare(aid, ev))
     return {"ok": True}
 
 
@@ -287,10 +299,7 @@ def run(aid: str, fresh: bool = False, db: Session = Depends(get_db)):
         if pipeline.jobs.running(aid):
             raise HTTPException(409, "This analysis is already running")
         pipeline.forget_searches(aid)
-    if not pipeline.jobs.start(aid, lambda ev: pipeline.run_analysis(aid, ev)):
-        raise HTTPException(409, "This analysis is already running")
-    a.status, a.error = "running", ""
-    db.commit()
+    _start(db, a, "running", lambda ev: pipeline.run_analysis(aid, ev))
     return {"ok": True}
 
 

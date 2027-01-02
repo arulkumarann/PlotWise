@@ -44,12 +44,14 @@ def _city_registrations() -> None:
 async def lifespan(_app: FastAPI):
     auth.check_startup()
     init_db()
-    pipeline.recover_after_restart()
+    interrupted = pipeline.recover_after_restart()
     _city_registrations()
     _recheck_old_classes()
+    pipeline.resume(interrupted)
     lead_worker.start()
     yield
     lead_worker.stop()
+    pipeline.jobs.stop_all()
 
 
 _open = not auth.enabled()  # the API docs list every route, so they are only served when sign-in is off

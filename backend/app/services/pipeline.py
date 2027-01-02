@@ -26,13 +26,13 @@ from ..models import Analysis, AppSetting, CaptchaRequest, ECEntry, ECTask, Even
 from ..progress import emit, set_progress
 from ..settings_schema import effective
 from . import ec_dates as D
-from . import area_prices, gemini, geo, lead_class, plan_check, tngis, tnrera, websearch
+from . import area_prices, ec_gaps, gemini, geo, lead_class, plan_check, tngis, tnrera, websearch
 from .analytics import COUNT_VERSION, apply_metrics, classify_first_sales, compute_metrics, fill_prices
 from .captcha import broker
 from .ec_parser import ParsedEC, parse_ec_pdf
 from .excel_export import build_workbook
 from .tamil import has_tamil
-from .tnreginet import ECRunOptions, ECRunSpec, run_ec_search
+from .tnreginet import NO_DATA, ECRunOptions, ECRunSpec, run_ec_search
 
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
@@ -47,6 +47,7 @@ class JobManager:
         self._threads: dict[str, threading.Thread] = {}
         self._cancel: dict[str, threading.Event] = {}
         self._lock = threading.Lock()
+        self.stopping = False  # the server is going down: work that ends now is not "cancelled", it goes on after the start
 
     def running(self, key: str) -> bool:
         with self._lock:
@@ -69,6 +70,14 @@ class JobManager:
         with self._lock:
             ev = self._cancel.get(key)
         if ev:
+            ev.set()
+
+    def stop_all(self) -> None:
+        """The server is going down: let every job end at once instead of holding the restart up."""
+        self.stopping = True
+        with self._lock:
+            events = list(self._cancel.values())
+        for ev in events:
             ev.set()
 
 
@@ -284,11 +293,25 @@ def prepare(analysis_id: str, cancel: threading.Event) -> None:
         set_progress(analysis_id, "plan", 1.0, status="plan_ready")
         emit(analysis_id, "plan", "Search plan is ready — review it, then press Run", level="ok")
     except Cancelled:
+        if jobs.stopping:
+            return
         set_progress(analysis_id, status="cancelled")
         emit(analysis_id, "", "Cancelled", level="warn")
     except Exception as e:  # noqa: BLE001
         set_progress(analysis_id, status="failed", error=str(e)[:500])
         emit(analysis_id, "", f"Preparation failed: {str(e)[:300]}", level="error")
+
+
+def prepare_then_run(analysis_id: str, cancel: threading.Event) -> None:
+    """A lead's analysis: the searches follow the preparation by themselves (a person types the CAPTCHAs)."""
+    prepare(analysis_id, cancel)
+    if cancel.is_set():
+        return
+    with session_scope() as db:
+        a = db.get(Analysis, analysis_id)
+        ready = a is not None and a.status == "plan_ready"
+    if ready:
+        run_analysis(analysis_id, cancel)
 
 
 def _wait_sync(kind: str, cancel: threading.Event) -> None:
@@ -726,7 +749,7 @@ def _signature(zone: str, district: str, sro: str, items: list[dict], start: str
     return hashlib.sha1(json.dumps([zone, district, sro, items, start, end, vtype], sort_keys=True).encode()).hexdigest()[:20]
 
 
-TOO_MANY = re.compile(r"more than\s*200", re.I)
+TOO_MANY = re.compile(r"more than\s*200|அதிகபட்ச\s+எண்ணிக்கை", re.I)
 MIN_PART_DAYS = 45  # a part shorter than this is not split again
 
 
@@ -802,7 +825,7 @@ def split_task(db, t: ECTask, launch: date | None, max_parts: int, history: bool
     ids = []
     for k, (a, b) in enumerate(((cut, end), (start, cut - timedelta(days=1)))):
         kid = ECTask(analysis_id=t.analysis_id, layout_id=t.layout_id, zone=t.zone, district=t.district, sro=t.sro, items=list(t.items or []),
-                     start_date=D.fmt(a), end_date=D.fmt(b), req_start=D.fmt(a), signature=f"split-{t.id}-{k}", parent_id=t.id, vtype=t.vtype,
+                     start_date=D.fmt(a), end_date=D.fmt(b), req_start=D.fmt(a), req_end=D.fmt(b), signature=f"split-{t.id}-{k}", parent_id=t.id, vtype=t.vtype,
                      part=(names[k] if not t.parent_id else f"{t.part}, {names[k]}")[:60])
         if kid.part == HISTORY and not history:
             kid.status, kid.message, kid.searched_at = "empty", "Not searched: the old land history is switched off in Settings", now()
@@ -873,7 +896,7 @@ def build_tasks(analysis_id: str, s: dict[str, Any]) -> list[str]:
                     t = _find_previous(existing, lay, entry, items, sig, vtype, d_start, int(s["ec.reuse_days"]))
                     if t is None:
                         t = ECTask(analysis_id=analysis_id, layout_id=lay.id, zone=entry["zone"], district=entry["district"], vtype=vtype,
-                                   sro=entry["sro"], items=items, start_date=start, end_date=end, req_start=start, signature=sig)
+                                   sro=entry["sro"], items=items, start_date=start, end_date=end, req_start=start, req_end=end, signature=sig)
                         db.add(t)
                         db.flush()
                         existing.append(t)
@@ -909,16 +932,27 @@ def forget_searches(analysis_id: str) -> int:
         return len(old)
 
 
-def run_analysis(analysis_id: str, cancel: threading.Event) -> None:
+def _open_searches(analysis_id: str) -> list[str]:
+    """The searches of an interrupted run that were not done yet, in the order of a normal run. Failed and skipped ones had their turn."""
+    with session_scope() as db:
+        rows = db.query(ECTask).filter_by(analysis_id=analysis_id, status="pending").all()
+        order = {l.id: l.sort for l in db.query(Layout).filter_by(analysis_id=analysis_id).all()}
+        return [t.id for t in sorted(rows, key=lambda t: (t.part.startswith(HISTORY), order.get(t.layout_id, 0)))]
+
+
+def run_analysis(analysis_id: str, cancel: threading.Event, resume: bool = False) -> None:
+    """Run the searches of the plan. resume = go on with a run that a restart of the server interrupted."""
     try:
         with session_scope() as db:
             a = db.get(Analysis, analysis_id)
             s = effective(db, a.overrides)
-        task_ids = build_tasks(analysis_id, s)
-        if not task_ids:
+            resume = resume and a.stage in RUN_STAGES  # before that, the searches were not written down yet
+            a.then_run = False
+        task_ids = _open_searches(analysis_id) if resume else build_tasks(analysis_id, s)
+        if not task_ids and not resume:
             raise RuntimeError("Nothing to search: no layout has a complete plan (SRO, village and survey numbers).")
         set_progress(analysis_id, "ec_fetch", 0.0, status="running", error="")
-        emit(analysis_id, "ec_fetch", f"{len(task_ids)} EC searches planned")
+        emit(analysis_id, "ec_fetch", f"{len(task_ids)} EC searches left" if resume else f"{len(task_ids)} EC searches planned")
         _stage_fetch(analysis_id, task_ids, s, cancel)
         _stage_parse(analysis_id, s, cancel)
         _stage_enrich(analysis_id, s, cancel)
@@ -926,6 +960,7 @@ def run_analysis(analysis_id: str, cancel: threading.Event) -> None:
         _stage_export(analysis_id, s)
         with session_scope() as db:
             got_data = db.query(ECEntry).filter_by(analysis_id=analysis_id).count() > 0
+            db.get(Analysis, analysis_id).restarts = 0
         if got_data:
             set_progress(analysis_id, "export", 1.0, status="review")
             emit(analysis_id, "export", "Analysis ready — review it and download the Excel", level="ok")
@@ -935,11 +970,23 @@ def run_analysis(analysis_id: str, cancel: threading.Event) -> None:
             emit(analysis_id, "export", "No EC data was retrieved. Press Run to try the searches again.", level="warn")
     except Cancelled:
         broker.cancel_analysis(analysis_id)
+        if jobs.stopping:
+            return
         set_progress(analysis_id, status="cancelled")
         emit(analysis_id, "", "Cancelled", level="warn")
     except Exception as e:  # noqa: BLE001
         set_progress(analysis_id, status="failed", error=str(e)[:500])
         emit(analysis_id, "", f"Run failed: {str(e)[:300]}", level="error")
+
+
+class DayLimit:
+    """Stops the searches of a run like a cancel does, also when the portal says that the day's searches are used up."""
+
+    def __init__(self, cancel: threading.Event) -> None:
+        self._cancel, self.why = cancel, ""
+
+    def is_set(self) -> bool:
+        return bool(self.why) or self._cancel.is_set()
 
 
 def _stage_fetch(analysis_id: str, task_ids: list[str], s: dict[str, Any], cancel: threading.Event) -> None:
@@ -955,26 +1002,32 @@ def _stage_fetch(analysis_id: str, task_ids: list[str], s: dict[str, Any], cance
         emit(analysis_id, "ec_fetch", f"{already} searches already done — reusing them")
     done, total = already, len(task_ids)
     set_progress(analysis_id, "ec_fetch", done / max(1, total))
+    limit = DayLimit(cancel)
     with ThreadPoolExecutor(max_workers=int(s["ec.concurrency"])) as pool:
-        futs = set([pool.submit(_run_task, analysis_id, tid, s, cancel) for tid in todo])  # a list first: submitted in this order
+        futs = set([pool.submit(_run_task, analysis_id, tid, s, limit) for tid in todo])  # a list first: submitted in this order
         while futs:
             finished, futs = wait(futs, return_when=FIRST_COMPLETED)
             for f in finished:
                 parts = f.result() or []
-                if parts and not cancel.is_set():  # too many entries: its shorter periods join the queue
+                if parts and not limit.is_set():  # too many entries: its shorter periods join the queue
                     total += len(parts) - 1
-                    futs |= set([pool.submit(_run_task, analysis_id, tid, s, cancel) for tid in parts])
+                    futs |= set([pool.submit(_run_task, analysis_id, tid, s, limit) for tid in parts])
                 else:
                     done += 1
             set_progress(analysis_id, "ec_fetch", done / max(1, total))
             _check(cancel)
+    if limit.why:  # the others would only waste a CAPTCHA each
+        with session_scope() as db:
+            for t in db.query(ECTask).filter(ECTask.analysis_id == analysis_id, ECTask.status == "pending").all():
+                t.status, t.message = "failed", limit.why
+        emit(analysis_id, "ec_fetch", limit.why, level="error")
     with session_scope() as db:
         failed = db.query(ECTask).filter(ECTask.analysis_id == analysis_id, ECTask.status.in_(("failed", "skipped"))).count()
     if failed:
         emit(analysis_id, "ec_fetch", f"{failed} searches did not finish — you can re-run to retry them", level="warn")
 
 
-def _run_task(analysis_id: str, task_id: str, s: dict[str, Any], cancel: threading.Event) -> list[str]:
+def _run_task(analysis_id: str, task_id: str, s: dict[str, Any], cancel: DayLimit) -> list[str]:
     """Run one search. Returns the shorter searches that replace it when the portal says it has more than 200 entries."""
     if cancel.is_set():
         return []
@@ -987,9 +1040,18 @@ def _run_task(analysis_id: str, task_id: str, s: dict[str, Any], cancel: threadi
                          end_date=t.end_date, village_type=str(s["ec.village_type"]))
         t.status, t.attempts, t.message = "running", t.attempts + 1, ""
 
+    renew_s = float(s["ec.captcha_renew_min"]) * 60
+    until: list[float] = []  # when the wait for a CAPTCHA ends: a new picture does not make it longer
+
     def ask(png: bytes, attempt: int):
         _set_task(task_id, status="captcha")
-        ans = broker.request(analysis_id, task_id, label, png, attempt, cancel.is_set, int(s["ec.captcha_wait_min"]) * 60)
+        if until:
+            ans = broker.ask_again(analysis_id, task_id, label, png, attempt, cancel.is_set, max(0.0, until[0] - time.time()), renew_s=renew_s)
+        else:
+            until.append(time.time() + int(s["ec.captcha_wait_min"]) * 60)
+            ans = broker.request(analysis_id, task_id, label, png, attempt, cancel.is_set, int(s["ec.captcha_wait_min"]) * 60, renew_s=renew_s)
+        if ans.action != "renew":
+            until.clear()
         _set_task(task_id, status="running")
         return ans
 
@@ -1009,6 +1071,9 @@ def _run_task(analysis_id: str, task_id: str, s: dict[str, Any], cancel: threadi
                                           f"{'two shorter periods' if len(parts) > 1 else 'only the period since the launch'} instead (one CAPTCHA each)", level="warn")
             return parts
         res.status, res.message = "failed", f"More than 200 entries, and {why}"
+    if res.status == "limit":
+        cancel.why = cancel.why or res.message
+        res.status = "failed"
     level = {"done": "ok", "empty": "info"}.get(res.status, "warn" if res.status in ("skipped", "cancelled") else "error")
     emit(analysis_id, "ec_fetch", f"{label}: {res.message}", level=level)
     status = {"cancelled": "pending"}.get(res.status, res.status)
@@ -1052,13 +1117,14 @@ def recompute_layout(db, lay: Layout, s: dict[str, Any]) -> dict[str, Any]:
     m["unsure"] = info["strict"] or info["over"]  # this EC mixes several layouts and most deeds do not say which: the count may be incomplete
     since = r.reg_date if r else None
     # the portal has no computer data at all for some villages: such a search ends as "empty" but it is not "0 sold"
-    searches = [(t.status, D.parse(t.end_date)) for t in db.query(ECTask).filter(ECTask.layout_id == lay.id, ECTask.status != "split").all()
-                if not (t.status == "empty" and (t.message or "").startswith("No portal data"))]
+    tasks = db.query(ECTask).filter(ECTask.layout_id == lay.id, ECTask.status != "split").all()
+    searches = [(t.status, D.parse(t.end_date)) for t in tasks if not ec_gaps.no_portal_data(t)]
     until = max((e for st, e in searches if st in ("done", "empty") and e), default=None)
     m["since"], m["until"] = since.isoformat() if since else None, until.isoformat() if until else None
     m["partial"] = any(st not in ("done", "empty") and (not since or not e or e >= since) for st, e in searches)
     # No EC arrived for this layout (its searches failed or were skipped): then "0 sold" is not a finding and must not look like one.
     m["no_data"] = not entries and not any(st in ("done", "empty") for st, _ in searches)
+    m["no_portal_data"] = not entries and bool(tasks) and not searches  # nothing to run again: the portal has nothing for this village
     apply_metrics(lay, m)
     return m
 
@@ -1163,11 +1229,42 @@ def make_workbook(analysis_id: str) -> bytes:
 
 
 # ====================================================================== startup recovery
-def recover_after_restart() -> None:
+MAX_RESTARTS = 3
+RUN_STAGES = ("ec_fetch", "parse", "enrich", "analyze")
+INTERRUPTED = "Stopped by a server restart. Press Prepare or Run again: finished searches are kept."
+
+
+def recover_after_restart() -> list[tuple[str, str]]:
+    """Put what a restart interrupted in order. Returns [(analysis id, "prepare" | "lead" | "run")]: what should go on by itself."""
+    again: list[tuple[str, str]] = []
+    jobs.stopping = False
     with session_scope() as db:
-        for a in db.query(Analysis).filter(Analysis.status.in_(("preparing", "running"))).all():
-            a.status = "failed"
-            a.error = "Interrupted by a server restart. Press Prepare/Run again — finished searches are reused."
         for t in db.query(ECTask).filter(ECTask.status.in_(("running", "captcha"))).all():
             t.status = "pending"
+        for t in db.query(ECTask).filter(ECTask.status == "failed").all():
+            if ec_gaps.old_no_data(t) and len({i.get("village") for i in t.items or []}) == 1:
+                t.status, t.message = "empty", NO_DATA
+        for a in db.query(Analysis).filter(Analysis.status.in_(("preparing", "running", "plan_ready"))).all():
+            if a.status == "plan_ready" and not a.then_run:
+                continue  # waits for a person to press Run
+            a.restarts = (a.restarts or 0) + 1
+            if a.restarts > MAX_RESTARTS:
+                a.status, a.error, a.restarts, a.then_run = "failed", INTERRUPTED, 0, False
+                continue
+            again.append((a.id, "run" if a.status == "running" else "lead" if a.then_run else "prepare"))
     broker.expire_stale()
+    return again
+
+
+def resume(again: list[tuple[str, str]]) -> int:
+    """Go on with interrupted analyses. A search that waited for its CAPTCHA asks for a new one."""
+    n = 0
+    for aid, what in again:
+        fn: Callable[[threading.Event], None] = {
+            "run": lambda ev, aid=aid: run_analysis(aid, ev, resume=True),
+            "lead": lambda ev, aid=aid: prepare_then_run(aid, ev),
+            "prepare": lambda ev, aid=aid: prepare(aid, ev),
+        }[what]
+        emit(aid, "", "The server restarted. Going on where it stopped", level="warn")
+        n += 1 if jobs.start(aid, fn) else 0
+    return n

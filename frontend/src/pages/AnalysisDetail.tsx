@@ -10,6 +10,7 @@ import { useAnalysis, useAnalysisStream, useCaptchas } from '../lib/hooks'
 import { marksOf } from '../lib/map'
 import { CaptchaCard } from '../components/Captcha'
 import { LogPanel } from '../components/LogPanel'
+import { MissingPeriods } from '../components/MissingPeriods'
 import { ProblemList, problemSummary } from '../components/Problems'
 import { StageStepper } from '../components/StageStepper'
 import { ProgressBar, Spinner, StatusBadge, useToast } from '../components/ui'
@@ -112,7 +113,8 @@ export default function AnalysisDetail() {
             ) : (
               <>
                 {a.status === 'plan_ready' && <button className="btn btn-primary" onClick={start} disabled={run.isPending}>{run.isPending ? <Spinner /> : <Play size={14} />} Run EC searches</button>}
-                {(a.status === 'draft' || a.status === 'failed' || a.status === 'cancelled') && <button className="btn btn-primary" onClick={() => prepare.mutate()} disabled={prepare.isPending}>{prepare.isPending ? <Spinner /> : <Wand2 size={14} />} Prepare layouts</button>}
+                {(a.status === 'failed' || a.status === 'cancelled') && detail.tasks.length > 0 && <button className="btn btn-primary" onClick={start} disabled={run.isPending} title="Finished searches are kept">{run.isPending ? <Spinner /> : <Play size={14} />} Run again</button>}
+                {(a.status === 'draft' || a.status === 'failed' || a.status === 'cancelled') && <button className={clsx('btn', detail.tasks.length > 0 ? 'btn-ghost' : 'btn-primary')} onClick={() => prepare.mutate()} disabled={prepare.isPending}>{prepare.isPending ? <Spinner /> : <Wand2 size={14} />} Prepare layouts</button>}
                 {finished && failed > 0 && <button className="btn btn-primary" onClick={() => run.mutate()} disabled={run.isPending} title="Finished searches are kept"><RefreshCw size={13} /> Retry {failed} failed</button>}
                 {finished && <button className="btn btn-ghost" onClick={() => confirm('Start over? Every EC is searched again, so every CAPTCHA has to be typed again.') && startOver.mutate()} disabled={startOver.isPending}><RefreshCw size={13} /> Start over</button>}
                 {a.status !== 'draft' && a.status !== 'plan_ready' && !(a.status === 'failed' || a.status === 'cancelled') && <button className="btn btn-ghost" onClick={() => prepare.mutate()}><Wand2 size={13} /> Re-prepare</button>}
@@ -150,6 +152,7 @@ export default function AnalysisDetail() {
       </motion.section>
 
       <ProblemList rows={wrong} onFix={() => { setAuto(false); setTab('plan') }} />
+      {!busy && <MissingPeriods rows={detail.layouts.map((l) => ({ id: l.id, mark: marks[l.id], name: l.project_name, gaps: l.gaps ?? [] }))} />}
 
       {web && (
         <details className="card p-6">
@@ -181,7 +184,7 @@ export default function AnalysisDetail() {
                         const tone = { split: 'text-brand', done: 'text-ok', empty: 'text-muted', failed: 'text-bad', skipped: 'text-warn', captcha: 'text-warn', running: 'text-brand', pending: 'text-muted' }[t.status] ?? 'text-muted'
                         return (
                           <li key={t.id} className="card px-4 py-3">
-                            <div className="flex items-center justify-between gap-3"><p className="truncate text-sm font-semibold">{l?.project_name}</p><span className={clsx('font-mono text-[10px] uppercase tracking-wider', tone)}>{t.status === 'captcha' ? 'needs CAPTCHA' : t.status === 'split' ? 'in parts' : t.status}</span></div>
+                            <div className="flex items-center justify-between gap-3"><p className="truncate text-sm font-semibold">{l?.project_name}</p><span className={clsx('font-mono text-[10px] uppercase tracking-wider', tone)}>{t.status === 'captcha' ? 'needs CAPTCHA' : t.status === 'split' ? 'in parts' : t.status === 'empty' ? (t.message.startsWith('No portal data') ? 'no EC data' : 'no documents') : t.status}</span></div>
                             {t.part && <p className="text-xs font-semibold text-brand">{t.part}</p>}
                             <p className="truncate text-xs text-muted">{t.sro} · {t.items.map((i) => `${i.village} ${surveyNo(i)}`).slice(0, 3).join(', ')}{t.items.length > 3 ? '…' : ''}</p>
                             {t.start_date && <p className="mt-1 font-mono text-[11px] text-muted">EC period {t.start_date} → {t.end_date}</p>}

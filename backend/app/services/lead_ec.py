@@ -38,17 +38,6 @@ def _place(L: Lead) -> str:
     return (t[:60] + "…") if len(t) > 60 else t
 
 
-def _prepare_then_run(aid: str, cancel) -> None:
-    pipeline.prepare(aid, cancel)
-    if cancel.is_set():
-        return
-    with session_scope() as db:
-        a = db.get(Analysis, aid)
-        ready = a is not None and a.status == "plan_ready"
-    if ready:
-        pipeline.run_analysis(aid, cancel)
-
-
 _QUIET = ("Lead not found", "An analysis is already running for this lead", "This analysis is already running")
 
 
@@ -120,7 +109,7 @@ def _start_ec(lead_id: str, start_job: Callable[[str, Callable], bool] | None = 
                 and tnrera.haversine_km(old.subject_lat, old.subject_lon, L.lat, L.lon) > 0.15:
             old = None  # the pin moved: the nearby layouts are different, so this needs a new analysis (the old one stays as a record)
         if old is not None:  # run the same analysis again: finished EC searches are reused, nothing is created twice
-            old.status, old.error = "preparing", ""
+            old.status, old.error, old.then_run, old.restarts = "preparing", "", True, 0
             L.ec_status, L.ec_note, L.classified_at = "preparing", "", None
             if L.class_by != "manual":
                 L.lead_class, L.class_reason, L.class_metrics = "", "", {}
@@ -132,7 +121,7 @@ def _start_ec(lead_id: str, start_job: Callable[[str, Callable], bool] | None = 
     if again:
         if fresh:
             pipeline.forget_searches(aid)
-        if not start_job(aid, lambda ev: _prepare_then_run(aid, ev)):
+        if not start_job(aid, lambda ev: pipeline.prepare_then_run(aid, ev)):
             return False, "This analysis is already running"
         new = f", {added} of them new" if added else ""
         lead_log.log("ec", f"{again_who}: EC analysis started again with {n} layouts{new} (finished searches are reused)", "ok", lead_id)
@@ -153,7 +142,7 @@ def _start_ec(lead_id: str, start_job: Callable[[str, Callable], bool] | None = 
             return False, L.ec_note
         who = L.mediator_name or L.mobile or "lead"
         a = Analysis(name=f"Lead: {who}"[:190], subject_name=_place(L), subject_lat=L.lat, subject_lon=L.lon, radius_km=radius,
-                     status="preparing")
+                     status="preparing", then_run=True)
         db.add(a)
         db.flush()
         for i, (d, p) in enumerate(chosen):
@@ -162,7 +151,7 @@ def _start_ec(lead_id: str, start_job: Callable[[str, Callable], bool] | None = 
         L.lead_class, L.class_by, L.class_reason, L.class_metrics, L.classified_at = "", "", "", {}, None
         aid, n = a.id, len(chosen)
     emit(aid, "", f"Analysis created from a WhatsApp lead with {n} nearby layouts")
-    if not start_job(aid, lambda ev: _prepare_then_run(aid, ev)):
+    if not start_job(aid, lambda ev: pipeline.prepare_then_run(aid, ev)):
         return False, "This analysis is already running"
     lead_log.log("ec", f"{who}: EC analysis started with {n} nearby layouts. Open the lead to type its CAPTCHAs", "ok", lead_id)
     return True, f"Started: {n} nearby layouts"

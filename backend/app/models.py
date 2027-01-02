@@ -46,6 +46,9 @@ class Analysis(Base):
     progress: Mapped[float] = mapped_column(Float, default=0.0)  # 0..1 overall
     overrides: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)  # per-analysis settings
     error: Mapped[str] = mapped_column(Text, default="")
+    # A restart of the server in the middle of the work: it goes on by itself, but not for ever if it is the work that stops the server.
+    then_run: Mapped[bool] = mapped_column(Boolean, default=False)  # started from a lead: the searches follow the preparation
+    restarts: Mapped[int] = mapped_column(Integer, default=0)  # restarts since it last finished or was started by hand
     # what websites ask for plots around the subject: {median, low, high, n, sites, listings:[{ppsf,sqft,total,place,site,url}], places, at}
     area_price: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
@@ -128,6 +131,7 @@ class ECTask(Base):
     part: Mapped[str] = mapped_column(String(60), default="")  # shown with the CAPTCHA, e.g. "recent sales" / "older history"
     vtype: Mapped[str] = mapped_column(String(16), default="")
     req_start: Mapped[str] = mapped_column(String(16), default="")  # the start asked for; start_date becomes what the portal accepted
+    req_end: Mapped[str] = mapped_column(String(16), default="")  # the end asked for, likewise
     searched_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
@@ -141,7 +145,7 @@ class CaptchaRequest(Base):
     label: Mapped[str] = mapped_column(String(300), default="")
     image_b64: Mapped[str] = mapped_column(Text, default="")
     attempt: Mapped[int] = mapped_column(Integer, default=1)
-    status: Mapped[str] = mapped_column(String(12), default="pending")  # pending|solved|refresh|skipped|expired
+    status: Mapped[str] = mapped_column(String(12), default="pending")  # pending|solved|refresh|skipped|expired|renewed
     answer: Mapped[str] = mapped_column(String(40), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

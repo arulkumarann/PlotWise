@@ -79,7 +79,7 @@ export function FinalList({ detail }: { detail: Detail }) {
                   )
                 })}
                 <td className="td text-center font-semibold" title={leftOut(l.metrics.left_out) || undefined}>
-                  {l.metrics.no_data ? <span className="font-normal text-warn">no EC yet</span> : <>{l.metrics.total_sold ?? 0}{l.metrics.unsure && <span className="block text-[10px] font-normal text-warn">not sure</span>}</>}</td>
+                  {l.metrics.no_data ? <span className="font-normal text-warn">{l.metrics.no_portal_data ? 'no EC data on the portal' : 'no EC yet'}</span> : <>{l.metrics.total_sold ?? 0}{l.metrics.unsure && <span className="block text-[10px] font-normal text-warn">not sure</span>}</>}</td>
                 <td className="td text-center">{l.metrics.last_sale ? date(l.metrics.last_sale) : '–'}</td>
               </motion.tr>
             ))}

@@ -34,7 +34,7 @@ class PortalError(RuntimeError):
 
 @dataclass
 class CaptchaAnswer:
-    action: str  # answer | refresh | skip | cancel
+    action: str  # answer | refresh | skip | cancel | renew (the picture is too old) | late (nobody typed it)
     text: str = ""
 
 
@@ -56,11 +56,12 @@ class ECRunOptions:
     headless: bool = True
     timeout_s: int = 90
     captcha_retries: int = 3
+    reopen_pause_s: float = 30  # between tries to open the form again for a CAPTCHA that waited too long
 
 
 @dataclass
 class ECRunResult:
-    status: str  # done | empty | failed | skipped | cancelled | too_many
+    status: str  # done | empty | failed | skipped | cancelled | too_many | limit (no more searches today)
     message: str = ""
     pdf_path: str = ""
     html_path: str = ""
@@ -293,7 +294,11 @@ _RESULT_RE = re.compile(r"certificate of encumbrance", re.I)  # legacy: certific
 _NO_DOCS_RE = re.compile(r"no documents registered|no (?:records?|data|encumbrances?|documents?) (?:found|available|exist)", re.I)
 _ACK_RE = re.compile(r"pdf has been generated successfully", re.I)
 # "Number of Schedules for provided search criteria is more than 200. Please provide the email address and EC pdf will be sent on the same."
-TOO_MANY_RE = re.compile(r"schedules.{0,60}more than\s*\d+|encumbrance certificate will be sent to the provided e-?mail", re.I | re.S)
+TOO_MANY_RE = re.compile(r"schedules.{0,60}more than\s*\d+|encumbrance certificate will be sent to the provided e-?mail|அதிகபட்ச\s+எண்ணிக்கை", re.I | re.S)
+NO_DATA_RE = re.compile(r"no digiti[sz]ed data", re.I)  # the village's registers were never put on the computer
+LIMIT_RE = re.compile(r"maximum limit of\s*(\d+)\s*requests?", re.I)
+NETWORK_RE = re.compile(r"\bhttp error\b", re.I)
+NO_DATA = "No portal data: this village has no computer records on the portal"  # starts like the other 'No portal data' results
 PDF_LINK = 'a[href*="actionVal=dwnLoadPdf"]'
 
 
@@ -328,6 +333,7 @@ def _wait_outcome(
     'pdf'   the Acknowledgement page with the 'Click here to download PDF' link (documents were found)
     'empty' 'No Documents registered during the Search Period.'
     'too_many' more than 200 entries: the portal only offers to email them (the caller searches shorter periods instead)
+    'no_data' the village is not on the computer, 'limit' the day's searches are used up, 'network' the portal's own connection failed
     'captcha_invalid', 'cancel', or 'timeout'."""
     end = time.time() + timeout_s
     while time.time() < end:
@@ -350,6 +356,9 @@ def _wait_outcome(
                 return "too_many", page
             if log:
                 log(f"Portal: {text[:140]}")
+            for rx, outcome in ((NO_DATA_RE, "no_data"), (LIMIT_RE, "limit"), (NETWORK_RE, "network")):
+                if rx.search(text):
+                    return outcome, page
             continue
         for pg in reversed(ctx.pages):
             with contextlib.suppress(Exception):
@@ -421,6 +430,34 @@ def run_ec_search(
     return res
 
 
+def _open_and_fill(page: Page, spec: ECRunSpec, opts: ECRunOptions, log: Callable[[str], None]) -> tuple[date, date]:
+    open_ec_form(page, opts.timeout_s * 1000, log=log)
+    start, end, _notes = fill_form(page, spec, min(opts.timeout_s, 30), log)
+    return start, end
+
+
+def _start_again(ctx: BrowserContext, page: Page, spec: ECRunSpec, opts: ECRunOptions, log: Callable[[str], None], cancelled: Callable[[], bool],
+                 tries: int = 3) -> tuple[date, date]:
+    """Open the form as if for the first time (without the old, maybe expired session). A portal that is down for a moment gets a few tries."""
+    quiet = lambda _m: None  # noqa: E731 - the same lines are already in the log
+    for i in range(1, tries + 1):
+        try:
+            for other in [p for p in ctx.pages if p is not page]:
+                other.close()
+            ctx.clear_cookies()
+            return _open_and_fill(page, spec, opts, quiet)
+        except D.NoDataWindow:
+            raise
+        except Exception:  # noqa: BLE001
+            if i == tries or cancelled():
+                raise
+            log("The portal did not open. Trying again shortly")
+            until = time.time() + opts.reopen_pause_s
+            while time.time() < until and not cancelled():
+                time.sleep(0.5)
+    raise PortalError("TNREGINET did not respond")  # not reached
+
+
 def _run_ec_search(
     spec: ECRunSpec,
     opts: ECRunOptions,
@@ -438,9 +475,8 @@ def _run_ec_search(
         page.on("download", lambda dl: downloads.append(_save_download(dl, opts)))
         try:
             log("Opening TNREGINET")
-            open_ec_form(page, timeout_ms, log=log)
             try:
-                start, end, _notes = fill_form(page, spec, min(opts.timeout_s, 30), log)
+                start, end = _open_and_fill(page, spec, opts, log)
             except D.NoDataWindow as e:
                 return ECRunResult("empty", f"No portal data for this period: {e}")
             used["start"], used["end"] = D.fmt(start), D.fmt(end)
@@ -461,11 +497,18 @@ def _run_ec_search(
                         refresh_captcha(page)
                         png = captcha_png(page)
                         continue
+                    if ans.action == "renew":  # nothing was typed, so this is not an attempt
+                        log("The CAPTCHA waited too long. Opening the portal again for a new one")
+                        start, end = _start_again(ctx, page, spec, opts, log, cancelled)
+                        png = captcha_png(page)
+                        continue
                     break
                 if ans.action == "cancel":
                     return ECRunResult("cancelled", "Cancelled while waiting for CAPTCHA")
                 if ans.action == "skip":
                     return ECRunResult("skipped", "CAPTCHA skipped by user")
+                if ans.action == "late":
+                    return ECRunResult("skipped", "Nobody typed the CAPTCHA in time")
                 page.fill("#txt_Captcha", ans.text.strip())
                 _clear_stale_messages(page)
                 page.click("#btn_SearchDoc")
@@ -479,6 +522,19 @@ def _run_ec_search(
                     with contextlib.suppress(Exception):
                         refresh_captcha(page)
                     continue
+                if outcome == "network" and attempt < opts.captcha_retries:
+                    log("The portal's connection failed. Opening it again for a new CAPTCHA")
+                    start, end = _start_again(ctx, page, spec, opts, log, cancelled)
+                    continue
+                if outcome == "no_data":
+                    places = list(dict.fromkeys(i["village"] for i in spec.items))
+                    if len(places) > 1:  # the others may well have records: they need a search without this one
+                        named = next((v for v in places if dialogs and _norm(v) in _norm(dialogs[-1])), "one of the villages")
+                        return ECRunResult("failed", f"The portal has no computer records for {named}. Take it out of the plan and run again")
+                    return ECRunResult("empty", NO_DATA)
+                if outcome == "limit":
+                    m = LIMIT_RE.search(dialogs[-1]) if dialogs else None
+                    return ECRunResult("limit", f"The portal's limit of {m.group(1) if m else 100} searches a day is used up. Run it again tomorrow")
                 if outcome == "pdf" and pg is not None:
                     path = _download_pdf(ctx, pg, opts.out_dir / f"{opts.basename}.pdf")
                     log(f"EC PDF downloaded ({path.stat().st_size // 1024} KB)")
@@ -498,6 +554,8 @@ def _run_ec_search(
                     return ECRunResult("done", "EC retrieved", pdf_path=str(pdf_path), html_path=str(html_path))
                 dbg = _debug_dump(page, opts, "timeout")
                 said = (dialogs[-1] if dialogs else "") or _inline_alerts(page)
+                if said.lower().startswith("data availability"):
+                    said = ""  # only its usual notice, not a reason
                 hint = f" The portal says: {said[:140]}" if said else ""
                 return ECRunResult("failed", f"The portal did not return the EC after the search.{hint} (debug files saved)", debug=dbg)
             return ECRunResult("failed", f"CAPTCHA rejected {opts.captcha_retries} times")

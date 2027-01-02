@@ -36,16 +36,18 @@ def image(cid: str, db: Session = Depends(get_db)):
     c = db.get(CaptchaRequest, cid)
     if not c:
         raise HTTPException(404, "Not found")
+    broker.opened(cid)
     return Response(base64.b64decode(c.image_b64), media_type="image/png", headers={"Cache-Control": "no-store"})
 
 
 @router.post("/{cid}/solve")
-def solve(cid: str, body: Solve):
+def solve(cid: str, body: Solve, db: Session = Depends(get_db)):
     text = body.text.strip()
     if not text:
         raise HTTPException(400, "Type the characters shown in the image")
     if not broker.resolve(cid, "answer", text):
-        raise HTTPException(410, "This CAPTCHA is no longer waiting")
+        c = db.get(CaptchaRequest, cid)
+        raise HTTPException(410, "This CAPTCHA was too old. A new one is on its way" if c and c.status == "renewed" else "This CAPTCHA is no longer waiting")
     return {"ok": True}
 
 

@@ -9,6 +9,7 @@ import { CLASS, LEVELS, leftOut, mapsUrl } from '../lib/leads'
 import { useCaptchas } from '../lib/hooks'
 import { CaptchaCard } from '../components/Captcha'
 import { ClassPill, EcPill } from '../components/leads/bits'
+import { MissingPeriods } from '../components/MissingPeriods'
 import { ProblemList } from '../components/Problems'
 import { WorkbookView } from '../components/WorkbookView'
 import { DeleteLeads, WebPriceList } from '../components/leads/dialogs'
@@ -284,6 +285,7 @@ export default function LeadDetail() {
                 {L.ec_status === 'failed' && <p className="mt-3 text-sm text-bad">{L.ec_note || A.error}</p>}
                 {!busy && L.unfinished_searches > 0 && <p className="mt-3 flex items-start gap-2 rounded-xl border border-warn/40 bg-warn/10 p-3 text-xs"><AlertTriangle size={14} className="mt-0.5 shrink-0 text-warn" /><span><strong>{L.unfinished_searches} EC search{L.unfinished_searches === 1 ? '' : 'es'} did not finish</strong>, so some layouts below have no sales yet. Retry repeats only those; finished ones are kept.</span></p>}
                 <ProblemList className="mt-4" to={`/app/a/${A.id}?tab=plan`} rows={A.layouts.map((l) => ({ id: l.id, mark: marks[l.id], name: l.name, problems: l.problems ?? [] }))} />
+                {!busy && <MissingPeriods className="mt-4" rows={A.layouts.map((l) => ({ id: l.id, mark: marks[l.id], name: l.name, gaps: l.gaps ?? [] }))} />}
                 {mine.length > 0 && (
                   <div className="mt-4 rounded-2xl border border-warn/30 bg-warn/[0.07] p-4"><p className="mb-3 text-sm font-semibold text-warn">{mine.length} CAPTCHA{mine.length > 1 ? 's' : ''} waiting for you</p><div className="max-w-[290px]"><CaptchaCard item={mine[0]} /></div></div>
                 )}
@@ -297,7 +299,7 @@ export default function LeadDetail() {
                           <tr key={l.id} onMouseEnter={() => setSpot(l.id)} onMouseLeave={() => setSpot(null)} className={clsx('transition', spot === l.id && 'bg-brand/10')}>
                             <td className="td"><div className="flex items-start gap-2.5"><Mark on={spot === l.id}>{marks[l.id]}</Mark><div className="min-w-0"><p className="font-semibold">{l.name}</p><p className="text-[11px] text-muted">{l.developer}</p></div></div></td>
                             <td className="td whitespace-nowrap">{l.distance_km != null && <p className="font-mono">{l.distance_km} km</p>}<LocationLink lat={l.lat} lon={l.lon} name={l.name} children="Map" /></td><td className="td whitespace-nowrap font-mono text-xs">{date(l.registered)}</td><td className="td font-mono">{num(l.units)}</td>
-                            <td className="td font-mono" title={leftOut(l.left_out) || undefined}>{l.sold == null ? <span className="font-sans text-xs text-warn">No EC yet</span> : num(l.sold)}{l.unsure && <span className="block font-sans text-[10px] text-warn">not sure</span>}</td><td className="td font-mono">{num(l.per_month, 1)}</td>
+                            <td className="td font-mono" title={leftOut(l.left_out) || undefined}>{l.sold == null ? <span className="font-sans text-xs text-warn">{l.no_portal_data ? 'No EC data on the portal' : 'No EC yet'}</span> : num(l.sold)}{l.unsure && <span className="block font-sans text-[10px] text-warn">not sure</span>}</td><td className="td font-mono">{num(l.per_month, 1)}</td>
                             <td className="td whitespace-nowrap font-mono">{l.current_bsp || '–'}</td><td className="td whitespace-nowrap font-mono text-xs">{l.last_sale ?? '–'}</td></tr>
                         ))}
                       </tbody>

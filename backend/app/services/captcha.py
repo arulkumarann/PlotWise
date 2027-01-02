@@ -56,6 +56,10 @@ class _Slot:
     event: threading.Event = field(default_factory=threading.Event)
     action: str = ""
     text: str = ""
+    seen: float = 0.0  # when its picture was last opened on the website
+
+
+SEEN_GRACE_S = 60  # someone who just opened the picture gets this long to type it before it is replaced
 
 
 class CaptchaBroker:
@@ -72,17 +76,13 @@ class CaptchaBroker:
         png: bytes,
         attempt: int,
         cancelled: Callable[[], bool],
-        timeout_s: int,
+        timeout_s: float,
         kind: str = "tnreginet",
+        renew_s: float = 0,
     ) -> CaptchaAnswer:
-        with session_scope() as db:
-            row = CaptchaRequest(
-                analysis_id=analysis_id, task_id=task_id, kind=kind, label=label,
-                image_b64=base64.b64encode(png).decode(), attempt=attempt,
-            )
-            db.add(row)
-            db.flush()
-            cid = row.id
+        """Put a CAPTCHA in the queue and wait for its answer, for at most timeout_s. With renew_s, the answer is "renew" once the picture
+        is that old: the portal's page behind it goes stale, so the caller opens a new one and asks again with `ask_again`."""
+        cid = self._queue(analysis_id, task_id, label, png, attempt, kind)
 
         # ---- auto-solver first (if enabled)
         if _auto_enabled() and not cancelled():
@@ -94,12 +94,33 @@ class CaptchaBroker:
             emit(analysis_id, "ec_fetch", f"CAPTCHA auto-solve failed, waiting for you: {label}",
                  level="warn", captcha_id=cid, kind="captcha")
 
-        # ---- fallback: human wait (unchanged)
+        return self._wait_for_person(cid, analysis_id, label, cancelled, timeout_s, renew_s)
+
+    def ask_again(self, analysis_id: str, task_id: str, label: str, png: bytes, attempt: int, cancelled: Callable[[], bool], timeout_s: float,
+                  kind: str = "tnreginet", renew_s: float = 0) -> CaptchaAnswer:
+        """The new picture of a CAPTCHA that is already waiting for a person."""
+        cid = self._queue(analysis_id, task_id, label, png, attempt, kind)
+        return self._wait_for_person(cid, analysis_id, label, cancelled, timeout_s, renew_s, again=True)
+
+    @staticmethod
+    def _queue(analysis_id: str, task_id: str, label: str, png: bytes, attempt: int, kind: str) -> str:
+        with session_scope() as db:
+            row = CaptchaRequest(
+                analysis_id=analysis_id, task_id=task_id, kind=kind, label=label,
+                image_b64=base64.b64encode(png).decode(), attempt=attempt,
+            )
+            db.add(row)
+            db.flush()
+            return row.id
+
+    def _wait_for_person(self, cid: str, analysis_id: str, label: str, cancelled: Callable[[], bool], timeout_s: float, renew_s: float,
+                         again: bool = False) -> CaptchaAnswer:
         slot = _Slot()
         with self._lock:
             self._slots[cid] = slot
-        emit(analysis_id, "ec_fetch", f"CAPTCHA waiting: {label}", level="warn", captcha_id=cid, kind="captcha")
-        deadline = time.time() + timeout_s
+        emit(analysis_id, "ec_fetch", f"{'New CAPTCHA' if again else 'CAPTCHA'} waiting: {label}", level="warn", captcha_id=cid, kind="captcha")
+        asked = time.time()
+        deadline = asked + timeout_s
         try:
             while True:
                 if slot.event.wait(1.0):
@@ -107,10 +128,14 @@ class CaptchaBroker:
                 if cancelled():
                     self._finish(cid, "expired")
                     return CaptchaAnswer("cancel")
-                if time.time() > deadline:
+                t = time.time()
+                if t > deadline:
                     self._finish(cid, "expired")
                     emit(analysis_id, "ec_fetch", f"CAPTCHA timed out: {label}", level="error")
-                    return CaptchaAnswer("skip")
+                    return CaptchaAnswer("late")
+                if renew_s and t > max(asked + renew_s, slot.seen + SEEN_GRACE_S):
+                    self._finish(cid, "renewed")
+                    return CaptchaAnswer("renew")
             self._finish(cid, {"answer": "solved", "refresh": "refresh", "skip": "skipped"}.get(slot.action, "expired"), slot.text)
             return CaptchaAnswer(slot.action, slot.text)
         finally:
@@ -126,6 +151,13 @@ class CaptchaBroker:
             slot.action, slot.text = action, text
             slot.event.set()
         return True
+
+    def opened(self, captcha_id: str) -> None:
+        """Its picture was opened on the website."""
+        with self._lock:
+            slot = self._slots.get(captcha_id)
+            if slot is not None:
+                slot.seen = time.time()
 
     def pending_ids(self) -> set[str]:
         with self._lock:
