@@ -253,7 +253,7 @@ def nearby(lid: str, db: Session = Depends(get_db)):
         ours = {l.other_key: l for l in lays if l.other_key}
         out.update(others_total=len(found), others=[
             {"reg_no": o.key, "name": others.label(o), "developer": o.developer, "plots": o.plots, "registered": o.approved.isoformat() if o.approved else None, "year": o.year,
-             "village": o.village, "distance_km": km, "about_km": o.about_km, "lat": o.lat, "lon": o.lon, "source": o.source, "url": o.url, "surveys": len(o.survey_numbers or []),
+             "village": o.village, "distance_km": km, "about_km": o.about_km, "lat": o.lat, "lon": o.lon, "source": o.source, "url": o.url, "surveys": len(o.survey_numbers or []), "price": o.price, "price_url": o.price_url,
              "mark": letter.get(ours[o.key].id, "") if o.key in ours else "", "state": "in" if o.key in ours else ""} for km, o in found[:NEARBY_ROWS]])
     return out
 

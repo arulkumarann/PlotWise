@@ -33,6 +33,7 @@ ONE_VILLAGE_KM = 5.0
 NEAR_NUMBER = 60  # a survey number further away than this says no more than the village itself
 GAP_S = 0.5  # between two plans: about one a second with the download itself
 TRIES = 4
+PRICED_KM = 5.0
 UNSURE_KM = 4.0  # the website names a place that TNRERA does not know ('Bagalur Road'): it is listed, but its price is not used
 _LIST_READ = "cmda_read_at"
 
@@ -338,6 +339,8 @@ def save_found(db: Session, village: str, taluk: str, district: str, found: list
         o.developer, o.no, o.year = x["developer"] or o.developer or "", x["no"] or o.no or "", x["year"] or o.year
         o.plots, o.survey_numbers = x["plots"] or o.plots, x["survey_numbers"] or o.survey_numbers or []
         o.urls = [u for u in dict.fromkeys([*x["urls"], *(o.urls or [])]) if u.startswith("http")][:8]
+        if x.get("price"):
+            o.price, o.price_url = x["price"]["text"][:40], x["price"]["url"][:500]
         o.url, o.seen, o.read_at = o.urls[0] if o.urls else "", max(x["seen"], o.seen or 0), now()
         o.taluk, o.district = (at or {}).get("taluk") or taluk, (at or {}).get("district") or district
         o.lat, o.lon, o.about_km = (at["lat"], at["lon"], UNSURE_KM if other and place == village else at["about_km"]) if at else (None, None, None)
@@ -369,7 +372,7 @@ def _same_cmda(db: Session, o: OtherLayout) -> str:
     if len(hit) != 1 or hit[0].name and hit[0].name != o.name:
         return ""
     hit[0].name, hit[0].developer, hit[0].seen = o.name, hit[0].developer or o.developer, o.seen
-    hit[0].urls = list(o.urls or [])
+    hit[0].urls, hit[0].price, hit[0].price_url = list(o.urls or []), o.price, o.price_url
     return hit[0].key
 
 
@@ -395,7 +398,7 @@ def pick(rows: list[tuple[float, OtherLayout]], most: int) -> list[tuple[float, 
     """The ones that join an analysis. The two kinds take turns, a named one first: only those have a price on the websites, and only the
     others have survey numbers for an EC. Two names for one development ('Lotus Garden' and 'Lotus Garden Phase 2') count once."""
     named, plain_ = [], [x for x in rows if not x[1].name]
-    for x in rows:
+    for x in sorted(rows, key=lambda x: not (x[1].price and x[0] <= PRICED_KM)):  # one with a price on the websites goes before one without
         if x[1].name and (x[1].about_km or 0) < UNSURE_KM and not any(tnrera.similarity(x[1].name, y.name) >= 0.9 for _, y in named):
             named.append(x)
     out: list[tuple[float, OtherLayout]] = []
@@ -445,6 +448,9 @@ def new_layout(aid: str, km: float, o: OtherLayout) -> Layout:
                  launched_units=o.plots, launch_date=o.approved or (date(o.year, 1, 1) if o.source == "cmda" and o.year else None))
     lay.provenance = {k: {"source": "cmda" if o.source == "cmda" else "found", "url": o.url} for k in ("project_name", "developer", "village", "taluk", "district", "lat", "lon", "survey_numbers",
                                                                       "launched_units", "launch_date") if getattr(lay, k)}
+    if o.price:
+        lay.current_bsp = o.price
+        lay.provenance["current_bsp"] = {"source": "web", "url": o.price_url, "confidence": 0.6}
     lay.provenance["lat"]["about_km"] = o.about_km or 2.0
     if lay.launch_date and not o.approved:
         lay.provenance["launch_date"]["year_only"] = True  # the EC is searched from its first day on; the page shows the year

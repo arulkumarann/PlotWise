@@ -10,7 +10,7 @@ from typing import Any
 from ..config import env
 from . import plain
 
-TIMEOUT_S = 180  # a page full of adverts takes gemini-helium about 45 s; without a limit a lost connection would hold a lead up for ever
+TIMEOUT_S = 300  # gemini-helium needs up to two minutes for a chat with many lands; without a limit a lost connection would hold a lead up for ever
 _sem = threading.BoundedSemaphore(3)  # be polite to the API / free-tier limits
 _GROUNDING_BLOCKED_UNTIL = 0.0  # when Google-Search grounding hits its quota, stop trying for a while (retrying is pointless)
 _GROUNDING_PAUSE_S = 30 * 60
@@ -130,7 +130,11 @@ def _generate(prompt: str, model: str, *, search: bool, json_mode: bool, tempera
                 global _GROUNDING_BLOCKED_UNTIL
                 _GROUNDING_BLOCKED_UNTIL = time.time() + _GROUNDING_PAUSE_S
                 break  # a search quota will not clear in a few seconds
-            if any(s in msg for s in ("429", "503", "overloaded", "unavailable", "rate", "timed out", "timeout")) and attempt < 3:
+            if "timed out" in msg or "timeout" in msg:
+                if attempt == 0:
+                    continue  # once more, not three times: each try can take five minutes
+                break
+            if any(s in msg for s in ("429", "503", "overloaded", "unavailable", "rate")) and attempt < 3:
                 wait = _wait_for(str(e), attempt)
                 if wait is None:
                     break

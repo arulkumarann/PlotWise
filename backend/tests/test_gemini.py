@@ -161,3 +161,16 @@ def test_the_thoughts_of_the_model_are_not_part_of_its_answer():
     parts = [N(text="I should answer in JSON", thought=True), N(text='{"a":', thought=None), N(text=None, thought_signature=b"x"), N(text=" 1}", thought=False)]
     assert gemini._text(N(candidates=[N(content=N(parts=parts))], text="unused")) == '{"a": 1}'
     assert gemini._text(N(candidates=[], text="plain")) == "plain" and gemini._text(N(candidates=[N(content=None)], text=None)) == ""
+
+
+def test_a_lost_connection_is_tried_only_once_more(monkeypatch):
+    calls = []
+
+    class Models:
+        def generate_content(self, **kw):
+            calls.append(1)
+            raise RuntimeError("The read operation timed out")
+    monkeypatch.setattr(gemini, "_client", lambda: type("C", (), {"models": Models()})())
+    with pytest.raises(gemini.GeminiError):
+        gemini._generate("p", "m", search=False, json_mode=True)
+    assert len(calls) == 2

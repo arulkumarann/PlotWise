@@ -86,6 +86,17 @@ def test_registered_or_not():
         assert P.registration("Testur", [], 20) == ""
 
 
+def test_the_portal_spells_it_with_another_first_letter():
+    from app.models import GeoVillage
+    from app.services import geo
+    with session_scope() as db:
+        for i, (v, sro) in enumerate([("Kerugambakkam", "Pammal"), ("Kerugambakkam", "Otherplace"), ("Korambakkam", "Pammal")]):
+            db.add(GeoVillage(zone="Z", district="Tambaram", sro=sro, village=v, village_norm=geo.norm_place(v), zone_id="1", district_id="1", sro_id=str(i), village_id=str(i)))
+        db.flush()
+        got = geo.resolve_village(db, "of Gerugambakkam", "Pammal", "Kancheepuram")
+        assert [(g["village"], g["sro"]) for g in got] == [("Kerugambakkam", "Pammal"), ("Kerugambakkam", "Otherplace")] and geo.resolve_village(db, "Nowhereville") == []
+
+
 def test_the_villages_to_search():
     from types import SimpleNamespace as N
     rows = [N(village=v, taluk="T", district="D", distance_km=i) for i, v in enumerate(["C of Testur Town", "Block 7", "of Testur", "Ward 3", "Farpakkam ‘B’"])]
@@ -201,6 +212,16 @@ def test_only_what_stands_on_a_page_is_kept():
     assert (x["name"], x["developer"], x["plots"], x["survey_numbers"], x["no"], x["year"], x["seen"]) == ("Senthil Garden", "Maker Homes", 60, ["52/1"], "20/2024", None, 2)
 
 
+def test_the_price_of_its_own_adverts():
+    hits = [Hit("Senthil Garden in Testur", "https://a.com/1", "Senthil Garden plots: 1,200 sqft for Rs 78 Lac. Another 900 sqft, Rs 60.3 Lac", "", "x"), Hit("Flats in Testur", "https://b.com/2", "Rs 9,000 per sqft", "", "x")]
+    ad = lambda page, size, price, **k: {"page": page, "size": size, "size_unit": "sqft", "price": price, "price_scale": "lakh", "per_sqft": None, **k}  # noqa: E731
+    ask = lambda ads: lambda p, m: [{"name": "Senthil Garden", "village": "Testur", "adverts": ads}]  # noqa: E731
+    price = lambda ads: web_layouts.find("Testur", "", "", "jina", "m", ask=ask(ads), hits=hits)[0]["price"]  # noqa: E731
+    got = price([ad(1, 1200, 78), ad(1, 900, 60.3), ad(1, 1000, 30), ad(2, None, None, per_sqft=9000)])  # the third is invented, the fourth stands on a page about something else
+    assert (got["text"], got["url"]) == ("6500-6700", "https://a.com/1")
+    assert price([ad(1, 1000, 30)]) is None and price(None) is None and price("x") is None
+
+
 def found(name, **k):
     return {"name": name, "village": "Testur", "developer": "", "plots": None, "survey_numbers": [], "rera_no": "", "no": "", "year": None, "urls": ["https://a.com/1", "javascript:x"], "seen": 1, **k}
 
@@ -235,6 +256,13 @@ def test_which_ones_join_and_the_rules():
         assert [o.key for _, o in rows] == ["cmda:1/2024", "cmda:2/2024", "cmda:3/2024", "cmda:6/2024"]
         assert [o.key for _, o in others.pick(rows, 2)] == ["cmda:1/2024", "cmda:6/2024"]  # a named one first, then the nearest
         assert len(others.pick(rows, 9)) == 4 and others.pick(rows, 0) == []
+        db.add(other("web:priced:t", "T", [], name="Priced One", price="6500", price_url="https://a.com/1", **{**at, "lat": 12.935}))
+        db.add(other("web:near:t", "T", [], name="Nearer, no price", **at))
+        db.flush()
+        got = others.pick(others.nearby(db, 12.9, 80.1, 10, DEFAULTS), 1)
+        assert [o.name for _, o in got] == ["Priced One"]
+        lay = others.new_layout("a", *got[0])
+        assert lay.current_bsp == "6500" and lay.provenance["current_bsp"]["url"] == "https://a.com/1"
 
 
 def test_the_next_village_knows_the_number():

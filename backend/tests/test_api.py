@@ -459,3 +459,54 @@ def test_pressing_run_keeps_an_uploaded_ec_and_its_view_link(client, monkeypatch
     after = [t for t in client.get(f"/api/analyses/{aid}").json()["tasks"] if t["has_pdf"]]
     assert [t["id"] for t in after] == [before[0]["id"]]
     assert client.get(f"/api/ec-files/{after[0]['id']}").status_code == 200
+
+
+def test_a_village_that_moved_to_another_office_is_searched_there(client, monkeypatch, tmp_path):
+    from app.db import session_scope
+    from app.models import ECTask, Layout
+
+    seed_geo()
+    aid = make_analysis(client)["analysis"]["id"]
+    client.post(f"/api/analyses/{aid}/prepare")
+    wait_for(lambda: status(client, aid) == "plan_ready")
+    pdf = tmp_path / "ec.pdf"
+    pdf.write_bytes(b"%PDF-fake")
+    other = lambda sro, district="Chengalpattu", village="Thayur-B": {"village": village, "zone": "Chengalpattu", "district": district, "sro": sro, "score": 0.9, "confidence": 0.9}  # noqa: E731
+
+    def offices(*alternatives):
+        with session_scope() as db:
+            lay = db.query(Layout).filter_by(analysis_id=aid).one()
+            e = dict(lay.plan[0])
+            district = e["district"]
+            lay.plan = [{**e, "alternatives": [{**a, "district": a["district"] if a["district"] != "Chengalpattu" else district} for a in alternatives]}]
+
+    asked = []
+
+    def fake_search(spec, opts, ask, log, cancelled):
+        asked.append((spec.sro, spec.items[0]["village"], spec.start_date))
+        if spec.sro == "Thiruporur":
+            return ECRunResult("empty", "No portal data for this period: the portal's data for these villages ends 31-Oct-1996")
+        return ECRunResult("done", "EC retrieved", pdf_path=str(pdf))
+    monkeypatch.setattr(pipeline, "run_ec_search", fake_search)
+    monkeypatch.setattr(pipeline, "parse_ec_pdf", lambda _p: parse_ec_rows(sample_rows()))
+
+    offices(other("Newoffice"), other("Secondoffice"))  # two would fit: a person has to choose
+    client.post(f"/api/analyses/{aid}/run")
+    wait_for(lambda: not pipeline.jobs.running(aid))
+    assert [a[0] for a in asked] == ["Thiruporur"]
+
+    with session_scope() as db:
+        db.query(ECTask).delete()
+    asked.clear()
+    offices(other("Newoffice"), other("Faroffice", "Elsewhere"), other("Newoffice", village="Payanur"))
+    client.post(f"/api/analyses/{aid}/run")
+    wait_for(lambda: status(client, aid) == "review")
+    assert [a[:2] for a in asked] == [("Thiruporur", "Thayur-B"), ("Newoffice", "Thayur-B")] and asked[0][2] == asked[1][2]
+    d = client.get(f"/api/analyses/{aid}").json()
+    assert [(t["sro"], t["status"]) for t in d["tasks"]] == [("Newoffice", "done")] and d["layouts"][0]["metrics"]["total_sold"] == 4
+    plan = d["layouts"][0]["plan"][0]
+    assert plan["sro"] == "Newoffice" and plan["alternatives"][0]["sro"] == "Thiruporur"
+    asked.clear()
+    client.post(f"/api/analyses/{aid}/run")
+    wait_for(lambda: not pipeline.jobs.running(aid))
+    assert asked == []  # running it again uses what is there

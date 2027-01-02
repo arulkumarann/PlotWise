@@ -848,6 +848,8 @@ def _stage_plan(analysis_id: str, layout_ids: list[str], s: dict[str, Any], canc
                 entry["note"] = (entry["note"] + "; " if entry["note"] else "") + "No survey numbers yet"
             lay.plan = [entry]
             lay.status = "planned"
+            if lay.other_key and not bases:
+                continue  # it counts for the price only: no EC to plan (a survey number can still be typed in)
             notes.append((f"{lay.project_name}: {entry['sro'] or '?'} / {entry['villages'][0]['village'] or '?'} · {len(bases)} survey numbers",
                           "ok" if entry["sro"] and bases else "warn"))
             notes += [(f"{lay.project_name}: {x['text']}", "warn") for x in plan_check.problems(db, lay)]
@@ -1197,6 +1199,32 @@ def _stage_fetch(analysis_id: str, task_ids: list[str], s: dict[str, Any], cance
         emit(analysis_id, "ec_fetch", f"{failed} searches did not finish — you can re-run to retry them", level="warn")
 
 
+def _next_office(db, t: ECTask, vtype: str) -> str:
+    """Villages were moved between registration offices: the old one has nothing after the move ('the portal's data ends 31-Oct-1996'). When
+    exactly one other office of the same district has a village of this name, the search and the plan go there. Its name, or '' when a person
+    chose the office or several would fit (two villages can have one name). The office asked first stays as an alternative."""
+    lay = db.get(Layout, t.layout_id)
+    if (lay.provenance or {}).get("plan", {}).get("source") == "user" or t.part or len({x["village"] for x in t.items or []}) != 1:
+        return ""
+    name, plan = t.items[0]["village"], [dict(e) for e in lay.plan or []]
+    for e in plan:
+        if e.get("sro") != t.sro or [v.get("village") for v in e.get("villages") or []] != [name]:
+            continue
+        others_ = [a for a in e.get("alternatives") or [] if geo.norm_place(a["village"]) == geo.norm_place(name) and a["district"] == e["district"] and a["sro"] not in (e.get("tried") or [])]
+        if len({a["sro"] for a in others_}) != 1:
+            return ""
+        new = others_[0]
+        old = {"village": name, "zone": e["zone"], "district": e["district"], "sro": e["sro"], "score": e.get("confidence"), "confidence": e.get("confidence")}
+        e.update(zone=new["zone"], district=new["district"], sro=new["sro"], villages=[{**e["villages"][0], "village": new["village"]}], tried=[*(e.get("tried") or []), t.sro],
+                 alternatives=[old, *(a for a in e["alternatives"] if a is not new)], note=f"The {t.sro} office has no data for this period, so {new['sro']} is searched")
+        lay.plan = plan
+        t.zone, t.district, t.sro, t.items = new["zone"], new["district"], new["sro"], [{**x, "village": new["village"]} for x in t.items]
+        t.start_date, t.end_date, t.status, t.message = t.req_start, t.req_end, "pending", ""
+        t.signature = _signature(t.zone, t.district, t.sro, t.items, t.start_date, t.end_date, vtype)
+        return t.sro
+    return ""
+
+
 def _run_task(analysis_id: str, task_id: str, s: dict[str, Any], cancel: DayLimit) -> list[str]:
     """Run one search. Returns the shorter searches that replace it when the portal says it has more than 200 entries."""
     if cancel.is_set():
@@ -1241,6 +1269,12 @@ def _run_task(analysis_id: str, task_id: str, s: dict[str, Any], cancel: DayLimi
                                           f"{'two shorter periods' if len(parts) > 1 else 'only the period since the launch'} instead (one CAPTCHA each)", level="warn")
             return parts
         res.status, res.message = "failed", f"More than 200 entries, and {why}"
+    if res.status == "empty" and res.message.startswith("No portal data"):
+        with session_scope() as db:
+            there = _next_office(db, db.get(ECTask, task_id), vtype=str(s["ec.village_type"]))
+        if there:
+            emit(analysis_id, "ec_fetch", f"{label}: {res.message}. The {there} office has this village too, asking there", level="info")
+            return [task_id]
     if res.status == "limit":
         cancel.why = cancel.why or res.message
         res.status = "failed"

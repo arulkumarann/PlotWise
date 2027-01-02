@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from ..models import GeoVillage
 from .browser import browser_session
+from .lead_text import same_name
 from .tnreginet import PORTAL, open_ec_form, parse_options
 
 _JS_CALL = """async ([action, value])=>{
@@ -74,7 +75,7 @@ def _sim(a: str, b: str) -> float:
 
 def resolve_village(db: Session, village: str, taluk: str = "", district: str = "", limit: int = 5) -> list[dict[str, Any]]:
     """Rank registration villages for a revenue/panchayat village name (plus taluk/district hints)."""
-    v = norm_place(village)
+    v = norm_place(re.sub(r"^\s*of\s+", "", village, flags=re.I))  # TNRERA has 'of Gerugambakkam'
     if len(v) < 3:
         return []
     q = db.query(GeoVillage).filter(GeoVillage.village_norm.like(f"{v[:3]}%"))
@@ -90,6 +91,11 @@ def resolve_village(db: Session, village: str, taluk: str = "", district: str = 
         if d and (_sim(d, norm_place(g.district)) >= 0.85 or _sim(d, norm_place(g.zone)) >= 0.85):
             s += 0.06
         scored.append((s, g))
+    if not scored:  # the same Tamil name with another first letter: 'Gerugambakkam' is 'Kerugambakkam' on the portal
+        ids = [i for i, n in db.query(GeoVillage.id, GeoVillage.village_norm).all() if n and same_name(n, v)]
+        for g in db.query(GeoVillage).filter(GeoVillage.id.in_(ids[:200])).all():
+            near = any(a and _sim(a, norm_place(b)) >= 0.85 for a in (t, d) for b in (g.sro, g.district, g.zone))
+            scored.append((_sim(v, g.village_norm) - 0.05 + 0.1 * near, g))
     scored.sort(key=lambda x: -x[0])
     return [
         {"score": round(s, 3), "confidence": round(min(1.0, s), 2), "zone": g.zone, "district": g.district, "sro": g.sro, "village": g.village,

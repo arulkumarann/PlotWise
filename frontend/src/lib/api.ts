@@ -144,7 +144,7 @@ export interface NearbyItem {
   lat: number | null; lon: number | null; mark: string; state: 'in' | 'new' | ''
 }
 /** A layout that is not on TNRERA's list: approved by CMDA, or named on websites. Its place on the map is about right. */
-export interface OtherItem extends NearbyItem { source: 'cmda' | 'web'; url: string; about_km: number | null; year: number | null; surveys: number }
+export interface OtherItem extends NearbyItem { source: 'cmda' | 'web'; url: string; about_km: number | null; year: number | null; surveys: number; price: string; price_url: string }
 export interface NearbyList { max_other: number; others: OtherItem[]; others_total: number; from_year: number; radius_km: number; max: number; min_plots: number; total: number; new: number; rows: NearbyItem[]; unplaced: NearbyItem[]; unplaced_total: number }
 export type EcStatus = 'none' | 'no_pin' | 'queued' | 'preparing' | 'running' | 'review' | 'failed'
 export interface Lead {

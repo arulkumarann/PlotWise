@@ -22,7 +22,9 @@ Skip: apartments, villas and houses; offers without a development's name ("Resid
 
 Return ONLY a JSON array:
 [{{"name": "the development's own name, without the place, size or price", "village": "the locality as written", "developer": string|null, "plots": total number of plots in it|null,
-  "survey_numbers": [strings]|null, "rera_no": string|null, "approval_no": "DTCP or CMDA approval number"|null, "year": year it was launched or approved|null, "pages": [page numbers that name it]}}]
+  "survey_numbers": [strings]|null, "rera_no": string|null, "approval_no": "DTCP or CMDA approval number"|null, "year": year it was launched or approved|null, "pages": [page numbers that name it],
+  "adverts": up to 5 plots for sale in it, each {{"page": number, "size": number|null, "size_unit": "sqft"|"sqyd"|"sqm"|"cent"|"ground"|null, "price": number|null, "price_scale": "rupee"|"thousand"|"lakh"|"crore"|null, "per_sqft": number|null}}}}]
+"per_sqft" only when the page itself prints a price per sq.ft. Skip guideline values, averages of an area and prices of flats or villas.
 
 PAGES:
 """
@@ -101,9 +103,32 @@ def real_name(name: str, village: str) -> str:
     return name if any(len(w) >= 2 for w in own) and len(re.sub(r"\W", "", name)) >= 4 else ""
 
 
+def _written(n: Any, text: str) -> bool:
+    """The number stands in the text, with or without commas: 4950000 as '49,50,000', 49.5 as '49.50'."""
+    try:
+        v = float(n)
+    except (TypeError, ValueError):
+        return False
+    return any(abs(float(t) - v) < 1e-6 for t in re.findall(r"\d+(?:\.\d+)?", re.sub(r"(?<=\d),(?=\d)", "", text)))
+
+
+def _price(adverts: Any, hits: list[websearch.Hit], on: set[int]) -> dict[str, Any] | None:
+    """{"text": '6500-7200', "url"} from the development's own adverts, None when there is none to trust. Only numbers written on a page that names it count."""
+    from . import area_prices
+
+    raw = []
+    for a in adverts if isinstance(adverts, list) else []:
+        if not isinstance(a, dict) or not isinstance(a.get("page"), int) or a["page"] - 1 not in on:
+            continue
+        h = hits[a["page"] - 1]
+        if all(_written(a[k], f"{h.title} {h.snippet}") for k in ("size", "price", "per_sqft") if a.get(k)):
+            raw.append({**a, "url": h.url, "site": h.host})
+    return area_prices.layout_prices(raw, "asking")
+
+
 def find(village: str, taluk: str, district: str, provider: str, model: str, ask: Callable[[str, str], Any] | None = None,
          hits: list[websearch.Hit] | None = None) -> list[dict[str, Any]]:
-    """[{name, village, developer, plots, survey_numbers, rera_no, no, year, urls, seen}] as the websites write them, every name checked."""
+    """[{name, village, developer, plots, survey_numbers, rera_no, no, year, urls, seen, price}] as the websites write them, every name checked."""
     from . import gemini
 
     hits = pages(village, taluk, provider) if hits is None else hits
@@ -131,6 +156,7 @@ def find(village: str, taluk: str, district: str, provider: str, model: str, ask
         has = lambda k: str(x[k]).strip() if x.get(k) and websearch._squash(str(x[k])) in websearch._squash(text) else ""  # noqa: E731
         item = {"name": name, "village": str(x.get("village") or village).strip()[:80], "developer": has("developer")[:120], "plots": plots, "survey_numbers": surveys[:40],
                 "rera_no": has("rera_no")[:80], "no": has("approval_no")[:60], "year": year, "urls": [hits[i].url for i in on][:6], "seen": len({hits[i].host for i in on})}
+        item["price"] = _price(x.get("adverts"), hits, set(on))
         if sq not in out:
             out[sq] = item
     return list(out.values())

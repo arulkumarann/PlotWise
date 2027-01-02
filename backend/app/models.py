@@ -275,6 +275,8 @@ class OtherLayout(Base):
     seen: Mapped[int] = mapped_column(Integer, default=0)  # on how many websites its name stands
     url: Mapped[str] = mapped_column(Text, default="")
     urls: Mapped[list[str]] = mapped_column(JSON, default=list)
+    price: Mapped[str] = mapped_column(String(40), default="")  # what its own adverts ask per sqft, '6500-7200'
+    price_url: Mapped[str] = mapped_column(Text, default="")
     tries: Mapped[int] = mapped_column(Integer, default=0)
     read_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 

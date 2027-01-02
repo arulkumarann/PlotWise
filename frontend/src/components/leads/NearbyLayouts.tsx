@@ -25,6 +25,7 @@ function OtherRow({ r }: { r: OtherItem }) {
       <td className="td whitespace-nowrap"><p className="font-mono">{aboutKm(r.distance_km, r.about_km)}</p><LocationLink lat={r.lat} lon={r.lon} name={r.name} children="Map" /></td>
       <td className="td font-mono">{num(r.plots)}</td>
       <td className="td whitespace-nowrap font-mono text-xs">{r.registered ? date(r.registered) : r.year ?? '–'}</td>
+      <td className="td whitespace-nowrap font-mono">{r.price ? <a className="hover:text-brand hover:underline" href={r.price_url || r.url} target="_blank" rel="noreferrer">{r.price}</a> : '–'}</td>
       <td className="td whitespace-nowrap text-xs">{r.url ? <a className="text-brand hover:underline" href={r.url} target="_blank" rel="noreferrer">{r.source === 'cmda' ? 'CMDA plan' : 'Website'}</a> : r.source === 'cmda' ? 'CMDA' : 'Website'}</td>
       <td className="td whitespace-nowrap text-xs">{r.mark ? <span className="text-ok">In the analysis</span> : r.state === 'in' ? <span className="text-ok">Switched off</span> : <span className="text-muted">Not used</span>}</td>
     </tr>
@@ -40,7 +41,7 @@ export function OtherLayouts({ data }: { data: NearbyList }) {
       <p className="label">Nearby layouts not in TNRERA</p>
       <p className="mt-2 text-sm">{num(data.others_total)} found within {data.radius_km} km, nearest first. They come from CMDA's approved plans and from property websites.</p>
       <p className="mt-1 text-xs text-muted">The nearest {data.max_other} join the analysis. Website ones give a price. CMDA ones have survey numbers, so they get an EC. Distances are about right: the place is worked out from the village and the survey number.</p>
-      <div className="mt-4 overflow-x-auto"><table className="w-full min-w-[560px] border-collapse"><thead><tr>{['Layout', 'Distance', 'Plots', 'Approved', 'Source', 'Used'].map((h) => <th key={h} className="th">{h}</th>)}</tr></thead>
+      <div className="mt-4 overflow-x-auto"><table className="w-full min-w-[640px] border-collapse"><thead><tr>{['Layout', 'Distance', 'Plots', 'Approved', 'Website ₹/sqft', 'Source', 'Used'].map((h) => <th key={h} className="th">{h}</th>)}</tr></thead>
         <tbody>{(all ? data.others : data.others.slice(0, FIRST)).map((r) => <OtherRow key={r.reg_no} r={r} />)}</tbody></table></div>
       {data.others.length > FIRST && <button className="mt-3 text-xs font-semibold text-brand hover:underline" onClick={() => setAll(!all)}>{all ? `Show the nearest ${FIRST}` : `Show ${data.others.length < data.others_total ? `the nearest ${data.others.length}` : `all ${data.others_total}`}`}</button>}
     </section>
