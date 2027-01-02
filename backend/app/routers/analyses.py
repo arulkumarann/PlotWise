@@ -308,7 +308,7 @@ def refresh_websites(aid: str, db: Session = Depends(get_db)):
     """Read website prices and details again (no CAPTCHA; the ECs stay as they are)."""
     _get(db, aid)
     if not websearch.pick_provider("auto"):
-        raise HTTPException(400, "Web search is off: add JINA_API_KEY to the server's .env")
+        raise HTTPException(400, "Web search is off: add JINA_API_KEY to the server's .env, or install our own search there")
     if not pipeline.jobs.start(aid, lambda ev: pipeline.refresh_websites(aid, ev)):
         raise HTTPException(409, "This analysis is already running")
     return {"ok": True}

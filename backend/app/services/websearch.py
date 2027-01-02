@@ -1,5 +1,6 @@
-"""Web research on a layout through real search APIs. Jina (s.jina.ai search + r.jina.ai reader) is the main one;
-Tavily, Serper and Brave are alternatives. No scraping of search engines.
+"""Web research on a layout. Two searches can do the whole job, and Settings says which is the main one and which the backup: Jina
+(s.jina.ai search + r.jina.ai reader, paid by tokens) and our own (SearXNG + Crawl4AI on the server, free, see own_search.py).
+Tavily, Serper and Brave can search but not open pages.
 
 Flow (all parallel, hard time limits, failures never block the run):
   1. a few searches (SERP only, ~1 s each): portals/RERA, launch date, and verified.realestate for RERA layouts
@@ -20,7 +21,7 @@ from urllib.parse import urlparse
 import httpx
 
 from ..config import env
-from . import jina_keys, plain
+from . import jina_keys, lead_log, own_search, plain
 
 TIMEOUT = httpx.Timeout(25.0, connect=8.0)
 READ_TIMEOUT = httpx.Timeout(24.0, connect=8.0)
@@ -40,6 +41,10 @@ class SearchError(RuntimeError):
     pass
 
 
+class SiteRefused(SearchError):
+    """The website itself refused: it is left alone, no other reader is sent to it."""
+
+
 @dataclass
 class Hit:
     title: str
@@ -55,7 +60,7 @@ class Hit:
 
 def configured_providers() -> list[str]:
     e = env()
-    return [n for n, k in (("jina", e.jina_keys), ("tavily", e.tavily_api_key), ("serper", e.serper_api_key), ("brave", e.brave_api_key)) if k]
+    return [n for n, k in (("jina", e.jina_keys), ("own", own_search.installed()), ("tavily", e.tavily_api_key), ("serper", e.serper_api_key), ("brave", e.brave_api_key)) if k]
 
 
 def pick_provider(preference: str = "auto") -> str:
@@ -63,6 +68,29 @@ def pick_provider(preference: str = "auto") -> str:
     if preference != "auto":
         return preference if preference in have else ""
     return have[0] if have else ""
+
+
+def chain(s: dict[str, Any]) -> str:
+    """The main search and its backup, as Settings says: 'jina+own'. The backup is asked only for what the main one could not answer."""
+    main, want = pick_provider(str(s["web.provider"])), str(s["web.backup"])
+    rest = [n for n in configured_providers() if n != main]
+    backup = want if want in rest else rest[0] if want == "auto" and rest else ""
+    return "+".join(n for n in (main, backup) if n)
+
+
+def one_site(provider: str) -> bool:
+    """These searches can be limited to one website."""
+    return provider.split("+")[0] in ("jina", "own")
+
+
+def can_read(provider: str) -> bool:
+    """One of them can open a page and give its text."""
+    return any(n in _READERS for n in provider.split("+"))
+
+
+def waits(provider: str) -> tuple[float, float]:
+    """How long all searches, and all pages, of one step may take (s). Our own search asks its engines slowly, one question at a time."""
+    return (90, 75) if "own" in provider.split("+") else (SERP_WAIT_S, READ_WAIT_S)
 
 
 def split_domains(text: str) -> list[str]:
@@ -85,9 +113,12 @@ def _raise(r: httpx.Response, name: str) -> None:
     ACCOUNT["error"] = ""
 
 
-def account_error() -> str:
-    """Why no website can be read at all, in plain words: no credit or a wrong key. Empty = nothing known to be wrong."""
-    if pick_provider() == "jina":
+def account_error(provider: str = "") -> str:
+    """Why no website can be read at all, in plain words: no credit or a wrong key. Empty = nothing known to be wrong, or a backup works."""
+    main, _, backup = (provider or pick_provider()).partition("+")
+    if backup == "own":
+        return ""
+    if main == "jina":
         bad = jina_keys.no_key_works()
         return plain.web(f"Jina: {bad}") if bad else ""
     return ACCOUNT["error"]
@@ -128,6 +159,26 @@ def read_jina(url: str, transport: httpx.BaseTransport | None = None) -> str:
     return ((r.json().get("data") or {}).get("content") or "").strip()
 
 
+def search_own(query: str, domains: list[str], n: int, transport: httpx.BaseTransport | None = None) -> list[Hit]:
+    """SearXNG on this server. `domains[0]` limits the search to that site."""
+    try:
+        rows = own_search.search(query, domains[0] if domains else "", n, transport)
+    except own_search.OwnSearchError as e:
+        raise SearchError(f"Own search: {e}") from e
+    return [Hit(x.get("title") or "", x.get("url") or "", (x.get("description") or "")[:700], "", "own") for x in rows[:n] if x.get("url")]
+
+
+def read_own(url: str, transport: httpx.BaseTransport | None = None) -> str:
+    """Page text as markdown via Crawl4AI on this server. SiteRefused when the site does not want to be read."""
+    try:
+        d = own_search.read(url, transport)
+    except own_search.OwnSearchError as e:
+        raise SearchError(f"Own search: {e}") from e
+    if d.get("blocked"):
+        raise SiteRefused(f"Own search: {urlparse(url).netloc} does not let us read its pages")
+    return (d.get("content") or "").strip()
+
+
 def search_tavily(query: str, domains: list[str], n: int, transport: httpx.BaseTransport | None = None) -> list[Hit]:
     body: dict[str, Any] = {"query": query, "search_depth": "advanced", "max_results": n, "include_answer": False}
     if domains:
@@ -157,13 +208,54 @@ def search_brave(query: str, domains: list[str], n: int, transport: httpx.BaseTr
             for x in r.json().get("web", {}).get("results", [])]
 
 
-_PROVIDERS = {"jina": search_jina, "tavily": search_tavily, "serper": search_serper, "brave": search_brave}
+_READERS = {"jina": lambda url, t: read_jina(url, t) if t else read_jina(url), "own": lambda url, t: read_own(url, t)}
+_PROVIDERS = {"jina": search_jina, "own": search_own, "tavily": search_tavily, "serper": search_serper, "brave": search_brave}
 
 
 def search(provider: str, query: str, domains: list[str], n: int, transport: httpx.BaseTransport | None = None) -> list[Hit]:
-    if provider not in _PROVIDERS:
+    """`provider` is one name or main+backup. The backup is asked when the main one failed, not when it simply found nothing."""
+    names = [p for p in provider.split("+") if p in _PROVIDERS]
+    if not names:
         raise SearchError("no web-search provider is configured")
-    return _PROVIDERS[provider](query, domains, n, transport)
+    first: Exception | None = None
+    for p in names:
+        try:
+            out = _PROVIDERS[p](query, domains, n, transport)
+            if first is not None:
+                _say_backup(names[0], p, first)
+            return out
+        except (SearchError, httpx.HTTPError) as e:
+            first = first or e
+    raise first  # type: ignore[misc]
+
+
+def read(provider: str, url: str, transport: httpx.BaseTransport | None = None) -> str:
+    """The text of a page with the main reader, or the backup when that one failed or got nothing. Empty = nobody could read it."""
+    first: Exception | None = None
+    for p in (p for p in provider.split("+") if p in _READERS):
+        try:
+            if text := _READERS[p](url, transport):
+                return text
+        except SiteRefused:
+            return ""
+        except (SearchError, httpx.HTTPError) as e:
+            first = first or e
+    if first is not None:
+        raise first
+    return ""
+
+
+_said: dict[str, float] = {}
+
+
+def _say_backup(main: str, backup: str, why: Exception) -> None:
+    """One line an hour in the Activity log while the backup search does the work."""
+    if time.time() - _said.get(main, 0) > 3600:
+        _said[main] = time.time()
+        lead_log.log("system", f"Website search: {NAMES.get(main, main)} did not work ({plain.web(why)}), so {NAMES.get(backup, backup)} is used", "warn")
+
+
+NAMES = {"jina": "Jina", "own": "our own search (SearXNG)", "tavily": "Tavily", "serper": "Serper", "brave": "Brave"}
 
 
 # ------------------------------------------------------------------ relevance + trimming
@@ -271,16 +363,16 @@ def _research(
         (f"{name} {near} {maker} plots launched total plots sizes".replace("  ", " "), []),  # the name as websites write it
         (f'"{project}" {place} plots RERA total plots survey no', []),
     ]
-    if provider == "jina" and rera_no:
+    if one_site(provider) and rera_no:
         jobs.append((f"{project} {rera_no}", [VERIFIED_SITE]))
-    if provider != "jina" and domains:
+    if not one_site(provider) and domains:
         jobs[2] = (jobs[2][0], domains)
 
     found: list[Hit] = []
     errors: list[str] = []
     ex = cf.ThreadPoolExecutor(max_workers=len(jobs))
     futs = [ex.submit(search, provider, q, d, max(n, 10), transport) for q, d in jobs]  # take them all, choose afterwards
-    done, _pending = cf.wait(futs, timeout=SERP_WAIT_S)
+    done, _pending = cf.wait(futs, timeout=waits(provider)[0])
     ex.shutdown(wait=False, cancel_futures=True)  # NOT "with": leaving a with-block would wait for the slow ones
     for f in futs:
         if f in done:
@@ -301,11 +393,11 @@ def _research(
     mirror = [h for h in ranked if h.host == VERIFIED_SITE][:2]  # it lists every layout of a village: more would crowd out all other sites
     hits = (mirror + [h for h in ranked if h.host != VERIFIED_SITE])[: max(n, 1)]
 
-    if provider == "jina" and read_pages > 0:
+    if can_read(provider) and read_pages > 0:
         targets = [h for h in hits if not any(h.host.endswith(b) for b in NO_READ)][:read_pages]
         ex = cf.ThreadPoolExecutor(max_workers=max(1, len(targets)))
-        fut = {ex.submit(read_jina, h.url, transport): h for h in targets}
-        done, pending = cf.wait(list(fut), timeout=READ_WAIT_S)
+        fut = {ex.submit(read, provider, h.url, transport): h for h in targets}
+        done, pending = cf.wait(list(fut), timeout=waits(provider)[1])
         slow_key_page = [f for f in pending if fut[f].host == VERIFIED_SITE]
         if slow_key_page:
             more, _ = cf.wait(slow_key_page, timeout=VERIFIED_EXTRA_S)

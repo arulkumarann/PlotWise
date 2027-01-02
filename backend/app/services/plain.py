@@ -43,6 +43,8 @@ def web(e: Exception | str) -> str:
     t = str(e)
     if isinstance(e, Exception) and (type(e).__name__ == "GeminiError" or "gemini" in t.lower()):
         return gemini(e)
+    if t.startswith("Own search: "):
+        return t.removeprefix("Own search: ")
     if "no web-search provider" in t:
         return "no search key is set on the server (JINA_API_KEY)"
     found = re.match(r"(Jina|Tavily|Serper|Brave)\b", t)

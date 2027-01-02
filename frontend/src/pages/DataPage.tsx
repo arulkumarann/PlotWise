@@ -60,6 +60,34 @@ function JinaKeys() {
   )
 }
 
+const SEARCHES: Record<string, string> = { jina: 'Jina', own: 'our own search', tavily: 'Tavily', serper: 'Serper', brave: 'Brave' }
+
+/** Our own search (SearXNG finds, Crawl4AI opens the pages): is it on the server, and does it answer? */
+function OwnSearchBox() {
+  const qc = useQueryClient()
+  const toast = useToast()
+  const { data: s } = useQuery({ queryKey: ['own-search'], queryFn: api.ownSearch, refetchInterval: 30_000 })
+  const check = useMutation({
+    mutationFn: api.checkOwnSearch,
+    onSuccess: (r) => {
+      qc.setQueryData(['own-search'], r.status)
+      toast(r.error ? `It did not work: ${r.error}` : `It works: ${r.results} results in ${r.seconds} s`, r.error ? 'bad' : 'ok')
+    },
+    onError: (e: Error) => toast(e.message, 'bad'),
+  })
+  if (!s) return null
+  const state = !s.installed ? 'Not installed on the server' : s.error ? s.error : s.running ? 'Running now' : 'Ready, starts when it is needed'
+  return (
+    <div className="mt-4 rounded-2xl border border-line p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="label">Our own search: SearXNG + Crawl4AI</p>
+        {s.installed && <button className="btn btn-ghost btn-sm" onClick={() => check.mutate()} disabled={check.isPending}>{check.isPending ? <Spinner /> : <RefreshCw size={12} />} Test it</button>}
+      </div>
+      <p className="mt-2 text-xs"><span className={!s.installed ? 'text-muted' : s.error ? 'text-bad' : 'text-ok'}>{state}</span>. Free, no key. It is slower than Jina, and some sites do not let it open their pages.</p>
+    </div>
+  )
+}
+
 export default function DataPage() {
   const { data: meta } = useMeta()
   const qc = useQueryClient()
@@ -71,6 +99,7 @@ export default function DataPage() {
   })
   if (!meta) return <div className="grid h-40 place-items-center text-brand"><Spinner className="!h-6 !w-6" /></div>
   const { counts, sync: s, env } = meta
+  const [main = '', backup = ''] = env.web_active.split('+')
 
   const syncBtn = (k: 'rera' | 'geo', label: string) => (
     <div className="grid gap-2">
@@ -99,10 +128,12 @@ export default function DataPage() {
         </Source>
         <Source icon={<Globe size={22} />} title="Web search (real-estate sites)">
           <div className="flex flex-wrap gap-2">
-            <Status ok={env.web_providers.length > 0} yes={`${env.web_active || env.web_providers[0]} ready`} no="No search key in .env" />
+            <Status ok={env.web_providers.length > 0} yes={`Main: ${SEARCHES[main] ?? main}`} no="No search key in .env" />
+            {backup && <Status ok yes={`Backup: ${SEARCHES[backup] ?? backup}`} no="" />}
           </div>
           <p className="mt-3">Searches verified.realestate (the RERA registry mirror), MagicBricks, 99acres and others for each layout, reads the best pages, and asks Gemini to extract <strong>total plots, launch date, survey numbers, area and prices</strong>. Every value keeps its page link. Add <code className="rounded bg-brand/10 px-1.5 py-0.5 font-mono text-xs">JINA_API_KEY_1</code>, <code className="rounded bg-brand/10 px-1.5 py-0.5 font-mono text-xs">JINA_API_KEY_2</code> and so on to <code className="rounded bg-brand/10 px-1.5 py-0.5 font-mono text-xs">.env</code> (Tavily, Serper or Brave also work).</p>
           <JinaKeys />
+          <OwnSearchBox />
         </Source>
         <Source icon={<Sparkles size={22} />} title="Gemini">
           <div className="flex flex-wrap gap-2"><Status ok={env.gemini} yes="API key found" no="No GEMINI_API_KEY" /><Status ok={env.gemini_grounding === 'ok'} yes="Google Search grounding available" no="Google Search quota used up (not needed: web search above reads the pages)" /></div>

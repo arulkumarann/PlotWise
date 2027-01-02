@@ -11,6 +11,7 @@ os.environ["DATA_DIR"] = str(_tmp)
 os.environ["GEMINI_API_KEY"] = ""
 os.environ["LEAD_WORKER"] = "0"  # no background loop in tests: they call the steps directly
 os.environ["TNGIS_USER"] = ""
+os.environ["PLOTWISE_SEARCH_HOME"] = str(_tmp / "search")  # our own search is never started by a test
 os.environ["TNGIS_PASSWORD"] = ""
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 

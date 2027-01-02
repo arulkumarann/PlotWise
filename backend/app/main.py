@@ -13,7 +13,7 @@ from . import auth
 from .config import ROOT, env
 from .db import init_db, session_scope
 from .routers import analyses, captchas, leads, meta, share, whatsapp
-from .services import lead_class, lead_ec, lead_log, lead_worker, pipeline, tnrera
+from .services import lead_class, lead_ec, lead_log, lead_worker, own_search, pipeline, tnrera
 
 
 def _recheck_old_classes() -> None:
@@ -60,6 +60,7 @@ async def lifespan(_app: FastAPI):
     yield
     lead_worker.stop()
     pipeline.jobs.stop_all()
+    own_search.stop()
 
 
 _open = not auth.enabled()  # the API docs list every route, so they are only served when sign-in is off

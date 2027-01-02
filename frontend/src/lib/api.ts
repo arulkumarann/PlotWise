@@ -175,6 +175,7 @@ export interface LeadsSummary {
   media: { configured: boolean; pending: number; ok: number; expired: number; failed: number; placeholder: number }
 }
 export interface JinaKey { name: string; left: number | null; state: 'in_use' | 'ready' | 'used_up' | 'refused'; checked_at: number | null }
+export interface OwnSearch { installed: boolean; running: boolean; error: string }
 export interface LogLine { id: number; ts: string; kind: 'read' | 'media' | 'pin' | 'ec' | 'system'; level: 'info' | 'ok' | 'warn' | 'error'; message: string; ref: string }
 export interface LeadMessage {
   id: string; direction: 'in' | 'out'; ts: string; type: string; text: string; lat: number | null; lon: number | null
@@ -272,6 +273,8 @@ export const api = {
   patchLead: (id: string, b: Partial<Lead>) => req<{ lead: Lead; warnings: string[] }>(`/api/leads/${id}`, { method: 'PATCH', body: body(b) }),
   runLeadEc: (id: string, fresh = false) => req<{ ok: boolean; message: string }>(`/api/leads/${id}/ec${fresh ? '?fresh=true' : ''}`, { method: 'POST' }),
   jinaKeys: () => req<JinaKey[]>('/api/jina-keys'),
+  ownSearch: () => req<OwnSearch>('/api/own-search'),
+  checkOwnSearch: () => req<{ results: number; seconds: number; error: string; status: OwnSearch }>('/api/own-search/check', { method: 'POST' }),
   checkJinaKeys: () => req<JinaKey[]>('/api/jina-keys/check', { method: 'POST' }),
   clearLead: (id: string, what: 'ec' | 'web' | 'all') => req<{ ok: boolean; message: string }>(`/api/leads/${id}/clear`, { method: 'POST', body: body({ what }) }),
   deleteLeads: (ids: string[], withAnalysis: boolean) => req<{ deleted: number; analyses: number }>('/api/leads/delete', { method: 'POST', body: body({ ids, with_analysis: withAnalysis }) }),

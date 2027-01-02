@@ -369,9 +369,9 @@ def web_research(analysis_id: str, lay: Layout, subject: str, s: dict[str, Any],
     missed = missed if missed is not None else []
     if not s["sources.web_search"]:
         return 0
-    provider = websearch.pick_provider(str(s["web.provider"]))
+    provider = websearch.chain(s)
     if not provider:
-        announce("Web search is off: add JINA_API_KEY (or TAVILY / SERPER / BRAVE) to .env so real-estate sites can be read")
+        announce("Web search is off: add JINA_API_KEY to .env, or install our own search (python search/install.py), so real-estate sites can be read")
         return 0
     name = lay.project_name
     t0 = time.time()
@@ -488,7 +488,7 @@ def area_research(analysis_id: str, s: dict[str, Any], fresh: bool = False, miss
             a.area_price = {**(a.area_price or {}), "error": why}  # prices read earlier are kept
         emit(analysis_id, "layouts", message, level="warn")
 
-    provider = websearch.pick_provider(str(s["web.provider"]))
+    provider = websearch.chain(s)
     if not provider:
         return failed("no search key is set on the server (JINA_API_KEY)", "No website prices: add JINA_API_KEY to .env")
     if not (env().has_gemini and s["sources.gemini"]):

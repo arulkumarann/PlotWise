@@ -155,7 +155,7 @@ def summary(db: Session = Depends(get_db)):
         "rera_layouts": db.query(func.count(ReraProject.reg_no)).scalar() or 0,
         "messages": db.query(func.count(WaMessage.id)).scalar() or 0,
         "media": wa_media.counts(),
-        "web_error": websearch.account_error(),  # the search account itself: no credit or a wrong key
+        "web_error": websearch.account_error(websearch.chain(s)),  # the search account itself: no credit or a wrong key
         "worker": {"alive": lead_worker.alive(), "enabled": env().lead_worker, **{k: lead_worker.STATE[k] for k in ("started_at", "last_pass_at", "passes", "last_error")}},
     }
 

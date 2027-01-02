@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -10,19 +11,19 @@ from ..config import env
 from ..db import get_db
 from ..models import GeoVillage, ReraProject
 from ..progress import stage_catalog
-from ..services import gemini, jina_keys, lead_class, lead_log, pipeline, tngis, tnrera, websearch
+from ..services import gemini, jina_keys, lead_class, lead_log, own_search, pipeline, plain, tngis, tnrera, websearch
 from ..settings_schema import SCHEMA, class_numbers, effective, reset_values, save_values
 
 router = APIRouter(prefix="/api", tags=["meta"])
 
 
 @router.get("/meta")
-def meta():
-    e = env()
+def meta(db: Session = Depends(get_db)):
+    e, s = env(), effective(db)
     return {
         "stages": stage_catalog(),
         "env": {"gemini": e.has_gemini, "tngis_credentials": e.has_tngis, "tngis_calibrated": tngis.status()["calibrated"],
-                "web_providers": websearch.configured_providers(), "web_active": websearch.pick_provider("auto"),
+                "web_providers": websearch.configured_providers(), "web_active": websearch.chain(s),
                 "gemini_grounding": gemini.grounding_status()},
         "counts": pipeline.data_counts(),
         "sync": pipeline.SYNC,
@@ -40,6 +41,23 @@ def search_keys():
 def check_search_keys():
     jina_keys.check()
     return jina_keys.status()
+
+
+@router.get("/own-search")
+def own_search_status():
+    """Our own web search (SearXNG + Crawl4AI): is it on this server, and is it running now?"""
+    return own_search.status()
+
+
+@router.post("/own-search/check")
+def check_own_search():
+    """One small search with it, which also starts it when it is asleep."""
+    t0 = time.time()
+    try:
+        n, error = len(websearch.search_own("plots for sale in Chennai", [], 5)), ""
+    except websearch.SearchError as e:
+        n, error = 0, plain.web(e)
+    return {"results": n, "seconds": round(time.time() - t0, 1), "error": error, "status": own_search.status()}
 
 
 # ------------------------------------------------------------------ settings

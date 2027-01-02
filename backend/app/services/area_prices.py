@@ -89,7 +89,7 @@ def find_pages(places: list[dict[str, str]], provider: str, read_pages: int = 6,
     errors: list[str] = []
     ex = cf.ThreadPoolExecutor(max_workers=max(1, len(jobs)))
     futs = [ex.submit(websearch.search, provider, q, d, 8) for q, d in jobs]
-    done, _ = cf.wait(futs, timeout=websearch.SERP_WAIT_S)
+    done, _ = cf.wait(futs, timeout=websearch.waits(provider)[0])
     ex.shutdown(wait=False, cancel_futures=True)
     for f in futs:
         if f in done:
@@ -108,11 +108,11 @@ def find_pages(places: list[dict[str, str]], provider: str, read_pages: int = 6,
                 seen.add(r[rank].url)
                 hits.append(r[rank])
     hits = hits[:24]
-    if provider == "jina" and read_pages > 0:
+    if websearch.can_read(provider) and read_pages > 0:
         targets = [h for h in hits if not any(h.host.endswith(b) for b in websearch.NO_READ)][:read_pages]
         ex = cf.ThreadPoolExecutor(max_workers=max(1, len(targets)))
-        fut = {ex.submit(websearch.read_jina, h.url): h for h in targets}
-        done, _ = cf.wait(list(fut), timeout=SITE_WAIT_S)
+        fut = {ex.submit(websearch.read, provider, h.url): h for h in targets}
+        done, _ = cf.wait(list(fut), timeout=max(SITE_WAIT_S, websearch.waits(provider)[1]))
         ex.shutdown(wait=False, cancel_futures=True)
         for f in done:
             try:
@@ -261,12 +261,12 @@ _dev_guard = threading.Lock()
 
 def _dev_pages(name: str, near: str, village: str, provider: str, read_pages: int) -> list[websearch.Hit]:
     jobs: list[tuple[str, list[str]]] = [(f"{name} {near} plots price per sqft", []), (f"{name} {near} plot for sale", [])]
-    if provider == "jina":
+    if websearch.one_site(provider):
         jobs += [(f"{name} {near} plots", ["99acres.com"]), (f"{name} {near} plot", ["magicbricks.com"])]
     found, errors = [], []
     ex = cf.ThreadPoolExecutor(max_workers=len(jobs))
     futs = [ex.submit(websearch.search, provider, q, d, 8) for q, d in jobs]
-    done, _ = cf.wait(futs, timeout=websearch.SERP_WAIT_S)
+    done, _ = cf.wait(futs, timeout=websearch.waits(provider)[0])
     ex.shutdown(wait=False, cancel_futures=True)
     for f in futs:
         if f in done:
@@ -284,11 +284,11 @@ def _dev_pages(name: str, near: str, village: str, provider: str, read_pages: in
                 seen.add(h.url)
                 hits.append(h)
     hits = sorted(hits, key=lambda h: 0 if websearch._MONEY.search(h.snippet) else 1)[:16]
-    if provider == "jina" and read_pages > 0:
+    if websearch.can_read(provider) and read_pages > 0:
         targets = [h for h in hits if not any(h.host.endswith(b) for b in websearch.NO_READ)][:read_pages]
         ex = cf.ThreadPoolExecutor(max_workers=max(1, len(targets)))
-        fut = {ex.submit(websearch.read_jina, h.url): h for h in targets}
-        done, _ = cf.wait(list(fut), timeout=websearch.READ_WAIT_S)
+        fut = {ex.submit(websearch.read, provider, h.url): h for h in targets}
+        done, _ = cf.wait(list(fut), timeout=websearch.waits(provider)[1])
         ex.shutdown(wait=False, cancel_futures=True)
         for f in done:
             try:
