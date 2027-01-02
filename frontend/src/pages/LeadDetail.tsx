@@ -9,6 +9,7 @@ import { CLASS, LEVELS, leftOut, mapsUrl } from '../lib/leads'
 import { useCaptchas } from '../lib/hooks'
 import { CaptchaCard } from '../components/Captcha'
 import { ClassPill, EcPill } from '../components/leads/bits'
+import { ProblemList } from '../components/Problems'
 import { WorkbookView } from '../components/WorkbookView'
 import { DeleteLeads, WebPriceList } from '../components/leads/dialogs'
 import { LandMonths, NearbyMonths } from '../components/leads/Monthly'
@@ -282,6 +283,7 @@ export default function LeadDetail() {
                 {busy && <ProgressBar value={A.progress} running height={8} className="mt-3" />}
                 {L.ec_status === 'failed' && <p className="mt-3 text-sm text-bad">{L.ec_note || A.error}</p>}
                 {!busy && L.unfinished_searches > 0 && <p className="mt-3 flex items-start gap-2 rounded-xl border border-warn/40 bg-warn/10 p-3 text-xs"><AlertTriangle size={14} className="mt-0.5 shrink-0 text-warn" /><span><strong>{L.unfinished_searches} EC search{L.unfinished_searches === 1 ? '' : 'es'} did not finish</strong>, so some layouts below have no sales yet. Retry repeats only those; finished ones are kept.</span></p>}
+                <ProblemList className="mt-4" to={`/app/a/${A.id}?tab=plan`} rows={A.layouts.map((l) => ({ id: l.id, mark: marks[l.id], name: l.name, problems: l.problems ?? [] }))} />
                 {mine.length > 0 && (
                   <div className="mt-4 rounded-2xl border border-warn/30 bg-warn/[0.07] p-4"><p className="mb-3 text-sm font-semibold text-warn">{mine.length} CAPTCHA{mine.length > 1 ? 's' : ''} waiting for you</p><div className="max-w-[290px]"><CaptchaCard item={mine[0]} /></div></div>
                 )}

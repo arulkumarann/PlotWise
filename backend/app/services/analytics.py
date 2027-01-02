@@ -8,7 +8,7 @@ from typing import Any, Iterable
 
 from .deed_names import name_match, same_person
 from .tamil import name_key
-from .tnrera import survey_token
+from .tnrera import full_numbers
 
 # ------------------------------------------------------------------ quarters
 def quarter_of(d: date, basis: str = "calendar") -> tuple[int, int]:
@@ -116,19 +116,7 @@ def plot_key(p: str) -> str:
 
 def own_land(surveys: Iterable[str]) -> list[str]:
     """The registration's survey numbers in full: ['96/3A', '5A', '112'] -> ['96/3A', '96/5A', '112']."""
-    out, base = [], ""
-    for t in surveys or []:
-        t = re.sub(r"[^0-9A-Z/]", "", re.sub(r"(?i)part|pt", "", survey_token(str(t))).upper())
-        m = re.match(r"(\d+)/(\d*[0-9A-Z]+)", t)
-        if m:
-            base = m.group(1)
-            out.append(f"{base}/{m.group(2)}")
-        elif re.fullmatch(r"\d{1,2}[A-Z][0-9A-Z]*|\d{1,2}", t) and base:
-            out.append(f"{base}/{t}")
-        elif re.fullmatch(r"\d+", t):
-            out.append(t)
-            base = ""
-    return out
+    return full_numbers(str(t) for t in surveys or [])[0]
 
 
 def on_own_land(extent: str, land: list[str]) -> bool:

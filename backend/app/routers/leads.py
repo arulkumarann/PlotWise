@@ -15,7 +15,7 @@ from ..db import get_db
 from ..models import Analysis, ECTask, Layout, Lead, LeadLog, ReraProject, WaContact, WaMessage, now
 from ..serialize import row, rows
 from ..services.excel_export import marks
-from ..services import final_excel, lead_class, lead_ec, lead_extract, lead_fields as F, lead_worker, leads_excel, maplink, pace, pipeline, tnrera, wa_media
+from ..services import final_excel, lead_class, lead_ec, lead_extract, lead_fields as F, lead_worker, leads_excel, maplink, pace, pipeline, plan_check, tnrera, wa_media
 from ..settings_schema import effective
 
 router = APIRouter(prefix="/api/leads", tags=["leads"])
@@ -200,12 +200,12 @@ def final():
 
 
 # ------------------------------------------------------------------ one lead
-def _layout(l: Layout, per_month: float | None) -> dict[str, Any]:
+def _layout(l: Layout, per_month: float | None, problems: list[dict[str, str]]) -> dict[str, Any]:
     m = l.metrics or {}
     known = bool(m) and not m.get("no_data")
     return {"id": l.id, "name": l.project_name, "developer": l.developer, "distance_km": l.distance_km, "units": l.launched_units, "registered": m.get("since") or (l.launch_date.isoformat() if l.launch_date else None),
             "sold": m.get("total_sold") if known else None, "unsure": bool(m.get("unsure") or (known and m.get("partial"))), "left_out": m.get("left_out") or {}, "per_month": per_month,
-            "current_bsp": l.current_bsp, "last_sale": m.get("last_sale"), "role": l.role, "lat": l.lat, "lon": l.lon}
+            "current_bsp": l.current_bsp, "last_sale": m.get("last_sale"), "problems": problems, "role": l.role, "lat": l.lat, "lon": l.lon}
 
 
 NEARBY_ROWS = 60
@@ -252,7 +252,7 @@ def detail(lid: str, db: Session = Depends(get_db)):
         analysis = {
             "id": a.id, "name": a.name, "status": a.status, "stage": a.stage, "progress": a.progress, "error": a.error,
             "radius_km": a.radius_km, "running": pipeline.jobs.running(a.id),
-            "layouts": [_layout(l, monthly["per_layout"].get(l.id)) for l in lays],
+            "layouts": [_layout(l, monthly["per_layout"].get(l.id), plan_check.problems(db, l)) for l in lays],
             "series": [],  # read by pages that were open before the monthly update; can go once they are closed
             "monthly": {k: v for k, v in monthly.items() if k != "per_layout"},
         }

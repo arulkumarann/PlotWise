@@ -13,7 +13,7 @@ from . import auth
 from .config import ROOT, env
 from .db import init_db, session_scope
 from .routers import analyses, captchas, leads, meta, share, whatsapp
-from .services import lead_class, lead_log, lead_worker, pipeline
+from .services import lead_class, lead_log, lead_worker, pipeline, tnrera
 
 
 def _recheck_old_classes() -> None:
@@ -30,11 +30,22 @@ def _recheck_old_classes() -> None:
         logging.getLogger("plotwise.leads").warning("Re-checking lead classes failed", exc_info=True)
 
 
+def _city_registrations() -> None:
+    try:
+        with session_scope() as db:
+            n = tnrera.refresh_town_rows(db)
+        if n:
+            lead_log.log("system", f"{n} city registrations were read again: they are now searched by their town survey number (T.S. No.)", "ok")
+    except Exception:  # noqa: BLE001 - never keep the server from starting
+        logging.getLogger("plotwise.leads").warning("Reading the city registrations again failed", exc_info=True)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     auth.check_startup()
     init_db()
     pipeline.recover_after_restart()
+    _city_registrations()
     _recheck_old_classes()
     lead_worker.start()
     yield

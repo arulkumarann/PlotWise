@@ -1,14 +1,16 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { AnimatePresence, motion } from 'framer-motion'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, BarChart3, Download, FileSpreadsheet, FileText, Globe, ListChecks, Map, Play, RefreshCw, Square, Table2, Trash2, Wand2 } from 'lucide-react'
 import clsx from 'clsx'
 import { api, type WebPrices } from '../lib/api'
-import { inr, STATUS } from '../lib/format'
+import { inr, STATUS, surveyNo } from '../lib/format'
 import { useAnalysis, useAnalysisStream, useCaptchas } from '../lib/hooks'
+import { marksOf } from '../lib/map'
 import { CaptchaCard } from '../components/Captcha'
 import { LogPanel } from '../components/LogPanel'
+import { ProblemList, problemSummary } from '../components/Problems'
 import { StageStepper } from '../components/StageStepper'
 import { ProgressBar, Spinner, StatusBadge, useToast } from '../components/ui'
 import { PlanTab } from '../components/analysis/PlanTab'
@@ -51,11 +53,13 @@ export default function AnalysisDetail() {
   const { data: detail, error, isLoading } = useAnalysis(id)
   const { events, live, connected } = useAnalysisStream(id)
   const { data: caps = [] } = useCaptchas()
-  const [tab, setTab] = useState<Tab | null>(null)
+  const [params] = useSearchParams()
+  const asked = TABS.find((t) => t.id === params.get('tab'))?.id ?? null  // a link can open one tab
+  const [tab, setTab] = useState<Tab | null>(asked)
 
   const status = live?.status ?? detail?.analysis.status ?? 'draft'
   const defaultTab: Tab = status === 'plan_ready' ? 'plan' : status === 'review' || status === 'done' ? 'list' : 'progress'
-  const [auto, setAuto] = useState(true)
+  const [auto, setAuto] = useState(!asked)
   useEffect(() => { if (auto) setTab(defaultTab) }, [defaultTab, auto])
   const current = tab ?? defaultTab
 
@@ -86,6 +90,10 @@ export default function AnalysisDetail() {
   const progress = finished ? 1 : a.progress
   const pct = Math.round(progress * 100)
   const failed = detail.tasks.filter((t) => t.status === 'failed' || t.status === 'skipped').length
+  const marks = marksOf(detail.layouts)
+  const wrong = detail.layouts.map((l) => ({ id: l.id, mark: marks[l.id], name: l.project_name, problems: l.problems ?? [] }))
+  const warn = problemSummary(wrong)
+  const start = () => { if (!warn || confirm(`Before you type CAPTCHAs: ${warn}. Run anyway?`)) run.mutate() }
   const web = a.area_price && (a.area_price.n ?? 0) > 0 ? (a.area_price as WebPrices) : null
 
   return (
@@ -103,7 +111,7 @@ export default function AnalysisDetail() {
               <button className="btn btn-danger" onClick={() => cancel.mutate()} disabled={cancel.isPending}><Square size={13} /> Cancel</button>
             ) : (
               <>
-                {a.status === 'plan_ready' && <button className="btn btn-primary" onClick={() => run.mutate()} disabled={run.isPending}>{run.isPending ? <Spinner /> : <Play size={14} />} Run EC searches</button>}
+                {a.status === 'plan_ready' && <button className="btn btn-primary" onClick={start} disabled={run.isPending}>{run.isPending ? <Spinner /> : <Play size={14} />} Run EC searches</button>}
                 {(a.status === 'draft' || a.status === 'failed' || a.status === 'cancelled') && <button className="btn btn-primary" onClick={() => prepare.mutate()} disabled={prepare.isPending}>{prepare.isPending ? <Spinner /> : <Wand2 size={14} />} Prepare layouts</button>}
                 {finished && failed > 0 && <button className="btn btn-primary" onClick={() => run.mutate()} disabled={run.isPending} title="Finished searches are kept"><RefreshCw size={13} /> Retry {failed} failed</button>}
                 {finished && <button className="btn btn-ghost" onClick={() => confirm('Start over? Every EC is searched again, so every CAPTCHA has to be typed again.') && startOver.mutate()} disabled={startOver.isPending}><RefreshCw size={13} /> Start over</button>}
@@ -141,6 +149,8 @@ export default function AnalysisDetail() {
         </AnimatePresence>
       </motion.section>
 
+      <ProblemList rows={wrong} onFix={() => { setAuto(false); setTab('plan') }} />
+
       {web && (
         <details className="card p-6">
           <summary className="cursor-pointer text-sm"><span className="label mr-3">Website prices</span>Plots around {(web.places ?? []).join(', ')} are advertised at about <strong>{inr(web.median)}</strong> per sqft ({web.n} adverts, {inr(web.low)} to {inr(web.high)})</summary>
@@ -173,7 +183,7 @@ export default function AnalysisDetail() {
                           <li key={t.id} className="card px-4 py-3">
                             <div className="flex items-center justify-between gap-3"><p className="truncate text-sm font-semibold">{l?.project_name}</p><span className={clsx('font-mono text-[10px] uppercase tracking-wider', tone)}>{t.status === 'captcha' ? 'needs CAPTCHA' : t.status === 'split' ? 'in parts' : t.status}</span></div>
                             {t.part && <p className="text-xs font-semibold text-brand">{t.part}</p>}
-                            <p className="truncate text-xs text-muted">{t.sro} · {t.items.map((i) => `${i.village} ${i.survey}`).slice(0, 3).join(', ')}{t.items.length > 3 ? '…' : ''}</p>
+                            <p className="truncate text-xs text-muted">{t.sro} · {t.items.map((i) => `${i.village} ${surveyNo(i)}`).slice(0, 3).join(', ')}{t.items.length > 3 ? '…' : ''}</p>
                             {t.start_date && <p className="mt-1 font-mono text-[11px] text-muted">EC period {t.start_date} → {t.end_date}</p>}
                             {t.message && t.status !== 'done' && <p className="mt-1 text-xs text-muted">{t.message}</p>}
                             {t.status === 'done' && <p className="mt-1 text-xs text-ok">{t.entry_count} EC entries</p>}

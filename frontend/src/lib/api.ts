@@ -60,6 +60,8 @@ export interface Metrics {
   units?: Record<string, number>; ppsf?: Record<string, number>; total_sold?: number; avg_ppsf?: number | null
   first_sale?: string | null; last_sale?: string | null; size_range?: string; sold_sqft?: number; total_value?: number
 }
+/** Something wrong with a layout's details, found before its EC is searched. stop = it is not searched until this is corrected. */
+export interface Problem { level: 'stop' | 'check'; text: string }
 export interface Layout {
   id: string; analysis_id: string; role: 'peer' | 'subject'; sort: number; enabled: boolean; source: string; status: string
   developer: string; project_name: string; phase: string; city: string; region: string; micro_market: string
@@ -70,9 +72,10 @@ export interface Layout {
   rera_no: string; survey_numbers: string[]; plan: PlanEntry[]; provenance: Record<string, { source: string; confidence?: number; url?: string }>
   notes: string; metrics: Metrics
   ec_window?: { start: string; end: string; why: string }
+  problems?: Problem[]
 }
 export interface ECTask {
-  id: string; layout_id: string; zone: string; district: string; sro: string; items: { village: string; survey: string }[]
+  id: string; layout_id: string; zone: string; district: string; sro: string; items: { village: string; survey: string; sub?: string }[]
   start_date: string; end_date: string
   status: string; attempts: number; message: string; entry_count: number; has_pdf: boolean
   parent_id: string; part: string
@@ -171,7 +174,7 @@ export interface LeadDetail {
   facts: string[]
   analysis: null | {
     id: string; name: string; status: string; stage: string; progress: number; error: string; radius_km: number; running: boolean
-    layouts: { id: string; name: string; developer: string; distance_km: number | null; units: number | null; registered: string | null; sold: number | null; unsure: boolean; left_out: LeftOut; per_month: number | null; current_bsp: string; last_sale: string | null; role: string; lat: number | null; lon: number | null }[]
+    layouts: { id: string; name: string; developer: string; distance_km: number | null; units: number | null; registered: string | null; sold: number | null; unsure: boolean; left_out: LeftOut; per_month: number | null; current_bsp: string; last_sale: string | null; role: string; lat: number | null; lon: number | null; problems?: Problem[] }[]
     monthly: Monthly
   }
   contact: { wa_id: string; profile_name: string; book_name: string }

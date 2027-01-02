@@ -26,7 +26,7 @@ from ..models import Analysis, AppSetting, CaptchaRequest, ECEntry, ECTask, Even
 from ..progress import emit, set_progress
 from ..settings_schema import effective
 from . import ec_dates as D
-from . import area_prices, gemini, geo, lead_class, tngis, tnrera, websearch
+from . import area_prices, gemini, geo, lead_class, plan_check, tngis, tnrera, websearch
 from .analytics import COUNT_VERSION, apply_metrics, classify_first_sales, compute_metrics, fill_prices
 from .captcha import broker
 from .ec_parser import ParsedEC, parse_ec_pdf
@@ -674,16 +674,18 @@ def _stage_plan(analysis_id: str, layout_ids: list[str], s: dict[str, Any], canc
             except Exception as e:  # noqa: BLE001
                 emit(analysis_id, "plan", f"Geography load failed: {str(e)[:160]}", level="warn")
     use_gemini = bool(s["sources.gemini"]) and env().has_gemini
-    from .tnrera import base_surveys
 
     for i, lid in enumerate(layout_ids, 1):
         _check(cancel)
+        notes: list[tuple[str, str]] = []  # written to the log after the layout is saved
         with session_scope() as db:
             lay = db.get(Layout, lid)
             if (lay.provenance or {}).get("plan", {}).get("source") == "user" and lay.plan:
                 emit(analysis_id, "plan", f"{lay.project_name}: keeping your edited plan")
                 continue
-            bases = base_surveys(list(lay.survey_numbers or []))
+            if tnrera.city_numbers(db, lay):
+                notes.append((f"{lay.project_name}: city layout, searched by its town survey number ({', '.join(tnrera.search_surveys(lay.survey_numbers)[:6])})", "info"))
+            bases = tnrera.search_surveys(list(lay.survey_numbers or []))
             cands = geo.resolve_village(db, lay.village, lay.taluk, lay.district) if lay.village else []
             entry: dict[str, Any] = {"zone": "", "district": "", "sro": "", "villages": [], "confidence": 0.0, "note": "", "alternatives": []}
             if cands:
@@ -711,9 +713,11 @@ def _stage_plan(analysis_id: str, layout_ids: list[str], s: dict[str, Any], canc
                 entry["note"] = (entry["note"] + "; " if entry["note"] else "") + "No survey numbers yet"
             lay.plan = [entry]
             lay.status = "planned"
-            emit(analysis_id, "plan",
-                 f"{lay.project_name}: {entry['sro'] or '?'} / {entry['villages'][0]['village'] or '?'} · {len(bases)} survey numbers",
-                 level="ok" if entry["sro"] and bases else "warn")
+            notes.append((f"{lay.project_name}: {entry['sro'] or '?'} / {entry['villages'][0]['village'] or '?'} · {len(bases)} survey numbers",
+                          "ok" if entry["sro"] and bases else "warn"))
+            notes += [(f"{lay.project_name}: {x['text']}", "warn") for x in plan_check.problems(db, lay)]
+        for text, level in notes:
+            emit(analysis_id, "plan", text, level=level)
         set_progress(analysis_id, "plan", base + (1 - base) * i / max(1, len(layout_ids)))
 
 
@@ -838,6 +842,12 @@ def _leaves(tasks: list[ECTask], root: ECTask) -> tuple[set[str], list[ECTask]]:
     return ids, out
 
 
+def _item(village: str, survey: Any) -> dict[str, str]:
+    """One line of the portal's form: '91/3' goes in as survey number 91 with sub-division 3."""
+    no, _, sub = tnrera.survey_token(str(survey)).replace(" ", "").partition("/")
+    return {"village": village, "survey": no, "sub": sub}
+
+
 def build_tasks(analysis_id: str, s: dict[str, Any]) -> list[str]:
     """Turn every layout's plan into ECTask rows; returns the searches to run or reuse. Finished searches are reused (Settings:
     for how long), failed ones run again, and one that is known to be too big is split at once, without wasting a CAPTCHA on it."""
@@ -858,7 +868,7 @@ def build_tasks(analysis_id: str, s: dict[str, Any]) -> list[str]:
                 vills = [v for v in entry.get("villages", []) if v.get("village") and v.get("surveys")]
                 for chunk_start in range(0, len(vills), max_v):
                     chunk = vills[chunk_start : chunk_start + max_v]
-                    items = [{"village": v["village"], "survey": str(sv), "sub": ""} for v in chunk for sv in v["surveys"]]
+                    items = [_item(v["village"], sv) for v in chunk for sv in v["surveys"]]
                     sig = _signature(entry["zone"], entry["district"], entry["sro"], items, start, end, s["ec.village_type"])
                     t = _find_previous(existing, lay, entry, items, sig, vtype, d_start, int(s["ec.reuse_days"]))
                     if t is None:

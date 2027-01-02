@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, ChevronDown, ExternalLink, FileText, FileUp, Plus, Save, Trash2, X } from 'lucide-react'
 import clsx from 'clsx'
 import { api, type Detail, type ECTask, type Layout, type PlanEntry } from '../../lib/api'
-import { date as fdate, num } from '../../lib/format'
+import { date as fdate, num, surveyNo } from '../../lib/format'
 import { marksOf } from '../../lib/map'
 import { ChipInput } from '../editors'
 import { LocationLink, Mark, NearbyMap } from '../NearbyMap'
@@ -49,7 +49,7 @@ function PlanEditor({ entry, onChange }: { entry: PlanEntry; onChange: (e: PlanE
       {entry.villages.map((v, i) => (
         <div key={i} className="grid items-start gap-3 sm:grid-cols-[240px_1fr_auto]">
           <Pick label={`Village ${i + 1}`} value={v.village} options={names(vills)} onChange={(village) => setVillage(i, { village })} />
-          <label className="grid gap-1"><span className="label !text-[10px]">Survey numbers</span><ChipInput values={v.surveys} onChange={(surveys) => setVillage(i, { surveys })} placeholder="e.g. 199, 200" /></label>
+          <label className="grid gap-1"><span className="label !text-[10px]">Survey numbers</span><ChipInput values={v.surveys} onChange={(surveys) => setVillage(i, { surveys })} placeholder="e.g. 199, 200. City: T.S. No. 91/3" /></label>
           <button className="btn btn-ghost btn-sm mt-5" disabled={entry.villages.length === 1} onClick={() => onChange({ ...entry, villages: entry.villages.filter((_, k) => k !== i) })} aria-label="Remove village"><X size={13} /></button>
         </div>
       ))}
@@ -98,7 +98,7 @@ function Facts({ layout: l }: { layout: Layout }) {
 function ecLabel(t: ECTask): string {
   if (t.message.startsWith('Uploaded EC')) return `${t.message.replace(/^Uploaded EC \(?|\)$/g, '') || 'Uploaded file'} · uploaded · ${t.entry_count} entries`
   const where = [...new Set(t.items.map((i) => i.village).filter(Boolean))].join(', ') || t.sro
-  const surveys = t.items.map((i) => i.survey).filter(Boolean).slice(0, 4).join(', ')
+  const surveys = t.items.map(surveyNo).filter(Boolean).slice(0, 4).join(', ')
   return `${where}${surveys ? ` · S.No ${surveys}` : ''}${t.start_date ? ` · ${t.start_date} → ${t.end_date}` : ''} · ${t.entry_count} entries`
 }
 
@@ -191,10 +191,11 @@ function LayoutCard({ layout, analysisId, locked, ecs, mark }: { layout: Layout;
       <Facts layout={layout} />
       <div className="mt-5 grid gap-3 sm:grid-cols-3">{field('village', 'Village (as named)')}{field('taluk', 'Taluk')}{field('district', 'District')}</div>
       <label className="mt-3 grid gap-1"><span className="label !text-[10px]">Survey numbers (all, with sub-divisions)</span>
-        <ChipInput values={layout.survey_numbers} onChange={(v) => patch.mutate({ id: layout.id, patch: { survey_numbers: v } })} placeholder="e.g. 199/1A2, 199/1B2" />
+        <ChipInput values={layout.survey_numbers} onChange={(v) => patch.mutate({ id: layout.id, patch: { survey_numbers: v } })} placeholder="e.g. 199/1A2, 199/1B2. City: T.S. 91/3" />
       </label>
 
       <p className="label mb-2 mt-6">EC search plan</p>
+      {(layout.problems ?? []).map((p) => <p key={p.text} className={clsx('mb-3 flex items-start gap-2 rounded-xl border p-3 text-xs', p.level === 'stop' ? 'border-bad/40 bg-bad/10' : 'border-warn/40 bg-warn/10')}><AlertTriangle size={14} className={clsx('mt-0.5 shrink-0', p.level === 'stop' ? 'text-bad' : 'text-warn')} /><span>{p.level === 'stop' && <strong>Not searched. </strong>}{p.text}.</span></p>)}
       <div className="grid gap-3">
         {plan.map((p, i) => <PlanEditor key={i} entry={p} onChange={(e) => { setPlan((pl) => pl.map((x, k) => (k === i ? e : x))); setDirty(true) }} />)}
       </div>

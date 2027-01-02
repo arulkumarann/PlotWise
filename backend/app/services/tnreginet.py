@@ -69,6 +69,11 @@ class ECRunResult:
     end_used: str = ""
 
 
+def survey_no(item: dict[str, str]) -> str:
+    """{survey: 91, sub: 3} -> '91/3', the way people write it."""
+    return f"{item['survey']}/{item['sub']}" if item.get("sub") else str(item["survey"])
+
+
 # ---------------------------------------------------------------- option matching
 def _norm(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", s.lower())
@@ -247,8 +252,8 @@ def fill_form(page: Page, spec: ECRunSpec, timeout_s: int, log: Callable[[str], 
                 timeout=8000,
             )
         except Exception:  # noqa: BLE001
-            raise PortalError(f"Could not add survey {it['survey']} ({it['village']}): {_inline_alerts(page) or 'no confirmation from portal'}") from None
-        log(f"Added {it['village']} / survey {it['survey']}")
+            raise PortalError(f"Could not add survey {survey_no(it)} ({it['village']}): {_inline_alerts(page) or 'no confirmation from portal'}") from None
+        log(f"Added {it['village']} / survey {survey_no(it)}")
     # dates last (the form clears them whenever a survey is added), fitted to the portal's data window for these villages
     want_start = D.parse(spec.start_date) or D.PORTAL_MIN
     want_end = D.parse(spec.end_date) or (date.today() - timedelta(days=1))

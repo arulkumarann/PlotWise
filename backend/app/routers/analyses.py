@@ -16,7 +16,7 @@ from ..db import SessionLocal, get_db
 from ..models import Analysis, CaptchaRequest, ECEntry, ECTask, Event, Layout
 from ..progress import emit, stage_catalog
 from ..serialize import row, rows
-from ..services import ec_dates, leads_excel, pipeline, websearch
+from ..services import ec_dates, leads_excel, pipeline, plan_check, websearch
 from ..services.analytics import fill_prices
 from ..services.captcha import broker
 from ..services.ec_parser import parse_ec_pdf
@@ -144,6 +144,7 @@ def _detail(db: Session, a: Analysis) -> dict[str, Any]:
     for lr, lay in zip(lay_rows, layouts):  # the EC period this layout will be searched for (portal data limits are applied at run time)
         ws, we, why = ec_dates.desired_window(lay.launch_date, int(st["ec.years_before_launch"]), str(st["ec.start_date"]), str(st["ec.end_date"]))
         lr["ec_window"] = {"start": ec_dates.fmt(ws), "end": ec_dates.fmt(we), "why": why}
+        lr["problems"] = plan_check.problems(db, lay)  # what to put right before anyone types a CAPTCHA
     return {
         "analysis": row(a),
         "layouts": lay_rows,

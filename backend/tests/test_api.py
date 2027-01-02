@@ -356,6 +356,7 @@ def test_nearby_marks_suggested_layouts_from_the_settings_rules(client):
 
 
 def test_manual_layout_with_coordinates_gets_distance_and_the_nearer_same_name_match(client, monkeypatch):
+    seed_geo()  # or the test would read the village list from the real portal
     _seed_rera([
         ("N1", "Green Meadows", 12.9000, 80.3000, 30, "2022-01-01"),   # same name, 20+ km away
         ("N2", "Green Meadows", 12.7510, 80.1820, 40, "2022-01-01"),   # same name, right where the user pointed

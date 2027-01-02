@@ -105,3 +105,6 @@ export function crore(n: number | null | undefined): string {
 
 /** "38.7% profit" or "32.8% loss". */
 export const gain = (pct: number) => (pct >= 0 ? `${pct.toFixed(1)}% profit` : `${(-pct).toFixed(1)}% loss`)
+
+/** A survey number the way people write it: 91 with sub-division 3 is 91/3. */
+export const surveyNo = (i: { survey: string; sub?: string }) => (i.sub ? `${i.survey}/${i.sub}` : i.survey)

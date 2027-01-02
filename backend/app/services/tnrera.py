@@ -10,7 +10,7 @@ import re
 import statistics
 from datetime import date, datetime
 from difflib import SequenceMatcher
-from typing import Any, Callable, Collection
+from typing import Any, Callable, Collection, Iterable
 
 from sqlalchemy.orm import Session
 
@@ -60,8 +60,110 @@ def survey_token(t: str) -> str:
     return _NUMBER_WORDS.sub("", t)
 
 
+# ---- town survey: inside a city the land has a new number, "T.S.No.91/3", besides the old one, "Old S.No.56/2pt"
+TOWN = "T.S. "  # put in front of a town survey number in a list of survey numbers, so the two kinds are never mixed up
+_TOWN_LABEL = re.compile(r"(?<![A-Za-z])(?P<old>old\s+)?(?:T\s*\.?\s*S\s*\.?\s*(?:F\s*\.?\s*)?|Town\s+Survey\s*)(?:Nos?\b|Numbers?\b)?[\s.:\-\u2013]*(?=\d)", re.I)
+_LAND_LABEL = re.compile(r"(?<![A-Za-z])(?:[RO]\s*\.?\s*)?(?:S\s*\.?\s*(?:F\s*\.?\s*)?|Survey\s*)(?:Nos?\b|Numbers?\b)[\s.:\-\u2013]*(?=\d)", re.I)
+_LAND_NO = re.compile(r"(\d+[A-Z0-9]*)(?:\s*/\s*([A-Z0-9]+))?\s*(?:\(\s*(?:part|pt)\.?\s*\)|(?:part|pt)(?![A-Z])\.?)?", re.I)
+_LIST_GAP = re.compile(r"(?:[\s,;&.]|and\b)*(?:\([^()]*\)?(?:[\s,;&.]|and\b)*)?", re.I)
+
+
+def _number_list(text: str, at: int) -> tuple[list[str], int]:
+    """The numbers written one after another from `at`: '91/3 & 91/4, Block No.32' -> (['91/3', '91/4'], where the list ends). A remark
+    in brackets between two of them, such as the old number, is stepped over."""
+    out: list[str] = []
+    end = at
+    while m := _LAND_NO.match(text, _LIST_GAP.match(text, end).end() if out else end):
+        no, part = (re.sub(r"(?:PART|PT)$", "", (g or "").upper()) for g in m.groups())
+        if not re.fullmatch(r"\d+[A-Z]?|\d{1,2}(?:[A-Z]\d+)*[A-Z]?", no):
+            break  # '4th Cross Street'
+        ok = bool(re.fullmatch(r"[A-Z]?\d*(?:[A-Z]\d+)*[A-Z]{0,2}", part))
+        out.append(f"{no}/{part}" if part and ok else no)
+        end = m.end()
+        if not ok:
+            break  # '12 / Village'
+    return out, end
+
+
+def town_surveys(details: str) -> tuple[list[str], list[str]]:
+    """(town survey numbers, the other survey numbers) of a registration; ([], []) when it has no town survey number.
+
+    '... Comprised in Old S.No.56/2pt, 57/2pt & 60pt, T.S.No.91/3 & 91/4, Block No.32' -> (['91/3', '91/4'], ['56/2', '57/2', '60'])."""
+    labels = list(_TOWN_LABEL.finditer(details or ""))
+    found = [(bool(m.group("old")), nos) for m in labels if (nos := _number_list(details, m.end())[0])]
+    if not found:
+        return [], []
+    if not all(old for old, _ in found):
+        found = [f for f in found if not f[0]]  # an old and a new town survey number: the new one is the land's number today
+    town = [t for _, nos in found for t in full_numbers(nos)[0]]
+    land = [m for m in _LAND_LABEL.finditer(details) if not any(t.start() <= m.start() < t.end() for t in labels)]
+    other = [n for m in land for n in full_numbers(_number_list(details, m.end())[0])[0]]
+    return list(dict.fromkeys(town)), list(dict.fromkeys(other))
+
+
+def unsure_town_numbers(details: str) -> list[str]:
+    """The town survey numbers that can be read in two ways: in '6/2, 10' the 10 may be 6/10 or T.S. No. 10."""
+    return list(dict.fromkeys(n for m in _TOWN_LABEL.finditer(details or "") for n in full_numbers(_number_list(details, m.end())[0])[1]))
+
+
+def full_numbers(tokens: Iterable[str]) -> tuple[list[str], list[str]]:
+    """Every number of a list in full, and the ones that can be read in two ways.
+
+    After '12/1', a '2' is 12/2 and '1A3' is 12/1A3. A plain number above the survey number is a survey of its own when it is nearer to
+    that number than to the last part: '57/2, 60' -> 57/2 and survey 60, but '2/3, 4' -> 2/3 and 2/4. When both are about as near, as in
+    '6/2, 10', it is a guess: those are the second list."""
+    out: list[str] = []
+    unsure: list[str] = []
+    base = part = ""
+    for raw in tokens:
+        t = survey_token(raw).upper().strip("() ").split("(")[0]  # '18(OLDS.NO.157/5C' is 18: what follows is a remark
+        if not t[:1].isdigit() and not re.match(r"BLOCK|WARD|PLOT|DOOR|PHASE", t):
+            t = re.sub(r"^\D+(?=\d+[A-Z]?/)", "", t)  # 'IN.NO.450/2B2A'
+        t = re.sub(r"[/.\s]*(?:PART|PT)\.?$", "", t)
+        m = re.match(r"(\d+[A-Z]?)/(\w+)", t)
+        if m:
+            base, part = m.group(1), m.group(2)
+            out.append(f"{base}/{part}")
+            continue
+        m = re.match(r"\d+(?!ST|ND|RD|TH)[A-Z]?\w*", t)
+        if not m:
+            continue  # 'BLOCKNO.32', '4THCROSSSTREET'
+        t = m.group(0)
+        if base and not t.isdigit() and re.match(r"\d{1,2}[A-Z]", t):
+            part = t
+        elif base and t.isdigit() and int(t) < 100:
+            n, survey, last = int(t), int(base.rstrip("ABCDEFGHIJKLMNOPQRSTUVWXYZ")), int(re.match(r"\d*", part).group(0) or 0)
+            far, near = abs(n - last), n - survey
+            listed = f"{base}/{t}" in out
+            if near > 0 and not listed and max(far, near) < 3 * min(far, near):
+                unsure.append(t)
+            if near > 0 and (far > near or listed):
+                base = part = ""
+            else:
+                part = t
+        else:
+            base = part = ""
+        out.append(f"{base}/{t}" if base else t)
+    return out, unsure
+
+
 _SURVEY_PREFIX = re.compile(r"^\s*(?:(?:S\.?\s*F\.?|S\.?|Survey)\s*\.?\s*(?:Nos?|no)\.?\s*[:.\-]?\s*)+", re.I)
 _PLACE_CUT = re.compile(r"\s+(?:Town\s+Panchayat|Panchayat|Village|Municipality|Corporation)\b|/|\(", re.I)
+
+
+# what stands where the village is expected when the description names the ward and block first: 'of Ward - D, Block No.2 of Tambaram Village'
+_NOT_A_VILLAGE = re.compile(r"^.{0,2}$|\d|\b(?:old|new|ward|word|block|[trs]\s*\.?\s*s)\b", re.I)
+_VILLAGE_NAMED = re.compile(r"(?:,|(?<![A-Za-z])(?:of|at)\b|[\d)]\s|[\u2013\u2014-])\s*(?:\d{1,3}\s*\.\s*)?([A-Za-z][A-Za-z.'\"\u201c\u201d ]{2,50}?)\s*(?:/?\s*(?:Town\s+)?Panchayat\s*)?[/ ]\s*(?:Village|Municipality|Corporation|Town(?!\s+(?:Survey|Panchayat)))\b", re.I)
+
+
+def town_village(details: str) -> str:
+    """The village (else the town) a city registration names, past its ward and block; '' when none is named."""
+    named: dict[str, list[str]] = {}
+    for m in _VILLAGE_NAMED.finditer(details or "", max(0, (details or "").lower().find("compris"))):
+        name = re.split(r"\b(?:of|at)\b", m.group(1), flags=re.I)[-1].strip(" .'")
+        if not _NOT_A_VILLAGE.search(name):
+            named.setdefault(m.group(0).split()[-1].lower().strip("/"), []).append(name)
+    return next((named[k][0] for k in ("village", "town", "municipality", "corporation") if named.get(k)), "")
 
 
 def _parse_place(details: str) -> tuple[list[str], str, str, str]:
@@ -83,10 +185,16 @@ def _parse_place(details: str) -> tuple[list[str], str, str, str]:
         if s2 == s:
             break
         s = s2
-    surveys = [t.strip(" .&") for t in re.split(r"[,;&]|\band\b", s) if re.search(r"\d", t)]
-    surveys = [u for t in surveys if (u := survey_token(re.sub(r"\s+", "", t)))]
+    town, other = town_surveys(details)
+    if town:
+        surveys = [TOWN + t for t in town] + other
+    else:
+        surveys = [t.strip(" .&") for t in re.split(r"[,;&]|\band\b", s) if re.search(r"\d", t)]
+        surveys = [u for t in surveys if (u := survey_token(re.sub(r"\s+", "", t)))]
     parts = [p.strip() for p in place.split(",") if p.strip()]
     village = _PLACE_CUT.split(parts[0])[0].strip(" .") if parts else ""
+    if town and _NOT_A_VILLAGE.search(village):
+        village = town_village(details)
     taluk = district = ""
     for p in parts[1:]:
         if not taluk and re.search(r"\bTaluk", p, re.I):
@@ -100,26 +208,20 @@ def _parse_place(details: str) -> tuple[list[str], str, str, str]:
 
 def base_surveys(tokens: list[str]) -> list[str]:
     """['192/1A','2','4','193/1','1007'] -> ['192','193','1007']: small numbers after a slash token are more sub-divisions of the same
-    survey, with or without a letter: ['996/1A2','1A3','1B','2'] is all survey 996, not survey 1 or 2."""
-    bases: list[str] = []
-    prev_slash = False
-    for t in map(survey_token, tokens):  # lists saved before the words were cut off still work
-        if "/" in t:
-            b = re.sub(r"\D.*$", "", t.split("/")[0])
-            prev_slash = True
-        elif prev_slash and re.match(r"\d{1,2}[A-Za-z]", t):
-            continue
-        elif re.fullmatch(r"\d+", t):
-            if prev_slash and int(t) < 100:  # small plain number after 'N/x' = another sub-division of N
-                continue
-            b = t
-            prev_slash = False
-        else:
-            b = re.sub(r"\D.*$", "", t)
-            prev_slash = False
-        if b and b not in bases:
-            bases.append(b)
-    return bases
+    survey, with or without a letter: ['996/1A2','1A3','1B','2'] is all survey 996, not survey 1 or 2. See full_numbers."""
+    return list(dict.fromkeys(re.match(r"\d+", n).group(0) for n in full_numbers(tokens)[0]))
+
+
+def is_town(token: str) -> bool:
+    """Is this a town survey number: 'T.S. 91/3', however a person types it ('TS No.91/3', 'Town Survey 91/3')?"""
+    return bool(_TOWN_LABEL.match((token or "").strip()))
+
+
+def search_surveys(tokens: list[str]) -> list[str]:
+    """What to ask the portal for. In a city the town survey number is the survey number, so only those are searched and with the part after
+    the slash ('91/3'); the old numbers of the same land would bring in everyone else on them. Elsewhere, whole survey numbers."""
+    town = [t for t in tokens or [] if is_town(t)]
+    return list(dict.fromkeys(full_numbers(town)[0])) if town else base_surveys(list(tokens or []))
 
 
 def plots_in(details: str) -> int | None:
@@ -366,6 +468,40 @@ def upsert_rera(db: Session, rows: list[dict[str, Any]]) -> int:
     return len(rows)
 
 
+def refresh_town_rows(db: Session) -> int:
+    """City registrations saved before town survey numbers were told apart: read their survey numbers and village again from the saved
+    description. Returns how many changed; rows whose description was cut short are left for the next TNRERA sync."""
+    n = 0
+    for p in db.query(ReraProject).filter(ReraProject.description.ilike("%t%s%n%")).all():
+        text = p.description or ""
+        if len(text) >= 1200 or not _TOWN_LABEL.search(text):
+            continue
+        surveys, village, _, _ = _parse_place(text)
+        if not any(map(is_town, surveys)):
+            continue
+        village = village if village and _NOT_A_VILLAGE.search(p.village or "") else p.village
+        if surveys != list(p.survey_numbers or []) or village != p.village:
+            p.survey_numbers, p.village = surveys, village
+            n += 1
+    return n
+
+
+def city_numbers(db: Session, lay: Any) -> bool:
+    """A layout made before town survey numbers were told apart gets them from its registration, and the right village. What a person
+    typed stays: that is when it holds a number the registration does not have."""
+    p = db.get(ReraProject, lay.rera_no) if lay.rera_no else None
+    if p is None or not any(map(is_town, p.survey_numbers or [])) or any(map(is_town, lay.survey_numbers or [])):
+        return False
+    known = set(full_numbers(p.survey_numbers)[0])
+    known |= {n.split("/")[0] for n in known}
+    if any(n not in known and n.split("/")[0] not in known for n in full_numbers(lay.survey_numbers or [])[0]):
+        return False
+    lay.survey_numbers = list(p.survey_numbers)
+    if p.village and _NOT_A_VILLAGE.search(lay.village or ""):
+        lay.village = p.village
+    return True
+
+
 # ---------------------------------------------------------------- local search
 def similarity(a: str, b: str) -> float:
     a, b = norm_name(a), norm_name(b)
@@ -506,7 +642,8 @@ def display_name(p: ReraProject) -> str:
     name = clean_name(p.project_name)
     if name:
         return name
-    where = ", ".join(x for x in (f"S.No. {p.survey_numbers[0]}" if p.survey_numbers else "", p.village) if x)
+    first = p.survey_numbers[0] if p.survey_numbers else ""
+    where = ", ".join(x for x in (f"T.S. No. {survey_token(first)}" if is_town(first) else f"S.No. {first}" if first else "", p.village) if x)
     return f"Layout at {where}"[:150] if where else f"Layout {p.reg_no}"
 
 
